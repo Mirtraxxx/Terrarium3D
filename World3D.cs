@@ -528,6 +528,13 @@ public static class World3D
     // facingSign: -1 back wall, +1 front wall, 0 centred/scattered.
     public static float GetPropZ(int tx, int ty, ushort tileType, out int facingSign)
     {
+        // A station the player put on HomeZ is drawn where it was put.
+        if (Crafting3D.IsPlacedAtHome(tx, ty))
+        {
+            facingSign = 0;
+            return HomeZ + 0.5f;
+        }
+
         facingSign = 0;
         if (tileType is TileID.ClosedDoor or TileID.OpenDoor or TileID.MinecartTrack
             or TileID.Chandeliers or TileID.HangingLanterns
@@ -1302,7 +1309,8 @@ public static class World3D
                 continue;
             if (TryGetTileType(tx, ty, oz, out ushort solidType))
                 Overrides[key] = (ushort)(solidType + 1);
-            else if (TryGetPlatformType(tx, ty, oz, out ushort platType))
+            // A HomeZ station must not be copied into every layer.
+            else if (TryGetPlatformType(tx, ty, oz, out ushort platType) && !Crafting3D.IsStationTile(platType))
                 Overrides[key] = (ushort)(platType + 1);
             else
                 Overrides[key] = 0;
@@ -1427,10 +1435,16 @@ public static class World3D
     // The override persists via ExportOverrides/ImportOverrides; at HomeZ it
     // also writes the vanilla 2D tile when the cell is empty.
     public static bool PlaceProp(int tx, int ty, int z, int tileType)
+        => PlaceProp(tx, ty, z, tileType, 0, 1);
+
+    public static bool PlaceProp(int tx, int ty, int z, int tileType, int style, int direction)
     {
         if (!InBounds(tx, ty, z) || tileType < 0 || tileType > ushort.MaxValue - 1)
             return false;
-        if (IsSolid(tx, ty, z) || TryGetOverride(tx, ty, z, out _))
+        // Stations are multi-tile objects with a style.
+        if (Crafting3D.IsStationTile(tileType))
+            return Crafting3D.Place(tx, ty, z, tileType, style, direction);
+        if (IsSolid(tx, ty, z) || TryGetOverride(tx, ty, z, out _) || Crafting3D.TryFindAt(tx, ty, z, out _))
             return false;
 
         Overrides[Key(tx, ty, z)] = (ushort)(tileType + 1);
@@ -1449,6 +1463,13 @@ public static class World3D
 
         RecordSingleEdit(tx, ty);
         return true;
+    }
+
+    // The anchor cell of a 3D crafting station (see Crafting3D).
+    internal static void SetPropCell(int tx, int ty, int z, int tileType)
+    {
+        Overrides[Key(tx, ty, z)] = (ushort)(tileType + 1);
+        RecordSingleEdit(tx, ty);
     }
 
     // Removes a non-solid prop placed by PlaceProp at an exact Z layer.
@@ -1587,7 +1608,7 @@ public static class World3D
     {
         if (!InBounds(tx, ty, z) || tileType < 0 || tileType > ushort.MaxValue - 1)
             return false;
-        if (TryGetTileType(tx, ty, z, out _))
+        if (TryGetTileType(tx, ty, z, out _) || Crafting3D.TryFindAt(tx, ty, z, out _))
             return false;
 
         if (z == HomeZ && !Main.tile[tx, ty].HasTile)

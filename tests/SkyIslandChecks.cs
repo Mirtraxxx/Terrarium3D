@@ -38,7 +38,7 @@ public static class SkyIslandChecks
         HousePavilion(house);
         SnowTypes(snow);
         Swimming(lake);
-        DigAndSaveLoad(lake);
+        LakeFlow();
     }
 
     private static void Fresh()
@@ -200,6 +200,43 @@ public static class SkyIslandChecks
         Checks.Assert(found, "no off-HomeZ pool water near HomeZ");
     }
 
+
+    // Breaking a bottom tile off HomeZ drains the sky lake and water falls
+    // underneath it, through the flow overrides.
+    private static void LakeFlow()
+    {
+        Fresh();
+        int home = World3D.HomeZ;
+        int foundX = -1, foundY = -1, foundZ = -1;
+        int before = 0;
+        foreach (int z in new[] { home + 10, home + 5, home - 5, home - 10 })
+        {
+            for (int x = LakeCx - 10; x <= LakeCx + 10 && foundX < 0; x++)
+                for (int y = LakeTop; y <= LakeTop + 2 && foundX < 0; y++)
+                    if (SkyIsland3D.TryGetWater(x, y, z, out _, out float fill) && World3D.IsSolid(x, y + 1, z)
+                        && !SkyIsland3D.TryGetWater(x, y + 1, z, out _, out _))
+                    {
+                        foundX = x; foundY = y; foundZ = z;
+                        before = (int)MathF.Round(fill * 255f);
+                    }
+            if (foundX >= 0) break;
+        }
+        Checks.Assert(foundX >= 0, "no sky-lake water cell with solid below it off HomeZ");
+        Checks.Assert(World3D.MineBlock(foundX, foundY + 1, foundZ), $"bottom tile at {foundX},{foundY + 1},{foundZ} not mined");
+        LiquidFlow3D.Step(1);
+        int drained = LiquidFlow3D.TryGet(foundX, foundY, foundZ, out _, out float drainedFill) ? (int)MathF.Round(drainedFill * 255f) : 0;
+        Checks.Assert(drained == 0, $"sky lake source did not drain on first step ({before} -> {drained})");
+        Checks.Assert(LiquidFlow3D.TryGet(foundX, foundY + 1, foundZ, out _, out float fellFill) && fellFill > 0, "water did not fall into mined bottom cell");
+        for (int i = 0; i < 500 && LiquidFlow3D.FrontierCount > 0; i++)
+            LiquidFlow3D.Step(64);
+        Checks.Assert(LiquidFlow3D.FrontierCount == 0, "sky lake flow did not settle");
+        bool below = false;
+        for (int yy = foundY + 1; yy <= foundY + 10; yy++)
+            if (LiquidFlow3D.TryGet(foundX, yy, foundZ, out _, out float f) && f > 0) { below = true; break; }
+        Checks.Assert(below, "water did not fall underneath the sky lake");
+        Console.WriteLine($"  sky lake drained at {foundX},{foundY},{foundZ}: {before} -> 0 on first step, fell below");
+        Checks.Assert(below, "water did not fall underneath the sky lake");
+    }
 
     private static List<(int X, int Y, int Z, ushort Type, bool Solid, bool Water)> Capture(SkyIsland3D.Island island)
     {

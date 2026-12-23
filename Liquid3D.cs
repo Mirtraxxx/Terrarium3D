@@ -58,7 +58,7 @@ public static class Liquid3D
     private static Color[] ripplePixels, magmaPixels;
     private static readonly Color[] _shifted = new Color[32 * 32];
     private static int rippleScroll, magmaScroll;
-    private static int centerX, centerY, version, cachedDepth;
+    private static int centerX, centerY, version, cachedDepth, _flowVersion = -1;
     private static ulong lastScan, lastLiquidHash;
     private static bool valid, wasWet, cachedDiorama, cachedUnderground;
 
@@ -103,7 +103,7 @@ public static class Liquid3D
 
     // A carved ocean dip: the 2D tile is dry sand, but World3D carved it
     // open at this z and water sits 1..3 rows above through open voxels.
-    private static bool TryGetOceanDipWater(int x, int y, int z, out float fillHeight)
+    internal static bool TryGetOceanDipWater(int x, int y, int z, out float fillHeight)
     {
         fillHeight = 0;
         int depth = World3D.Depth;
@@ -132,6 +132,12 @@ public static class Liquid3D
         int x = (int)MathF.Floor(worldPos.X);
         int y = (int)MathF.Floor(-worldPos.Y);
         int z = (int)MathF.Floor(worldPos.Z);
+        if (z != World3D.HomeZ && LiquidFlow3D.ColumnHasAnyOverride(x, y))
+        {
+            liquidType = LiquidID.Water;
+            return LiquidFlow3D.TryGet(x, y, z, out liquidType, out float flowFill)
+                && worldPos.Y <= -y - 1f + flowFill && !World3D.IsSolid(x, y, z);
+        }
         if (SkyIsland3D.IsInsideIsland(x, y))
             return SkyIsland3D.TryGetWater(x, y, z, out liquidType, out float skyFill)
                 && worldPos.Y <= -y - 1f + skyFill && !World3D.IsSolid(x, y, z);
@@ -155,6 +161,14 @@ public static class Liquid3D
         for (int y = (int)MathF.Floor(-p.Y - 0.001f); y >= MathF.Floor(-p.Y - Player3D.Height + 0.001f); y--)
         for (int x = (int)MathF.Floor(p.X - r); x <= MathF.Floor(p.X + r); x++)
         {
+            if (LiquidFlow3D.ColumnHasAnyOverride(x, y))
+            {
+                for (int z = (int)MathF.Floor(p.Z - r); z <= MathF.Floor(p.Z + r); z++)
+                    if (LiquidFlow3D.TryGet(x, y, z, out liquidType, out float flowFill)
+                        && p.Y < -y - 1f + flowFill && !World3D.IsSolid(x, y, z))
+                        return true;
+                continue;
+            }
             if (SkyIsland3D.IsInsideIsland(x, y))
             {
                 for (int z = (int)MathF.Floor(p.Z - r); z <= MathF.Floor(p.Z + r); z++)
@@ -374,6 +388,15 @@ public static class Liquid3D
         for (int x = minX; x <= maxX; x++)
         {
             Tile t = Main.tile[x, y];
+            if (LiquidFlow3D.ColumnHasOverride(x, y))
+            {
+                // Newly wet (dry in 2D) or drained columns and their face neighbours.
+                Want(x, y);
+                Want(x - 1, y);
+                Want(x + 1, y);
+                Want(x, y - 1);
+                Want(x, y + 1);
+            }
             bool skyWater = SkyIsland3D.ColumnHasWater(x, y);
             if (t.LiquidAmount == 0 && !skyWater)
             {
@@ -481,6 +504,103 @@ public static class Liquid3D
         return false;
     }
 
+    // Flow-override column: per-z liquid from LiquidFlow3D.TryGet, grouping
+    // consecutive z with matching (type, quantized fill, face mask).
+    private static (Mesh Mesh, Color Tint, Color Side, Color Edge) FlowColors(int type, Color water, bool diorama, bool underground, int x, int y)
+    {
+        Mesh mesh = type == LiquidID.Lava ? Molten : Clear;
+        Color tint = Tint(type, water);
+        if (type == LiquidID.Shimmer)
+            tint = Color.Lerp(tint, new Color(98, 242, 255), 0.45f + 0.4f * MathF.Sin(x * 0.8f + y));
+        if (type != LiquidID.Lava)
+        {
+            Color light = World3D.GetTileLight(x, y, underground ? 0.32f : 0.5f);
+            tint = new Color(tint.ToVector3() * light.ToVector3());
+        }
+        tint.A = type switch
+        {
+            LiquidID.Lava => 199,
+            LiquidID.Honey => 140,
+            LiquidID.Shimmer => 122,
+            _ => 107
+        };
+        Color side = tint;
+        if (type == LiquidID.Water)
+            side.A = 64;
+        Color edge = side;
+        edge.A = (byte)(side.A * (diorama ? 0.48f : 0.72f));
+        return (mesh, tint, side, edge);
+    }
+
+    private static void RebuildFlowColumn(int x, int y, int zLimit, bool diorama, bool underground, Color water, ref ulong hash)
+    {
+        float bottom = -y - 1f;
+        bool belowDry = y + 1 >= Main.maxTilesY
+            || (Main.tile[x, y + 1].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x, y + 1) && !LiquidFlow3D.ColumnHasLiquid(x, y + 1));
+        bool leftDry = x <= 0
+            || (Main.tile[x - 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x - 1, y) && !LiquidFlow3D.ColumnHasLiquid(x - 1, y));
+        bool rightDry = x + 1 >= Main.maxTilesX
+            || (Main.tile[x + 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x + 1, y) && !LiquidFlow3D.ColumnHasLiquid(x + 1, y));
+        bool aboveDry = y <= 0
+            || (Main.tile[x, y - 1].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x, y - 1) && !LiquidFlow3D.ColumnHasLiquid(x, y - 1));
+        Span<bool> open = _colSelf;
+        ReadColumn(x, y, open, zLimit);
+        Span<bool> aboveOpen = _colAbove;
+        ReadColumn(x, y - 1, aboveOpen, zLimit);
+        Span<bool> belowOpen = _colBelow;
+        if (belowDry) ReadColumn(x, y + 1, belowOpen, zLimit);
+        Span<bool> leftOpen = _colLeft;
+        if (leftDry) ReadColumn(x - 1, y, leftOpen, zLimit);
+        Span<bool> rightOpen = _colRight;
+        if (rightDry) ReadColumn(x + 1, y, rightOpen, zLimit);
+
+        int runStart = 0, prevMask = 0, prevType = -1;
+        float prevFill = 0;
+        for (int z = 0; z <= zLimit; z++)
+        {
+            int curType = -1, curMask = 0;
+            float curFill = 0;
+            if (z < zLimit && open[z] && LiquidFlow3D.TryGet(x, y, z, out int zt, out float zf))
+            {
+                curType = zt;
+                curFill = zf;
+                unchecked
+                {
+                    hash = (hash * 1099511628211UL) ^ (ulong)((uint)(x * 7349 + y * 9173 + z * 131 + zt * 256 + (int)MathF.Round(zf * 255f) + 1));
+                }
+                bool topZ = zf < 0.98f || aboveDry
+                    || (y > 0 && Main.tile[x, y - 1].LiquidAmount / 255f < 0.98f);
+                if (topZ || !aboveOpen[z]) curMask |= 1;
+                if (belowDry && belowOpen[z]) curMask |= 2;
+                if (leftDry && leftOpen[z]) curMask |= 4;
+                if (rightDry && rightOpen[z]) curMask |= 8;
+                if (z == 0 || z == zLimit - 1)
+                {
+                    var (mesh, _, _, edge) = FlowColors(zt, water, diorama, underground, x, y);
+                    mesh.Quad(new Vector3(x, bottom, z == 0 ? 0 : zLimit), Vector3.UnitX, Vector3.UnitY * zf, edge);
+                }
+            }
+            if (curType == prevType && curMask == prevMask
+                && (curType == -1 || (int)MathF.Round(curFill * 255f) == (int)MathF.Round(prevFill * 255f)))
+                continue;
+            if (prevType != -1)
+            {
+                var (mesh, tint, side, _) = FlowColors(prevType, water, diorama, underground, x, y);
+                Vector3 p = new(x, bottom, runStart);
+                Vector3 span = Vector3.UnitZ * (z - runStart);
+                Vector3 rise = Vector3.UnitY * prevFill;
+                if ((prevMask & 1) != 0) mesh.Quad(p + rise, Vector3.UnitX, span, tint);
+                if ((prevMask & 2) != 0) mesh.Quad(p, Vector3.UnitX, span, side);
+                if ((prevMask & 4) != 0) mesh.Quad(p, span, rise, side);
+                if ((prevMask & 8) != 0) mesh.Quad(p + Vector3.UnitX, span, rise, side);
+            }
+            runStart = z;
+            prevType = curType;
+            prevFill = curFill;
+            prevMask = curMask;
+        }
+    }
+
     private static void Rebuild(int cx, int cy, int depth, bool diorama, bool underground)
     {
         int zLimit = Math.Min(depth, 128);
@@ -495,6 +615,11 @@ public static class Liquid3D
             Tile t = Main.tile[x, y];
             bool island = SkyIsland3D.IsInsideIsland(x, y);
             bool skyWater = island && SkyIsland3D.ColumnHasWater(x, y);
+            if (LiquidFlow3D.ColumnHasOverride(x, y))
+            {
+                RebuildFlowColumn(x, y, zLimit, diorama, underground, water, ref hash);
+                continue;
+            }
             if (t.LiquidAmount == 0 && !skyWater)
             {
                 // Carved ocean dip: dry sand in 2D, open water in 3D at
@@ -691,6 +816,7 @@ public static class Liquid3D
         cachedDiorama = diorama;
         cachedUnderground = underground;
         version = World3D.Version;
+        _flowVersion = LiquidFlow3D.Version;
         lastScan = Main.GameUpdateCount;
         lastLiquidHash = hash;
         valid = true;
@@ -723,7 +849,8 @@ public static class Liquid3D
         int y = (int)MathF.Floor(-player.Position.Y);
         int depth = World3D.Depth;
         bool needRebuild = !valid || Math.Abs(x - centerX) >= 8 || Math.Abs(y - centerY) >= 8 ||
-            depth != cachedDepth || diorama != cachedDiorama || underground != cachedUnderground;
+            depth != cachedDepth || diorama != cachedDiorama || underground != cachedUnderground
+            || _flowVersion != LiquidFlow3D.Version;
         if (version != World3D.Version)
         {
             if (EditsTouchLiquid(version))
@@ -885,6 +1012,7 @@ public static class Liquid3D
     public static void Reset()
     {
         valid = wasWet = false;
+        _flowVersion = -1;
         lastLiquidHash = 0;
         _pass += 2; // forget cached columns and the tile snapshot
         _skyColumns = 0;

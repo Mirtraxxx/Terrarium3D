@@ -707,6 +707,7 @@ public static class World3D
         DungeonEntrance3D.Reset();
         SkyIsland3D.Reset();
         ClearOverrides();
+        LiquidFlow3D.Reset();
         RecordWorldChange();
     }
 
@@ -2011,6 +2012,7 @@ public static class World3D
             EditVoxelTile(tx, ty, () => WorldGen.KillTile(tx, ty, noItem: false));
         else
             RecordSingleEdit(tx, ty);
+        LiquidFlow3D.NotifyEdit(tx, ty, z);
     }
 
     // Main.tile changes made by vanilla calls cascade (trees, doors, multi-tile
@@ -2323,6 +2325,7 @@ public static class World3D
                 }
 
                 var column = new Column(tx, ty);
+                var carvedZs = new List<int>();
                 var entrance = DungeonEntrance3D.At(tx, ty, e.Depth);
                 int before = carved;
                 int zMax = Math.Min(e.Depth - 1, cz + r);
@@ -2351,8 +2354,10 @@ public static class World3D
                     }
                     else
                         SetOverride(key, 0);
+                    carvedZs.Add(z);
                 }
-
+                foreach (int czCarved in carvedZs)
+                    LiquidFlow3D.NotifyEdit(tx, ty, czCarved);
                 if (carved == before)
                     continue;
                 try
@@ -2393,6 +2398,8 @@ public static class World3D
             });
         else
             RecordSingleEdit(tx, ty);
+
+        LiquidFlow3D.NotifyEdit(tx, ty, z);
 
         try
         {

@@ -55,11 +55,11 @@ public static class Liquid3D
 
     private static readonly Mesh Clear = new();
     private static readonly Mesh Molten = new();
-    private static readonly bool[] _colSelf = new bool[64];
-    private static readonly bool[] _colAbove = new bool[64];
-    private static readonly bool[] _colBelow = new bool[64];
-    private static readonly bool[] _colLeft = new bool[64];
-    private static readonly bool[] _colRight = new bool[64];
+    private static readonly bool[] _colSelf = new bool[128];
+    private static readonly bool[] _colAbove = new bool[128];
+    private static readonly bool[] _colBelow = new bool[128];
+    private static readonly bool[] _colLeft = new bool[128];
+    private static readonly bool[] _colRight = new bool[128];
     private static BasicEffect effect;
     private static Texture2D ripples, magma;
     private static int centerX, centerY, version, cachedDepth;
@@ -178,6 +178,7 @@ public static class Liquid3D
 
     private static void Rebuild(int cx, int cy, int depth, bool diorama, bool underground)
     {
+        int zLimit = Math.Min(depth, 128);
         Clear.Clear();
         Molten.Clear();
         Color water = WaterColor(Main.LocalPlayer);
@@ -231,12 +232,12 @@ public static class Liquid3D
             // Above column only matters when !top: the top face then appears
             // exactly where the tile above is solid. When top, mask bit 1 is
             // set unconditionally, so no above scan is needed at all.
-            // World3D.Depth is clamped to 9..32, so 32 stackalloc slots suffice.
+            // World3D.Depth is clamped to 18..120, so 128 column slots suffice.
             Span<bool> aboveOpen = _colAbove;
             bool aboveAllOpen = true;
             if (!top)
             {
-                for (int z = 0; z < depth; z++)
+                for (int z = 0; z < zLimit; z++)
                 {
                     aboveOpen[z] = !World3D.IsSolid(x, y - 1, z);
                     if (!aboveOpen[z])
@@ -256,36 +257,36 @@ public static class Liquid3D
             }
 
             Span<bool> open = _colSelf;
-            for (int z = 0; z < depth; z++)
+            for (int z = 0; z < zLimit; z++)
                 open[z] = !World3D.IsSolid(x, y, z);
             Span<bool> belowOpen = _colBelow;
             if (belowDry)
-                for (int z = 0; z < depth; z++)
+                for (int z = 0; z < zLimit; z++)
                     belowOpen[z] = !World3D.IsSolid(x, y + 1, z);
             Span<bool> leftOpen = _colLeft;
             if (leftDry)
-                for (int z = 0; z < depth; z++)
+                for (int z = 0; z < zLimit; z++)
                     leftOpen[z] = !World3D.IsSolid(x - 1, y, z);
             Span<bool> rightOpen = _colRight;
             if (rightDry)
-                for (int z = 0; z < depth; z++)
+                for (int z = 0; z < zLimit; z++)
                     rightOpen[z] = !World3D.IsSolid(x + 1, y, z);
 
             // Merge consecutive z with the same exposed-face mask into one
             // quad per face: one top / side quad per run, never one per slice,
             // and no face between two liquid voxels or two open voxels.
             int start = 0, previous = 0;
-            for (int z = 0; z <= depth; z++)
+            for (int z = 0; z <= zLimit; z++)
             {
                 int mask = 0;
-                if (z < depth && open[z])
+                if (z < zLimit && open[z])
                 {
                     if (top || !aboveOpen[z]) mask |= 1;
                     if (belowDry && belowOpen[z]) mask |= 2;
                     if (leftDry && leftOpen[z]) mask |= 4;
                     if (rightDry && rightOpen[z]) mask |= 8;
-                    if (z == 0 || z == depth - 1)
-                        mesh.Quad(new Vector3(x, bottom, z == 0 ? 0 : depth), Vector3.UnitX, rise, edge);
+                    if (z == 0 || z == zLimit - 1)
+                        mesh.Quad(new Vector3(x, bottom, z == 0 ? 0 : zLimit), Vector3.UnitX, rise, edge);
                 }
                 if (mask == previous)
                     continue;

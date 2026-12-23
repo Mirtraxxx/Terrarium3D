@@ -21,11 +21,11 @@ namespace Terrarium3D
         private const float GlassTileRepeat = 8f; // glass texture covers 8 tiles
         // Long-range view: 176 tiles wide, 88 tall. X-strip chunks keep
         // distant terrain cached while only entering chunks are built.
-        private const int ViewRadiusX = 88;
+        private const int ViewRadiusX = 80;
         private const int ViewRadiusY = 44;
         private const int ChunkWidth = 16;
         private const int ChunkHeight = 32;
-        private const int MaxChunkBuildsPerFrame = 3;
+        private const int MaxChunkBuildsPerFrame = 2;
 
         private enum PartKind { Lid, Trunk, Leaves, Crown }
         private sealed class MovingPart
@@ -126,7 +126,18 @@ namespace Terrarium3D
         private bool _skyDay;
         private VertexPositionColorTexture[] _starVerts;
 
-        private int _lastVersion;
+        private int _lastVersion = -1;
+        private readonly HashSet<(int, int)> _editedColumns = new();
+
+        // Include neighbors of excavations, since their previously buried faces become visible.
+        private void MarkEditedColumn(int x, int y)
+        {
+            _editedColumns.Add((x, y));
+            _editedColumns.Add((x - 1, y));
+            _editedColumns.Add((x + 1, y));
+            _editedColumns.Add((x, y - 1));
+            _editedColumns.Add((x, y + 1));
+        }
         private int _lastDepth;
         private int _lastRoomDepth;
         private bool _underground;
@@ -200,8 +211,8 @@ namespace Terrarium3D
 
                 // Surface: crisp to ~77 tiles, only the outer edge blends.
                 // Caves: black fog pushed out so torch light matters.
-                float fogStart = _underground ? 38f : ViewRadiusX * 0.88f;
-                float fogEnd = _underground ? 74f : ViewRadiusX * 1.15f;
+                float fogStart = _underground ? 38f : ViewRadiusX * 0.86f;
+                float fogEnd = _underground ? 74f : ViewRadiusX * 1.18f;
                 Vector3 fogVec = _underground ? Vector3.Zero : fogColor.ToVector3();
 
                 AnimateProps();
@@ -947,9 +958,22 @@ namespace Terrarium3D
             Vector3 lightOrigin = player.Position + Vector3.Up * Player3D.EyeHeight;
             int roomDepth = World3D.RoomDepth;
             bool versionChanged = World3D.Version != _lastVersion;
+            bool incremental = World3D.LastEditSingleTile && World3D.Version == _lastVersion + 1;
+            if (versionChanged)
+            {
+                if (incremental)
+                    MarkEditedColumn(World3D.LastEditTx, World3D.LastEditTy);
+                else
+                {
+                    _editedColumns.Clear();
+                    World3D.ExportOverrides(out var xs, out var ys, out _, out _);
+                    for (int i = 0; i < xs.Length; i++)
+                        MarkEditedColumn(xs[i], ys[i]);
+                }
+            }
             bool globalChanged = depth != _lastDepth || roomDepth != _lastRoomDepth
                 || underground != _underground || crown != _crown || biomeBg != _biomeBg
-                || (versionChanged && !World3D.LastEditSingleTile);
+                || (versionChanged && !incremental);
             bool singleEdit = versionChanged && World3D.LastEditSingleTile && _chunks.Count > 0;
             // Terraria propagates light several ticks after a torch edit.
             if (globalChanged || singleEdit)
@@ -1076,8 +1100,24 @@ namespace Terrarium3D
             {
                 for (int tx = minTx; tx <= maxTx; tx++)
                 {
-                    Color tileLight = World3D.GetTileLight(tx, ty, underground ? 0.03f : 0.35f);
                     Tile t = Main.tile[tx, ty];
+                    bool edited = _editedColumns.Contains((tx, ty));
+                    if (!edited && ty < (int)Main.worldSurface - 2 && !t.HasTile && t.WallType == WallID.None)
+                    {
+                        bool nearGround = false;
+                        for (int y = ty + 1; y <= Math.Min(ty + 11, Main.maxTilesY - 1); y++)
+                        {
+                            Tile below = Main.tile[tx, y];
+                            if (below.HasTile && Main.tileSolid[below.TileType])
+                            {
+                                nearGround = true;
+                                break;
+                            }
+                        }
+                        if (!nearGround)
+                            continue;
+                    }
+                    Color tileLight = World3D.GetTileLight(tx, ty, underground ? 0.03f : 0.35f);
                     if (biomeBg is { IsDisposed: false, Width: > 0, Height: > 0 }
                         && ty >= (int)Main.worldSurface)
                     {
@@ -1085,8 +1125,9 @@ namespace Terrarium3D
                         UVRect biomeUv = new(
                             tx * 16f / biomeBg.Width, ty * 16f / biomeBg.Height,
                             (tx + 1) * 16f / biomeBg.Width, (ty + 1) * 16f / biomeBg.Height);
-                        float zBackBiome = depth + 0.03f;
-                        if (!World3D.IsSolid(tx, ty, depth - 1))
+                        int bBackZ = depth > 40 ? World3D.HomeZ + 16 : depth;
+                        float zBackBiome = bBackZ + 0.03f;
+                        if (!World3D.IsSolid(tx, ty, bBackZ - 1))
                         {
                             Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * 0.48f;
                             shade = Warm(shade, tx, ty, zBackBiome);
@@ -1095,8 +1136,9 @@ namespace Terrarium3D
                                 new(tx + 1, -ty, zBackBiome), new(tx, -ty, zBackBiome),
                                 Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, biomeUv);
                         }
-                        float zFrontBiome = -0.03f;
-                        if (!World3D.IsSolid(tx, ty, 0))
+                        int bFrontZ = depth > 40 ? World3D.HomeZ - 16 : 0;
+                        float zFrontBiome = bFrontZ - 0.03f;
+                        if (!World3D.IsSolid(tx, ty, bFrontZ))
                         {
                             Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * 0.48f;
                             shade = Warm(shade, tx, ty, zFrontBiome);
@@ -1166,7 +1208,10 @@ namespace Terrarium3D
                             }
                         }
                     }
-                    for (int z = 0; z < depth; z++)
+                    bool sealedSides = !edited && depth > 40 && ty >= (int)Main.worldSurface + 4;
+                    int zMin = sealedSides ? Math.Max(0, World3D.HomeZ - 18) : 0;
+                    int zMax = sealedSides ? Math.Min(depth - 1, World3D.HomeZ + 18) : depth - 1;
+                    for (int z = zMin; z <= zMax; z++)
                     {
                         // Platforms are excluded by the normal solid reader. Overrides
                         // can also return a platform directly from that reader.
@@ -1225,7 +1270,7 @@ namespace Terrarium3D
                     // 3D placed props on any Z layer (PlaceProp overrides).
                     // HomeZ vanilla tiles are drawn above; skip only the exact
                     // duplicate when the vanilla tile is the same prop.
-                    for (int oz = 0; oz < depth; oz++)
+                    for (int oz = 0; edited && oz < depth; oz++)
                     {
                         if (!World3D.TryGetOverride(tx, ty, oz, out ushort propType))
                             continue;
@@ -2480,15 +2525,102 @@ namespace Terrarium3D
 
             // Keep translucent jelly pixels. Discard only zero alpha before depth writes.
             int cutoff = _propEffect.ReferenceAlpha;
+            Texture2D texture = _propEffect.Texture;
+            float fogStart = _propEffect.FogStart, fogEnd = _propEffect.FogEnd;
+            BlendState blend = gd.BlendState;
+            DepthStencilState depth = gd.DepthStencilState;
             try
             {
                 _propEffect.ReferenceAlpha = 0;
+                gd.BlendState = BlendState.AlphaBlend;
                 DrawNpcSprites(gd, player, BillboardRight(forward));
             }
             finally
             {
                 _propEffect.ReferenceAlpha = cutoff;
+                _propEffect.Texture = texture;
+                _propEffect.FogStart = fogStart;
+                _propEffect.FogEnd = fogEnd;
+                gd.BlendState = blend;
+                gd.DepthStencilState = depth;
             }
+        }
+
+        private readonly List<VertexPositionColorTexture> _bossMesh = new(256);
+        private readonly VertexPositionColorTexture[] _bossVertices = new VertexPositionColorTexture[256];
+
+        private void DrawBossMesh(GraphicsDevice gd)
+        {
+            if (_bossMesh.Count == 0)
+                return;
+            _bossMesh.CopyTo(_bossVertices);
+            _propEffect.Texture = _whiteTexture;
+            foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
+            {
+                pass.Apply();
+                gd.DrawUserPrimitives(PrimitiveType.TriangleList, _bossVertices, 0, _bossMesh.Count / 3);
+            }
+        }
+
+        private void DrawBossEffects(GraphicsDevice gd, NPC npc, Vector3 pos, Vector3 right, float spriteHeight)
+        {
+            _bossMesh.Clear();
+            int gx = (int)MathF.Floor(pos.X), gz = (int)MathF.Floor(pos.Z);
+            int start = (int)MathF.Floor(-pos.Y);
+            for (int gy = Math.Max(0, start); gy <= start + 32; gy++)
+            {
+                if (!World3D.InBounds(gx, gy, gz) || !World3D.IsSolid(gx, gy, gz))
+                    continue;
+                float groundY = -gy;
+                float heightAbove = Math.Max(0f, pos.Y - groundY);
+                float alpha = Math.Clamp(0.55f - heightAbove * 0.015f, 0.14f, 0.55f);
+                float radius = Math.Max(0.45f, npc.width / 32f) / (1f + heightAbove * 0.025f);
+                Vector3 center = new(pos.X, groundY + 0.04f, pos.Z);
+                // Interpolate to a transparent edge without writing a disk into the depth buffer.
+                for (int j = 0; j < 8; j++)
+                {
+                    float a = j * MathHelper.PiOver4, b = a + MathHelper.PiOver4;
+                    _bossMesh.Add(new(center, Color.Black * alpha, Vector2.Zero));
+                    _bossMesh.Add(new(center + new Vector3(MathF.Cos(a), 0, MathF.Sin(a)) * radius, Color.Transparent, Vector2.Zero));
+                    _bossMesh.Add(new(center + new Vector3(MathF.Cos(b), 0, MathF.Sin(b)) * radius, Color.Transparent, Vector2.Zero));
+                }
+                break;
+            }
+
+            if (npc.type == NPCID.EyeofCthulhu && npc.velocity.LengthSquared() > 16f)
+            {
+                Vector3 center = pos + Vector3.Up * (spriteHeight * 0.5f);
+                float radius = npc.width / 32f * (1.1f + 0.04f * MathF.Sin(Main.GameUpdateCount * 0.3f));
+                Color ember = new Color(255, 61, 18) * 0.36f;
+                for (int j = 0; j < 24; j++)
+                {
+                    float a = j * MathHelper.TwoPi / 24, b = (j + 1) * MathHelper.TwoPi / 24;
+                    Vector3 u = (right * MathF.Cos(a) + Vector3.Up * MathF.Sin(a)) * radius;
+                    Vector3 v = (right * MathF.Cos(b) + Vector3.Up * MathF.Sin(b)) * radius;
+                    VertexPositionColorTexture p = new(center + u, ember, Vector2.Zero);
+                    VertexPositionColorTexture q = new(center + v, ember, Vector2.Zero);
+                    VertexPositionColorTexture r = new(center + v * 1.18f, Color.Transparent, Vector2.Zero);
+                    VertexPositionColorTexture s = new(center + u * 1.18f, Color.Transparent, Vector2.Zero);
+                    _bossMesh.Add(p); _bossMesh.Add(q); _bossMesh.Add(r);
+                    _bossMesh.Add(p); _bossMesh.Add(r); _bossMesh.Add(s);
+                }
+            }
+            DepthStencilState depth = gd.DepthStencilState;
+            gd.DepthStencilState = DepthStencilState.DepthRead;
+            DrawBossMesh(gd);
+            gd.DepthStencilState = depth;
+        }
+
+        private void DrawRoyalCrown(GraphicsDevice gd, Vector3 pos, Vector3 right, float height)
+        {
+            _bossMesh.Clear();
+            Vector3 basePos = pos + Vector3.Up * (height * 0.91f);
+            float unit = height * 0.08f;
+            Box(_bossMesh, basePos, 0, 0, 0, 4 * unit, unit, 3 * unit, new Color(255, 166, 20));
+            for (int j = -1; j <= 1; j++)
+                Box(_bossMesh, basePos + right * (j * 1.4f * unit), 0, unit, 0,
+                    unit, unit * (j == 0 ? 1.65f : 1.1f), unit, new Color(255, 229, 85), glowing: true);
+            DrawBossMesh(gd);
         }
 
         private void DrawNpcSprites(GraphicsDevice gd, Player3D player, Vector3 right)
@@ -2509,7 +2641,8 @@ namespace Terrarium3D
 
                 float dx = nx - px;
                 float dy = ny - py;
-                if (dx * dx + dy * dy > (float)ViewRadiusX * ViewRadiusX)
+                float maxRange = npc.boss ? 140f : ViewRadiusX;
+                if (dx * dx + dy * dy > maxRange * maxRange)
                     continue;
 
                 if (npc.type <= NPCID.None || npc.type >= TextureAssets.Npc.Length)
@@ -2534,10 +2667,25 @@ namespace Terrarium3D
                 Color shade = World3D.GetTileLight((int)nx, (int)-ny, PropFloor);
                 bool flip = Enemy3D.GetSpriteFlip(npc, right);
                 float scale = npc.scale / 16f;
+                float fogStart = _propEffect.FogStart, fogEnd = _propEffect.FogEnd;
+                if (npc.boss)
+                {
+                    // Keep distant charges legible beyond the terrain fog cutoff.
+                    _propEffect.FogStart = 112f;
+                    _propEffect.FogEnd = 190f;
+                    DrawBossEffects(gd, npc, pos, right, frame.Height * scale);
+                }
                 // Keep the lit base and Terraria's color overlay separate for highlights.
                 DrawSprite(gd, tex, frame, right, nx, ny, scale, npc.GetAlpha(shade), flip, nz);
                 if (npc.color != default)
                     DrawSprite(gd, tex, frame, right, nx, ny, scale, npc.GetColor(shade), flip, nz);
+                if (npc.boss)
+                {
+                    if (npc.type == NPCID.KingSlime)
+                        DrawRoyalCrown(gd, pos, right, frame.Height * scale);
+                    _propEffect.FogStart = fogStart;
+                    _propEffect.FogEnd = fogEnd;
+                }
             }
         }
 

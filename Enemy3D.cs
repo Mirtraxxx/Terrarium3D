@@ -2,6 +2,7 @@ using System;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
+using Terraria.Audio;
 using Terraria.ModLoader;
 
 namespace Terrarium3D;
@@ -36,6 +37,10 @@ public static class Enemy3D
         public float PauseTimer;
         public float FlankAngle; // deterministic [-0.55, +0.55] so chasers fan out
         public float HomeX; // spawn X for town NPC home-return steering
+        public int BossPhase; // boss state machine step / last HP step (King Slime)
+        public int BossCounter; // hop count / dash chain count / last HP threshold
+        public float BossTimer; // state timer / stuck timer
+        public Vector3 DashDir; // locked 3D charge vector (Eye of Cthulhu)
     }
 
     private static readonly MobState[] States = new MobState[Main.maxNPCs];
@@ -47,17 +52,25 @@ public static class Enemy3D
         _wanderTime = 0f;
     }
 
-    // Only single-segment, non-boss mobs near the player get 3D physics.
-    // Bosses, worms (realLife >= 0 / aiStyle 6) and distant mobs keep vanilla AI.
+    public static bool IsBossSupportedIn3D(NPC npc)
+        => npc != null && npc.active && npc.type is NPCID.KingSlime or NPCID.EyeofCthulhu;
+
+    // Only single-segment mobs near the player get 3D physics, plus the two
+    // 3D-supported bosses. Bosses, worms (realLife >= 0 / aiStyle 6) and
+    // distant mobs keep vanilla AI; bosses use a 140-tile range so they stay
+    // active across the entire 96-block valley.
     public static bool IsControlling(NPC npc)
     {
         if (!TerrariumSystem.Active3D || npc == null || !npc.active || npc.whoAmI < 0 || npc.whoAmI >= States.Length)
             return false;
-        if (npc.boss || npc.realLife >= 0 || npc.aiStyle == NPCAIStyleID.Worm)
+        if (!IsBossSupportedIn3D(npc) && npc.boss)
             return false;
+        if (npc.realLife >= 0 || npc.aiStyle == NPCAIStyleID.Worm)
+            return false;
+        float range = npc.boss ? 140f : ControlRange;
         float dx = npc.Center.X / 16f - TerrariumSystem.Player.Position.X;
         float dz = GetZ(npc) - TerrariumSystem.Player.Position.Z;
-        return dx * dx + dz * dz <= ControlRange * ControlRange;
+        return dx * dx + dz * dz <= range * range;
     }
 
     public static float GetZ(NPC npc)
@@ -95,6 +108,8 @@ public static class Enemy3D
     {
         if (npc == null || npc.whoAmI < 0 || npc.whoAmI >= States.Length || !States[npc.whoAmI].Active)
             return;
+        if (npc.boss || npc.knockBackResist <= 0.01f)
+            return; // bosses shouldn't get punted into space
         States[npc.whoAmI].Vel += impulse;
         if (impulse.Y > 0.5f)
             States[npc.whoAmI].OnGround = false;
@@ -119,15 +134,50 @@ public static class Enemy3D
             }
 
             ref MobState s = ref States[i];
-            if (!s.Active)
+            bool justInit = !s.Active;
+            float halfW = npc.boss ? Math.Clamp(npc.width / 32f, 0.8f, 3.6f) : Math.Clamp(npc.width / 32f, 0.28f, 1.25f);
+            float height = npc.boss ? Math.Clamp(npc.height / 16f, 1.5f, 6.5f) : Math.Clamp(npc.height / 16f, 0.65f, 3.0f);
+            if (justInit)
+            {
                 Initialize(ref s, npc, i);
-
-            float halfW = Math.Clamp(npc.width / 32f, 0.28f, 1.25f);
-            float height = Math.Clamp(npc.height / 16f, 0.65f, 3.0f);
+                if (npc.type == NPCID.KingSlime)
+                {
+                    s.Pos.Z = Math.Clamp(player.Position.Z + (Main.rand.NextFloat() * 14f - 7f), halfW + 1f, World3D.Depth - halfW - 1f);
+                    s.BossPhase = 0; s.BossCounter = 0; s.BossTimer = 0f; s.DashDir = Vector3.Zero;
+                    s.ActionTimer = 0.75f + Main.rand.NextFloat() * 0.5f;
+                }
+                else if (npc.type == NPCID.EyeofCthulhu)
+                {
+                    s.Pos = player.Position + new Vector3(12f, 10f, 0f);
+                    s.Pos.Z = Math.Clamp(s.Pos.Z, halfW + 1f, World3D.Depth - halfW - 1f);
+                    s.Pos.X = Math.Clamp(s.Pos.X, 2f, Math.Max(2f, Main.maxTilesX - 2f));
+                    s.Vel = Vector3.Zero;
+                    s.OnGround = false;
+                    s.BossPhase = 0; s.BossCounter = 0; s.BossTimer = 4.2f; s.DashDir = Vector3.Zero;
+                    s.ActionTimer = 1.35f;
+                }
+            }
             bool wasOnGround = s.OnGround;
             float prevY = s.Pos.Y;
 
-            if (IsFlyer(npc))
+            if (npc.type == NPCID.EyeofCthulhu)
+            {
+                SteerEyeOfCthulhu(ref s, npc, player, dt);
+                s.Pos += s.Vel * dt; // free 3D flight, no solid tile collision (noTileCollide)
+                s.OnGround = false;
+                s.Pos.Z = Math.Clamp(s.Pos.Z, halfW + 1f, World3D.Depth - halfW - 1f);
+            }
+            else if (npc.type == NPCID.KingSlime)
+            {
+                SteerKingSlime(ref s, npc, player, dt, halfW, height);
+                s.Vel.Y -= Gravity * dt;
+                MoveAxis(ref s, ref s.Vel.X, dt, axis: 0, halfW, height, wasOnGround, allowStep: true);
+                MoveAxis(ref s, ref s.Vel.Z, dt, axis: 2, halfW, height, wasOnGround, allowStep: true);
+                MoveAxis(ref s, ref s.Vel.Y, dt, axis: 1, halfW, height, wasOnGround, allowStep: false);
+                if (s.Vel.Y <= 0f)
+                    TryLandOnPlatform(ref s, prevY, halfW);
+            }
+            else if (IsFlyer(npc))
             {
                 SteerFlyer(ref s, npc, player, dt);
                 MoveAxis(ref s, ref s.Vel.X, dt, axis: 0, halfW, height, wasOnGround: false, allowStep: false);
@@ -171,6 +221,18 @@ public static class Enemy3D
         float z = IsPassive(npc)
             ? Math.Clamp(homeZ + (Hash01(i, 7) * 12f - 6f), MinZ, World3D.Depth - MinZ)
             : Math.Clamp(homeZ + (Hash01(i, 9) * 8f - 4f), MinZ, World3D.Depth - MinZ);
+        if (npc.type == NPCID.ServantofCthulhu && Main.npc != null)
+        {
+            // Spawn near an active Eye's Z so Servants fly out of it in 3D.
+            for (int j = 0; j < Main.npc.Length; j++)
+            {
+                if (Main.npc[j].active && Main.npc[j].type == NPCID.EyeofCthulhu)
+                {
+                    z = Math.Clamp(GetZ(Main.npc[j]) + (Hash01(i, 9) * 4f - 2f), MinZ, World3D.Depth - MinZ);
+                    break;
+                }
+            }
+        }
         s.Active = true;
         s.Pos = new Vector3(npc.Center.X / 16f, -npc.Bottom.Y / 16f, z);
         s.Vel = Vector3.Zero;
@@ -183,6 +245,7 @@ public static class Enemy3D
         s.PauseTimer = 0f;
         s.FlankAngle = (Hash01(i, 11) - 0.5f) * 1.1f;
         s.HomeX = s.Pos.X;
+        s.BossPhase = 0; s.BossCounter = 0; s.BossTimer = 0f; s.DashDir = Vector3.Zero;
     }
 
     private static void SyncBack(NPC npc, MobState s)
@@ -497,6 +560,233 @@ public static class Enemy3D
         if (MathF.Abs(s.Vel.X) > 0.5f || MathF.Abs(s.Vel.Z) > 0.5f)
             TurnToward(ref s.Yaw, YawFromVector(s.Vel.X, s.Vel.Z), 5f, dt);
     }
+    // Spawn an NPC at a pixel position and stamp its 3D state so the next
+    // Update tick uses the given Z instead of re-running Initialize.
+    private static int SpawnStamped(int type, Vector2 pixel, float z)
+    {
+        try
+        {
+            int idx = NPC.NewNPC(Terraria.Entity.GetSource_NaturalSpawn(), (int)pixel.X, (int)pixel.Y, type);
+            if (idx < 0 || idx >= States.Length || Main.npc == null || !Main.npc[idx].active)
+                return -1;
+            NPC spawned = Main.npc[idx];
+            States[idx].Active = true;
+            States[idx].Pos = new Vector3(spawned.Center.X / 16f, -spawned.Bottom.Y / 16f,
+                Math.Clamp(z, MinZ, World3D.Depth - MinZ));
+            States[idx].Vel = Vector3.Zero;
+            float yaw = (Hash01(idx, 360) - 0.5f) * MathHelper.TwoPi;
+            States[idx].Yaw = yaw;
+            States[idx].WanderYaw = yaw;
+            States[idx].TurnSpeed = (Hash01(idx, 2) < 0.5f ? -1f : 1f) * (0.25f + Hash01(idx, 5) * 0.35f);
+            States[idx].OnGround = false;
+            States[idx].ActionTimer = Hash01(idx, 10);
+            States[idx].PauseTimer = 0f;
+            States[idx].FlankAngle = (Hash01(idx, 11) - 0.5f) * 1.1f;
+            States[idx].HomeX = States[idx].Pos.X;
+            States[idx].BossPhase = 0; States[idx].BossCounter = 0;
+            States[idx].BossTimer = 0f; States[idx].DashDir = Vector3.Zero;
+            return idx;
+        }
+        catch { return -1; }
+    }
+
+    // Highest solid/platform top at (x, z) scanning down from searchFromY + 2.
+    private static bool FindGroundTop(float x, float z, float searchFromY, out float topY)
+    {
+        topY = float.MinValue;
+        int tx = (int)MathF.Floor(x);
+        int tz = (int)MathF.Floor(z);
+        int iyTop = (int)MathF.Floor(searchFromY + 2f);
+        for (int iy = iyTop; iy > iyTop - 20; iy--)
+        {
+            if (iy < 0 || -iy - 1 >= Main.maxTilesY)
+                continue;
+            if (World3D.IsSolid(tx, -iy - 1, tz) || World3D.TryGetPlatformType(tx, -iy - 1, tz, out _))
+            {
+                topY = iy + 1f;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void SteerKingSlime(ref MobState s, NPC npc, Player3D player, float dt, float halfW, float height)
+    {
+        _ = halfW; _ = height; // kept for signature parity; teleport uses [6, Depth-6]
+        float hpRatio = (float)npc.life / Math.Max(1, npc.lifeMax);
+        npc.scale = 0.65f + 0.65f * hpRatio;
+
+        // Slime minion spawns on 15%-HP steps.
+        int step = (int)((1f - hpRatio) * 7f);
+        if (step > s.BossPhase)
+        {
+            s.BossPhase = step;
+            try
+            {
+                int count = Main.rand.Next(1, 3); // 1-2 BlueSlimes
+                for (int k = 0; k < count; k++)
+                    SpawnStamped(NPCID.BlueSlime, new Vector2(s.Pos.X * 16f, -s.Pos.Y * 16f), s.Pos.Z);
+            }
+            catch { }
+        }
+
+        float dx = player.Position.X - s.Pos.X;
+        float dz = player.Position.Z - s.Pos.Z;
+        float distH = MathF.Sqrt(dx * dx + dz * dz);
+
+        s.BossTimer += dt; // stuck timer, reset on hop/teleport
+        if (s.OnGround && (distH > 36f || s.BossTimer > 5.0f))
+        {
+            Vector3 fromPlayer = new Vector3(s.Pos.X - player.Position.X, 0f, s.Pos.Z - player.Position.Z);
+            Vector3 dir = fromPlayer.LengthSquared() > 0.01f
+                ? Vector3.Normalize(fromPlayer)
+                : new Vector3(-MathF.Sin(s.Yaw), 0f, -MathF.Cos(s.Yaw));
+            float tx = Math.Clamp(player.Position.X + dir.X * 12f, 2f, Math.Max(2f, Main.maxTilesX - 2f));
+            float tz = Math.Clamp(player.Position.Z + dir.Z * 12f, 6f, Math.Max(6f, World3D.Depth - 6f));
+            if (FindGroundTop(tx, tz, player.Position.Y, out float topY))
+            {
+                s.Pos.Y = topY;
+                s.OnGround = true;
+            }
+            else
+                s.OnGround = false;
+            s.Pos.X = tx; s.Pos.Z = tz;
+            s.Vel = Vector3.Zero;
+            s.BossTimer = 0f;
+            s.ActionTimer = 0.75f + Main.rand.NextFloat() * 0.5f;
+            if (distH > 0.01f)
+                s.Yaw = YawFromVector(player.Position.X - tx, player.Position.Z - tz);
+            try { SoundEngine.PlaySound(SoundID.Item8, npc.Center); } catch { }
+            return;
+        }
+
+        if (!s.OnGround)
+            return; // airborne: keep hop velocity, gravity only
+
+        if (distH > 0.01f)
+            s.Yaw = YawFromVector(dx, dz); // face player in 3D
+
+        if (s.ActionTimer > 0f)
+        {
+            s.ActionTimer -= dt;
+            s.Vel.X = 0f; s.Vel.Z = 0f; // waiting: ground friction
+            return;
+        }
+
+        // Leap! Every 4th jump is a Royal Mega-Leap.
+        bool mega = s.BossCounter % 4 == 3;
+        s.BossCounter++;
+        float horizSpeed = mega ? 12.5f : 8.5f + Main.rand.NextFloat() * 2f; // 8.5..10.5
+        s.Vel.Y = mega ? 20f : 13.5f;
+        if (distH > 0.01f)
+        {
+            s.Vel.X = dx / distH * horizSpeed;
+            s.Vel.Z = dz / distH * horizSpeed;
+        }
+        else
+        {
+            s.Vel.X = -MathF.Sin(s.Yaw) * horizSpeed;
+            s.Vel.Z = -MathF.Cos(s.Yaw) * horizSpeed;
+        }
+        s.OnGround = false;
+        s.BossTimer = 0f;
+        s.ActionTimer = hpRatio < 0.5f ? 0.75f + Main.rand.NextFloat() * 0.25f
+            : 0.75f + Main.rand.NextFloat() * 0.5f; // faster below 50% HP
+        try { SoundEngine.PlaySound(SoundID.Splash, npc.Center); } catch { }
+    }
+
+    private static void SteerEyeOfCthulhu(ref MobState s, NPC npc, Player3D player, float dt)
+    {
+        float hp = (float)npc.life / Math.Max(1, npc.lifeMax);
+        npc.rotation = 0f; // keep sprite upright for the 3D billboard
+        Vector3 center = s.Pos + new Vector3(0f, Math.Max(0.5f, npc.height / 32f), 0f);
+
+        // Phase 2 transition: activate Terraria's toothed-mouth sprite.
+        if (hp <= 0.5f && npc.ai[0] < 3f)
+        {
+            npc.ai[0] = 3f;
+            try { SoundEngine.PlaySound(SoundID.Roar, npc.Center); } catch { }
+            s.BossPhase = 0;
+            s.BossTimer = 1.8f;
+            s.ActionTimer = 1.35f;
+        }
+
+        if (s.BossPhase == 0) // State 0: 3D orbit
+        {
+            s.WanderYaw += (hp <= 0.5f ? 1.9f : 1.2f) * dt; // orbit angle
+            Vector3 orbitCenter = player.Position + new Vector3(0f, hp <= 0.5f ? 5.5f : 7.5f, 0f);
+            float radius = hp <= 0.5f ? 11.5f : 14f;
+            Vector3 desired = orbitCenter + new Vector3(MathF.Cos(s.WanderYaw) * radius, 0f, MathF.Sin(s.WanderYaw) * radius);
+            Vector3 dir = desired - center;
+            if (dir.LengthSquared() > 0.0001f)
+            {
+                dir.Normalize();
+                s.Vel = Vector3.Lerp(s.Vel, dir * (hp <= 0.5f ? 15f : 12f), Math.Min(1f, 3.5f * dt));
+            }
+            if (MathF.Abs(s.Vel.X) > 0.5f || MathF.Abs(s.Vel.Z) > 0.5f)
+                TurnToward(ref s.Yaw, YawFromVector(s.Vel.X, s.Vel.Z), 5f, dt);
+
+            if (hp > 0.5f) // Phase 1 only: spawn Servants every 1.35s
+            {
+                if (s.ActionTimer > 0f)
+                    s.ActionTimer -= dt;
+                else
+                {
+                    try { SpawnStamped(NPCID.ServantofCthulhu, npc.Center, s.Pos.Z); } catch { }
+                    s.ActionTimer = 1.35f;
+                }
+            }
+            s.BossTimer -= dt;
+            if (s.BossTimer <= 0f)
+            {
+                s.BossPhase = 1;
+                s.BossCounter = hp <= 0.5f ? (hp <= 0.25f ? 5 : 4) : 3;
+                s.BossTimer = 0.45f;
+            }
+        }
+        else if (s.BossPhase == 1) // State 1: telegraph lock-on
+        {
+            s.Vel = Vector3.Lerp(s.Vel, Vector3.Zero, Math.Min(1f, 6f * dt)); // hover, slow down
+            Vector3 toTarget = player.Position + new Vector3(0f, 1.3f, 0f) - center;
+            if (toTarget.LengthSquared() > 0.0001f)
+            {
+                s.DashDir = Vector3.Normalize(toTarget);
+                TurnToward(ref s.Yaw, YawFromVector(s.DashDir.X, s.DashDir.Z), 5f, dt);
+            }
+            s.BossTimer -= dt;
+            if (s.BossTimer <= 0f)
+            {
+                try { SoundEngine.PlaySound(SoundID.Roar, npc.Center); } catch { }
+                s.Vel = s.DashDir * (hp <= 0.25f ? 32f : hp <= 0.5f ? 27f : 21f);
+                s.BossPhase = 2;
+                s.BossTimer = hp <= 0.5f ? 0.65f : 0.90f;
+            }
+        }
+        else if (s.BossPhase == 2) // State 2: 3D charge
+        {
+            float speed = hp <= 0.25f ? 32f : hp <= 0.5f ? 27f : 21f;
+            if (s.BossTimer <= 0.15f)
+                speed *= 0.7f; // slight braking at the end
+            s.Vel = s.DashDir * speed;
+            TurnToward(ref s.Yaw, YawFromVector(s.DashDir.X, s.DashDir.Z), 5f, dt);
+            s.BossTimer -= dt;
+            if (s.BossTimer <= 0f)
+            {
+                s.BossCounter--;
+                if (s.BossCounter > 0)
+                {
+                    s.BossPhase = 1;
+                    s.BossTimer = hp <= 0.5f ? 0.28f : 0.48f;
+                }
+                else
+                {
+                    s.BossPhase = 0;
+                    s.BossTimer = hp <= 0.5f ? 2.4f : 4.2f;
+                }
+            }
+        }
+    }
+
     // Top Y (tile coords, +Y up) of the nearest solid voxel <=12 tiles below
     // the feet, or float.MinValue if none. Same -iy-1 row mapping as ProbeBlocked.
     private static float GroundTopBelow(ref MobState s)
@@ -707,7 +997,8 @@ public class Enemy3DGlobalNPC : GlobalNPC
         if (TerrariumSystem.Active3D && Enemy3D.IsControlling(npc) && target == Main.LocalPlayer)
         {
             float dz = MathF.Abs(Enemy3D.GetZ(npc) - TerrariumSystem.Player.Position.Z);
-            if (dz > 1.35f)
+            float tolerance = npc.boss ? Math.Clamp(npc.width / 32f, 1.0f, 3.6f) + 0.75f : 1.35f;
+            if (dz > tolerance)
                 return false; // different Z layer: dodge by sidestepping
         }
         return true;

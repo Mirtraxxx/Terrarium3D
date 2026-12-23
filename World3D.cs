@@ -9,10 +9,10 @@ namespace Terrarium3D;
 
 public static class World3D
 {
-    // Key packing: tx * (65536 * 64) + ty * 64 + z.
-    // tx < 10000, ty < 4000, z <= 63, so fields never overlap (TyStride = 64).
-    private const long TyStride = 64L;
-    private const long TxStride = 65536L * 64L;
+    // Key packing: tx * (65536 * 256) + ty * 256 + z.
+    // tx < 10000, ty < 4000, z <= 255, so fields never overlap (TyStride = 256).
+    private const long TyStride = 256L;
+    private const long TxStride = 65536L * 256L;
 
     private static readonly Dictionary<long, ushort> Overrides = new();
 
@@ -22,11 +22,11 @@ public static class World3D
         {
             try
             {
-                return Math.Clamp(TerrariumConfig.Instance?.Depth ?? 36, 12, 48);
+                return Math.Clamp(TerrariumConfig.Instance?.Depth ?? 96, 18, 120);
             }
             catch
             {
-                return 36;
+                return 96;
             }
         }
     }
@@ -44,6 +44,25 @@ public static class World3D
     }
     public static int RoomZMin => Math.Max(1, HomeZ - RoomDepth / 2);
     public static int RoomZMax => Math.Min(Depth - 2, RoomZMin + RoomDepth - 1);
+
+    // Underground cavern envelope: cozy 32-block-wide caves centered on HomeZ.
+    public const int UndergroundHalfSpan = 16;
+    public static int UndergroundZMin => Math.Max(1, HomeZ - UndergroundHalfSpan);
+    public static int UndergroundZMax => Math.Min(Depth - 2, HomeZ + UndergroundHalfSpan);
+
+    // Surface valley rim: smooth hill rising toward the z edges when Depth >= 60.
+    // 0 at edgeDist >= 10, rising to ~5..9 blocks at edgeDist = 0.
+    public static int GetValleyRimRaise(int tx, int z)
+    {
+        if (Depth < 60)
+            return 0;
+        int edgeDist = Math.Min(z, Depth - 1 - z);
+        if (edgeDist >= 10)
+            return 0;
+        float t = (10f - edgeDist) / 10f;
+        float hill = t * t * 6.5f + SmoothNoise(tx * 0.045f, 0f, z * 0.08f) * (3.5f * t);
+        return (int)MathF.Floor(hill);
+    }
 
     // Natural/generated room wall: player-built house walls above the surface
     // are left open (player decides enclosure); everything else with a wall
@@ -240,8 +259,12 @@ public static class World3D
                 && Main.tile[tx + 1, ty].HasTile && Main.tile[tx + 1, ty].TileType == TileID.Trees
                 && Main.tile[tx + 1, ty - 1].HasTile && Main.tile[tx + 1, ty - 1].TileType == TileID.Trees)
                 rootTx = tx + 1;
-            uint th = (uint)(rootTx * 73856093 ^ Main.worldID * 83492791);
-            int targetZ = 3 + (int)(th % (uint)Math.Max(1, Depth - 6));
+            uint th = unchecked((uint)((rootTx * 73856093) ^ (Main.worldID * 19349663)));
+            th ^= th >> 13;
+            th *= 0x5bd1e995u;
+            th ^= th >> 15;
+            int margin = Depth >= 60 ? 11 : 3;
+            int targetZ = margin + (int)(th % (uint)Math.Max(1, Depth - 2 * margin));
             int groundY = -1;
             for (int y = ty; y < Main.maxTilesY; y++)
             {
@@ -324,7 +347,8 @@ public static class World3D
             or TileID.MushroomPlants or TileID.DyePlants or TileID.BloomingHerbs
             or TileID.MatureHerbs or TileID.ImmatureHerbs)
         {
-            int tz = 2 + (int)(h % (uint)Math.Max(1, Depth - 4));
+            int margin = Depth >= 60 ? 11 : 3;
+            int tz = margin + (int)(h % (uint)Math.Max(1, Depth - 2 * margin));
             if (ay + 1 < Main.maxTilesY && tz >= 0 && tz < Depth
                 && IsSolid(ax, ay + 1, tz) && !IsSolid(ax, ay, tz))
                 return tz + 0.5f;
@@ -445,6 +469,93 @@ public static class World3D
                 }
             }
             // Grow rocky ledges and overhangs into air voxels touching terrain.
+            // Underground cavern envelope: seal air outside the cozy 32-block
+            // cavern zone (Depth > 40, below the surface) with solid rock.
+            if (Depth > 40 && ty >= (int)Main.worldSurface + 2
+                && (z < UndergroundZMin || z > UndergroundZMax))
+            {
+                if (IsRoomWallTile(tx, ty))
+                {
+                    if (TryRoomFlankType(tx, ty, out ushort flank))
+                    {
+                        tileType = flank;
+                        return true;
+                    }
+                }
+                else if (TryEdgeSolidNeighbor(tx, ty, out ushort rock))
+                {
+                    tileType = rock;
+                    return true;
+                }
+                else
+                {
+                    tileType = TileID.Stone;
+                    return true;
+                }
+            }
+            // Surface natural valley rim hills (Depth >= 60): raise the surface
+            // smoothly toward the z edges instead of a floating plank cut-off.
+            if (ty < (int)Main.worldSurface + 2)
+            {
+                int raise = GetValleyRimRaise(tx, z);
+                if (raise > 0 && !HasLiquidNeighbor(tx, ty) && !IsRoomWallTile(tx, ty))
+                {
+                    for (int dy = 1; dy <= raise && ty + dy < Main.maxTilesY; dy++)
+                    {
+                        Tile groundTile = Main.tile[tx, ty + dy];
+                        if (!groundTile.HasTile)
+                            continue;
+                        ushort groundType = groundTile.TileType;
+                        if (groundType >= Main.tileSolid.Length || groundType >= Main.tileSolidTop.Length
+                            || !Main.tileSolid[groundType] || Main.tileSolidTop[groundType]
+                            || IsStructuralTile(groundType)
+                            || groundType is TileID.LivingWood or TileID.LivingMahogany
+                            or TileID.LeafBlock or TileID.LivingMahoganyLeaves)
+                            continue;
+                        if (dy == raise)
+                        {
+                            tileType = groundType;
+                        }
+                        else if (groundType == TileID.Grass)
+                        {
+                            tileType = TileID.Dirt;
+                        }
+                        else if (groundType == TileID.JungleGrass)
+                        {
+                            tileType = TileID.Mud;
+                        }
+                        else if (groundType is TileID.CorruptGrass or TileID.CrimsonGrass or TileID.HallowedGrass)
+                        {
+                            tileType = TileID.Dirt;
+                        }
+                        else
+                        {
+                            tileType = groundType;
+                        }
+                        return true;
+                    }
+                }
+            }
+            // Gentle valley floor undulation (Depth >= 60, surface air only):
+            // broad +1 block meadow mounds, never noisy 1-block spikes.
+            if (organic && Math.Abs(z - HomeZ) >= 6 && GetValleyRimRaise(tx, z) == 0
+                && !HasLiquidNeighbor(tx, ty) && !IsRoomWallTile(tx, ty)
+                && ty + 1 < Main.maxTilesY)
+            {
+                Tile below = Main.tile[tx, ty + 1];
+                if (below.HasTile && below.TileType < Main.tileSolid.Length
+                    && below.TileType < Main.tileSolidTop.Length
+                    && Main.tileSolid[below.TileType] && !Main.tileSolidTop[below.TileType]
+                    && !IsStructuralTile(below.TileType))
+                {
+                    float mound = SmoothNoise(tx * 0.05f, 0f, z * 0.05f);
+                    if (mound > 0.70f)
+                    {
+                        tileType = below.TileType;
+                        return true;
+                    }
+                }
+            }
             if (organic && TryOrganicFill(tx, ty, z, out tileType))
                 return true;
             return false;
@@ -475,11 +586,21 @@ public static class World3D
 
         bool isTrunk = type == TileID.LivingWood || type == TileID.LivingMahogany;
         bool isCanopy = type == TileID.LeafBlock || type == TileID.LivingMahoganyLeaves;
+        if (isTrunk && Depth >= 60 && ty < (int)Main.worldSurface)
+        {
+            // Majestic rounded 3D trunk centered on HomeZ (~10-block radius);
+            // underground (ty >= worldSurface) trunks stay sealed by rooms.
+            int radius = 10 + (int)MathF.Floor(SmoothNoise(tx * 0.12f, ty * 0.08f, z * 0.12f) * 3f);
+            if (Math.Abs(z - HomeZ) > radius)
+                return false;
+        }
         if (isCanopy)
         {
-            // Rounded 3D leaf dome centered on HomeZ: |z-HomeZ| <= 6 near
-            // core, tapering with low-frequency noise at the bough tips.
-            int allowance = 6 - (int)MathF.Floor(SmoothNoise(tx * 0.09f, ty * 0.09f, z * 0.09f) * 3f);
+            // Rounded 3D leaf dome centered on HomeZ: 12-block allowance at
+            // Depth >= 60 (was 6), tapering with low-frequency noise at tips.
+            int allowance = Depth >= 60
+                ? 12 - (int)MathF.Floor(SmoothNoise(tx * 0.08f, ty * 0.08f, z * 0.08f) * 4f)
+                : 6 - (int)MathF.Floor(SmoothNoise(tx * 0.09f, ty * 0.09f, z * 0.09f) * 3f);
             if (Math.Abs(z - HomeZ) > allowance)
                 return false;
             if (Math.Abs(z - HomeZ) >= 4 && ReliefNoise(tx, ty, z) > 0.72f)

@@ -58,6 +58,7 @@ namespace Terrarium3D
 
         private bool _hooksActive;
         private bool _announcedBossDead;
+        private bool _announcedBoss3D;
 
         public override void Load()
         {
@@ -171,6 +172,7 @@ namespace Terrarium3D
             _motionItem = ItemID.None;
             _torchCooldown = 0f;
             _announcedBossDead = false;
+            _announcedBoss3D = false;
             _dioramaCooldown = 0f;
             _wasDead = false;
             _mineDamage = 0f;
@@ -356,7 +358,7 @@ namespace Terrarium3D
             {
                 for (int i = 0; i < Main.npc.Length; i++)
                 {
-                    if (Main.npc[i].active && Main.npc[i].boss)
+                    if (Main.npc[i].active && Main.npc[i].boss && !Enemy3D.IsBossSupportedIn3D(Main.npc[i]))
                     {
                         Active3D = false;
                         Minecart3D.Reset();
@@ -368,6 +370,30 @@ namespace Terrarium3D
                         return;
                     }
                 }
+            }
+
+            // 3D-supported bosses (King Slime / Eye of Cthulhu) stay in 3D.
+            if (Main.npc != null)
+            {
+                bool has3DBoss = false;
+                for (int i = 0; i < Main.npc.Length; i++)
+                {
+                    if (Main.npc[i].active && Enemy3D.IsBossSupportedIn3D(Main.npc[i]))
+                    {
+                        has3DBoss = true;
+                        break;
+                    }
+                }
+                if (has3DBoss)
+                {
+                    if (!_announcedBoss3D)
+                    {
+                        _announcedBoss3D = true;
+                        Main.NewText("Chefe 3D ativo! Lute em 360° pelo vale!", 255, 210, 90);
+                    }
+                }
+                else
+                    _announcedBoss3D = false;
             }
 
             const float dt = 1f / 60f;

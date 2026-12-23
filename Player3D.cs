@@ -8,11 +8,12 @@ using Terraria.ModLoader;
 
 namespace Terrarium3D;
 
-public class Player3D
+public partial class Player3D
 {
     public const float HalfWidth = 0.35f;
-    public const float Height = 2.5f;
-    public const float EyeHeight = 2.1f;
+    public const float BodyHeight = 2.5f; // on foot; mounts add to it
+    public static float Height => BodyHeight + Mount3D.HeightBoost;
+    public static float EyeHeight => 2.1f + Mount3D.EyeBoost;
 
     private const float WalkSpeed = 9f;
     private const float SprintSpeed = 14f;
@@ -140,6 +141,12 @@ public class Player3D
 
     private void UpdatePhysics(float dt, Vector3 wish, bool jump, bool sprint, bool dropThrough, Player local, Vector3 dashWish, bool ropeDown, bool ropeUpByLook)
     {
+        if (Mount3D.UpdateRide(this, local, wish, jump, dropThrough, out Mount3D.Ride ride))
+        {
+            _prevJump = jump;
+            MoveMounted(dt, local, ride);
+            return;
+        }
         bool jumpJustPressed = jump && !_prevJump;
         _prevJump = jump;
         bool onRope = IsTouchingRope();

@@ -1,0 +1,343 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using Microsoft.Xna.Framework;
+using MonoMod.RuntimeDetour;
+using Terraria;
+using Terraria.ID;
+
+namespace Terrarium3D.Tests;
+
+public static class MountChecks
+{
+    private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+    private const float Px = 3.75f; // 1 px/tick in blocks/s
+    private const int FloorY = 150; // MovementChecks.Flat
+    private static bool done;
+    private static int picked;
+    private static readonly List<Hook> hooks = new();
+
+    private static readonly Action Flat = Private<Action>("Flat");
+    private static readonly Action<Player, bool, bool> TickKeys = Private<Action<Player, bool, bool>>("Tick");
+
+    private static T Private<T>(string name) where T : Delegate
+        => typeof(MovementChecks).GetMethod(name, Any).CreateDelegate<T>();
+
+    private static void Setup()
+    {
+        Flat();
+        typeof(TerrariumSystem).GetProperty("Active3D", Any).SetValue(null, true);
+        Main.gameMenu = false;
+        Mount3D.Reset();
+        if (done)
+            return;
+        done = true;
+        Main.netMode = 2; // a server skips the textures
+        Mount.Initialize();
+        Main.netMode = 0;
+        typeof(Mount3D).GetMethod("InstallHooks", Any).Invoke(null, null);
+        // No mods are loaded: vanilla walks empty hook lists.
+        foreach (string loader in new[] { "TileLoader", "BuffLoader" })
+        foreach (FieldInfo field in typeof(Main).Assembly.GetType("Terraria.ModLoader." + loader).GetFields(Any))
+            if (field.Name.StartsWith("Hook") && field.FieldType.IsArray && field.GetValue(null) == null)
+                field.SetValue(null, Array.CreateInstance(field.FieldType.GetElementType(), 0));
+        hooks.Add(new Hook(typeof(Terraria.GameContent.Drawing.ParticleOrchestrator).GetMethod("SpawnParticlesDirect", Any),
+            new Action<Action<Terraria.GameContent.Drawing.ParticleOrchestraType, Terraria.GameContent.Drawing.ParticleOrchestraSettings>,
+                Terraria.GameContent.Drawing.ParticleOrchestraType, Terraria.GameContent.Drawing.ParticleOrchestraSettings>((_, _, _) => { })));
+        hooks.Add(new Hook(typeof(Lighting).GetMethod("AddLight", new[] { typeof(int), typeof(int), typeof(float), typeof(float), typeof(float) }),
+            new Action<Action<int, int, float, float, float>, int, int, float, float, float>((_, _, _, _, _, _) => { })));
+        // The real KillWall and PickTile want items, dust and mod hooks: keep the part that matters here.
+        hooks.Add(new Hook(typeof(WorldGen).GetMethod("KillWall", Any),
+            new Action<Action<int, int, bool>, int, int, bool>((_, x, y, _) =>
+            {
+                Tile t = Main.tile[x, y];
+                t.WallType = WallID.None;
+            })));
+        hooks.Add(new Hook(typeof(Player).GetMethod("PickTile", Any),
+            new Action<Action<Player, int, int, int>, Player, int, int, int>((_, _, x, y, _) =>
+            {
+                picked++;
+                SyntheticWorld.Clear(x, y);
+            })));
+    }
+
+    private static Player Rider(int mount)
+    {
+        var p = new Player { whoAmI = 0, active = true };
+        Main.player[0] = p;
+        p.position = new Vector2(120 * 16, FloorY * 16 - Player.defaultHeight);
+        p.mount.SetMount(mount, p);
+        return p;
+    }
+
+    // Vanilla ticks as another player's body, so none of the 3D hooks apply to it.
+    private static void VanillaTick(Player p, bool jump, bool right)
+    {
+        Main.myPlayer = 1;
+        TickKeys(p, jump, right);
+    }
+
+    private static List<Vector2> Vanilla(int mount, int ticks, bool jump)
+    {
+        var p = Rider(mount);
+        for (int t = 0; t < 10; t++)
+            VanillaTick(p, false, false);
+        var trace = new List<Vector2>();
+        for (int t = 0; t < ticks; t++)
+        {
+            if (p.position.Y < 70 * 16) p.position.Y += 60 * 16;
+            if (p.position.X > 320 * 16) p.position.X -= 200 * 16;
+            Vector2 before = p.position;
+            VanillaTick(p, jump, true);
+            Checks.Assert(p.mount.Active, $"vanilla mount {mount} was lost");
+            trace.Add((p.position - before) * new Vector2(1f, -1f));
+        }
+        return trace;
+    }
+
+    private static List<Vector2> Three(int mount, int ticks, bool jump, bool alongZ = false)
+    {
+        var local = Rider(mount);
+        var body = new Player3D { Position = new Vector3(120f, -FloorY, World3D.HomeZ + 0.5f) };
+        Mount3D.Reset();
+        var trace = new List<Vector2>();
+        for (int t = -10; t < ticks; t++)
+        {
+            float move = t >= 0 ? 1f : 0f;
+            if (body.Position.Y > -70f) body.Position.Y -= 60f;
+            if (body.Position.X > 320f) body.Position.X -= 200f;
+            body.Position.Z = World3D.HomeZ + 0.5f;
+            Vector3 before = body.Position;
+            Main.myPlayer = 0;
+            body.UpdateDiorama(1f / 60f, alongZ ? 0f : move, alongZ ? -move : 0f, jump && t >= 0, false, false, local);
+            if (t >= 0)
+                trace.Add(new Vector2(alongZ ? MathF.Abs(body.Position.Z - before.Z) : body.Position.X - before.X,
+                    body.Position.Y - before.Y) * 16f);
+        }
+        return trace;
+    }
+
+    private static void Close(float expected, float actual, float tolerance, string what)
+        => Checks.Assert(MathF.Abs(expected - actual) <= tolerance, $"{what}: vanilla {expected:0.##}, 3D {actual:0.##}");
+
+    // Every ridden mount against the real Player.Update: run, then run with jump held.
+    public static void MatchesVanilla()
+    {
+        Setup();
+        for (int m = 0; m < MountID.Count; m++)
+        {
+            if (MountID.Sets.Cart[m])
+                continue;
+            string name = $"mount {m}";
+            List<Vector2> v = Vanilla(m, 300, false), n = Three(m, 300, false), z = Three(m, 300, false, alongZ: true);
+            float Top(List<Vector2> trace) => trace.Skip(270).Average(s => s.X) * Px;
+            List<Vector2> vj = Vanilla(m, 240, true), nj = Three(m, 240, true);
+            float Height(List<Vector2> trace, int ticks) => trace.Take(ticks).Sum(s => s.Y) / 16f;
+            float Peak(List<Vector2> trace) => Enumerable.Range(1, trace.Count).Max(t => Height(trace, t));
+            Console.WriteLine($"  {name}: run {Top(v):0.##}/{Top(n):0.##} z {Top(z):0.##}, after 60 ticks {v.Take(60).Sum(s => s.X) / 16f:0.##}/{n.Take(60).Sum(s => s.X) / 16f:0.##}, "
+                + $"jump peak {Peak(vj):0.##}/{Peak(nj):0.##}, up after 240 {Height(vj, 240):0.##}/{Height(nj, 240):0.##}, air speed {Top(vj.Concat(vj).ToList()):0.##}/{Top(nj.Concat(nj).ToList()):0.##}");
+            Close(Top(v), Top(n), Top(v) * 0.03f + 0.05f, name + " top speed");
+            Close(Top(n), Top(z), Top(n) * 0.02f + 0.05f, name + " top speed along Z");
+            Close(Peak(vj), Peak(nj), Peak(vj) * 0.04f + 0.4f, name + " jump or flight height");
+        }
+    }
+
+    private static Player3D OnDrill(out Player local, Vector3 at)
+    {
+        local = Rider(MountID.Drill);
+        Main.myPlayer = 0;
+        Mount3D.Reset();
+        return new Player3D { Position = at };
+    }
+
+    // A block of `type` from x = 210 on, through every z layer. The layers are
+    // stored edits, so the organic relief does not reshape them while drilling.
+    private static void Rock(ushort type, int fromX = 210)
+    {
+        SyntheticWorld.Fill(fromX, 130, 235, FloorY - 1, type);
+        World3D.Reset();
+        var cells = (from x in Enumerable.Range(190, 46)
+            from y in Enumerable.Range(130, FloorY - 130)
+            from z in Enumerable.Range(0, World3D.Depth)
+            where z != World3D.HomeZ
+            select (x, y, z)).ToArray();
+        World3D.ImportOverrides(cells.Select(c => c.x).ToArray(), cells.Select(c => c.y).ToArray(), cells.Select(c => c.z).ToArray(),
+            cells.Select(c => (ushort)(c.x >= fromX ? type + 1 : 0)).ToArray());
+    }
+
+    private static HashSet<(int X, int Y, int Z)> Solids()
+    {
+        var set = new HashSet<(int, int, int)>();
+        for (int x = 190; x <= 235; x++)
+            for (int y = 130; y < FloorY; y++)
+                for (int z = 0; z < World3D.Depth; z++)
+                    if (World3D.IsSolid(x, y, z))
+                        set.Add((x, y, z));
+        return set;
+    }
+
+    // Left button against a wall of blocks, right button against walls, then off the mount.
+    public static void Drill()
+    {
+        Setup();
+        // Vanilla's own drill on a 2D wall, for the rate.
+        SyntheticWorld.Fill(210, 130, 230, FloorY - 1, TileID.Stone);
+        var v = Rider(MountID.Drill);
+        Main.myPlayer = 1;
+        v.position = new Vector2(203 * 16, 140 * 16);
+        v.controlUseItem = true;
+        v.mount._abilityActive = true;
+        Main.myPlayer = 0;
+        typeof(TerrariumSystem).GetProperty("Active3D", Any).SetValue(null, false);
+        Main.screenPosition = Vector2.Zero;
+        Main.mouseX = 225 * 16;
+        Main.mouseY = 141 * 16;
+        picked = 0;
+        const int Ticks = 15; // vanilla runs out of 2D rock in reach after 18
+        for (int t = 0; t < Ticks; t++)
+        {
+            v.mount.UpdateDrill(v, false, false);
+            v.mount.UseDrill(v);
+        }
+        int vanilla = picked;
+        typeof(TerrariumSystem).GetProperty("Active3D", Any).SetValue(null, true);
+
+        // The same wall in 3D.
+        Rock(TileID.Stone);
+        int home = World3D.HomeZ;
+        var body = OnDrill(out Player local, new Vector3(203f, -142f, home + 0.5f));
+        Vector3 eye = body.Position + Vector3.Up * Player3D.EyeHeight, dir = Vector3.UnitX;
+        var before = Solids();
+        Checks.Assert(before.Contains((210, 141, home)) && before.Contains((210, 141, home + 1)), "no wall to drill");
+        // Vanilla code must leave the 2D world alone while 3D is on.
+        picked = 0;
+        local.controlUseItem = true;
+        local.mount._abilityActive = true;
+        local.mount.UseDrill(local);
+        Checks.Assert(picked == 0, "vanilla's 2D drill still ran");
+        int version = World3D.Version;
+        for (int t = 0; t < Ticks; t++)
+            Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, true, false, false);
+        var gone = new HashSet<(int X, int Y, int Z)>(before);
+        gone.ExceptWith(Solids());
+        Console.WriteLine($"  {Ticks} ticks: vanilla {vanilla} blocks, 3D {gone.Count}; x {gone.Min(g => g.X)}..{gone.Max(g => g.X)}, "
+            + $"y {gone.Min(g => g.Y)}..{gone.Max(g => g.Y)}, z {gone.Min(g => g.Z) - home}..{gone.Max(g => g.Z) - home}");
+        Checks.Assert(vanilla == Ticks * 2, $"vanilla reference broke {vanilla}");
+        Checks.Assert(gone.Count == vanilla, $"3D broke {gone.Count} blocks, vanilla {vanilla}");
+        Checks.Assert(gone.Contains((210, 141, home)) && !Main.tile[210, 141].HasTile, "the block in front is still there");
+        Checks.Assert(gone.All(g => g.Y >= 137 && g.Y <= 144 && Math.Abs(g.Z - home) <= 2), "broke blocks outside the beam");
+        Checks.Assert(World3D.Version > version, "the renderer was not told");
+
+        // Tougher ore takes the vanilla number of hits: chlorophyte 210/5 = 42 -> 3.
+        Rock(TileID.Chlorophyte);
+        before = Solids();
+        body = OnDrill(out local, body.Position);
+        for (int t = 0; t < 30; t++)
+            Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, true, false, false);
+        int ore = before.Count - Solids().Count;
+        Checks.Assert(ore == 20, $"chlorophyte: 60 hits broke {ore}, vanilla 20");
+
+        // A full chest and the tiles under it stay, like in vanilla.
+        Rock(TileID.Stone);
+        for (int x = 210; x < 212; x++)
+            for (int y = 139; y < 141; y++)
+                SyntheticWorld.Set(x, y, TileID.Containers, (x - 210) * 18, (y - 139) * 18);
+        int chest = Chest.CreateChest(210, 139);
+        Main.chest[chest].item[0] = new Item();
+        Main.chest[chest].item[0].SetDefaults(ItemID.IronBar);
+        body = OnDrill(out local, body.Position);
+        for (int t = 0; t < 120; t++)
+            Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, true, false, false);
+        Main.chest[chest] = null;
+        Checks.Assert(Main.tile[210, 139].HasTile, "broke a full chest");
+        Checks.Assert(Main.tile[210, 141].HasTile && Main.tile[211, 141].HasTile, "dug out the floor of a chest");
+
+        // Right button: walls behind, looking at the back plane, with the blocks left alone.
+        for (int x = 195; x <= 230; x++)
+            for (int y = 130; y < FloorY; y++)
+                SyntheticWorld.Wall(x, y, WallID.Stone);
+        int Walls()
+        {
+            int count = 0;
+            for (int x = 195; x <= 230; x++)
+                for (int y = 130; y < FloorY; y++)
+                    count += Main.tile[x, y].WallType != 0 ? 1 : 0;
+            return count;
+        }
+        int walls = Walls(), solids = Solids().Count;
+        for (int t = 0; t < 8; t++)
+            Mount3D.UpdateAbility(1f / 60f, local, body, eye, Vector3.UnitZ, false, true, false);
+        Checks.Assert(walls - Walls() == 16, $"8 ticks removed {walls - Walls()} walls, vanilla 16");
+        Checks.Assert(Main.tile[203, 140].WallType == 0, "the wall in front is still there");
+        Checks.Assert(Solids().Count == solids, "the wall beam broke blocks");
+
+        // Holding both buttons in rock, the worst case for lag.
+        Rock(TileID.Stone, 190);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (int t = 0; t < 120; t++)
+            Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, true, true, false);
+        Console.WriteLine($"  both buttons: {clock.Elapsed.TotalMilliseconds / 120:0.###} ms per tick");
+    }
+
+    // Mount by the quick-mount key, hover on three axes, leave, walk again.
+    public static void Lifecycle()
+    {
+        Setup();
+        Main.myPlayer = 0;
+        var local = new Player { whoAmI = 0, active = true };
+        Main.player[0] = local;
+        var body = TerrariumSystem.Player;
+        body.Position = new Vector3(150f, -FloorY, World3D.HomeZ + 0.5f);
+        body.Velocity = Vector3.Zero;
+        body.OnGround = true;
+        float height = Player3D.Height, eye = Player3D.EyeHeight;
+        local.miscEquips[3].SetDefaults(ItemID.DrillContainmentUnit);
+        SyntheticWorld.Fill(140, FloorY - 3, 160, FloorY - 3, TileID.Stone);
+        World3D.Reset();
+        local.QuickMount();
+        Checks.Assert(!local.mount.Active, "mounted under a ceiling that is too low");
+        for (int x = 140; x <= 160; x++)
+            SyntheticWorld.Clear(x, FloorY - 3);
+        World3D.Reset();
+        local.QuickMount();
+        Checks.Assert(Mount3D.IsDrill, "quick mount did not summon the drill");
+        Checks.Assert(Mount3D.TookMountKey(), "the cart key would fire too");
+        Checks.Assert(MathF.Abs(Player3D.Height - height - 1f) < 0.01f && Player3D.EyeHeight > eye, "hitbox and camera did not rise");
+
+        void Run(int ticks, float x, float z, bool up, bool down)
+        {
+            for (int t = 0; t < ticks; t++)
+                body.UpdateDiorama(1f / 60f, x, z, up, false, down, local);
+        }
+        Vector3 start = body.Position;
+        Run(1, 0f, 0f, false, false);
+        Run(60, 0f, 0f, true, false);
+        Checks.Assert(body.Position.Y > start.Y + 5f, $"did not rise: {body.Position}");
+        Run(60, 0f, 0f, false, false);
+        float hover = body.Position.Y;
+        Run(120, 0f, 0f, false, false);
+        Checks.Assert(MathF.Abs(body.Position.Y - hover) < 0.05f, $"does not hover: {hover} -> {body.Position.Y}");
+        Vector3 at = body.Position;
+        Run(60, 1f, 0f, false, false);
+        Checks.Assert(body.Position.X > at.X + 5f, "no flight along X");
+        Run(60, 0f, -1f, false, false);
+        Checks.Assert(MathF.Abs(body.Position.Z - at.Z) > 5f, "no flight along Z");
+        Run(240, 0f, 0f, false, true);
+        Checks.Assert(body.OnGround && body.Position.Y < hover - 5f, $"did not land: {body.Position}");
+
+        local.QuickMount();
+        Checks.Assert(!local.mount.Active && !Mount3D.IsRiding, "did not dismount");
+        Checks.Assert(Player3D.Height == height && Player3D.EyeHeight == eye, "size not restored");
+        body.Position = new Vector3(150f, -FloorY, World3D.HomeZ + 0.5f);
+        Run(30, 1f, 0f, false, false);
+        Checks.Assert(MathF.Abs(body.Velocity.X - 9f) < 0.1f, $"walk speed after dismount: {body.Velocity.X}");
+        float ground = body.Position.Y, top = ground;
+        for (int t = 0; t < 120; t++)
+        {
+            Run(1, 0f, 0f, t < 30, false);
+            top = MathF.Max(top, body.Position.Y);
+        }
+        Checks.Assert(body.OnGround && top - ground is > 3f and < 9f, $"walking jump after dismount: {top - ground}");
+    }
+}

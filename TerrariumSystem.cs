@@ -600,6 +600,7 @@ namespace Terrarium3D
                 cartAccel = Math.Clamp(fwd.X * forwardInput + right.X * rightInput, -1f, 1f);
             }
 
+            mountPressed &= !Mount3D.TookMountKey();
             bool ridingCart = Minecart3D.Update(dt, local, Player, cartAccel, jump, mountPressed);
             _tapClock += dt;
             Vector3 dashWish = Vector3.Zero;
@@ -699,7 +700,7 @@ namespace Terrarium3D
             CurrentTarget = Raycast3D.Cast(eye, dir, reach, out Raycast3D.HitResult hit) ? hit : null;
             if (SandboxHooks.SmartCursorActive && !DioramaMode && local.HeldItem != null && local.HeldItem.pick > 0)
                 ApplySmartCursor(local, eye);
-            RangedMagic3D.UpdateChanneling(dt, local, Player, eye, dir, mouse.LeftButton == ButtonState.Pressed);
+            RangedMagic3D.UpdateChanneling(dt, local, Player, eye, dir, mouse.LeftButton == ButtonState.Pressed && !Mount3D.BlocksItems);
             _enemyInView = FindEnemyInCone(eye, dir);
             // Refresh vanilla lighting for 3D torches/campfires on outer Z
             // layers every half second; CollectNearbyLightProps does AddLight.
@@ -728,9 +729,11 @@ namespace Terrarium3D
             if (SandboxHooks.TreeShakeTimer > 0f)
                 SandboxHooks.TreeShakeTimer = MathF.Max(0f, SandboxHooks.TreeShakeTimer - dt);
             _placeCooldown -= dt;
-            UpdateHeldMotion(dt, local.HeldItem, mouse.LeftButton == ButtonState.Pressed && !DioramaMode, lookDelta);
+            UpdateHeldMotion(dt, local.HeldItem, mouse.LeftButton == ButtonState.Pressed && !DioramaMode && !Mount3D.BlocksItems, lookDelta);
             _torchCooldown -= dt;
             _dioramaCooldown -= dt;
+            if (Mount3D.UpdateAbility(dt, local, Player, eye, dir, mouse.LeftButton == ButtonState.Pressed, mouse.RightButton == ButtonState.Pressed, DioramaMode))
+                _mineCooldown = _placeCooldown = 0.05f; // the drill owns both buttons
 
             if (mouse.LeftButton == ButtonState.Pressed && _mineCooldown <= 0f)
             {
@@ -1162,19 +1165,20 @@ namespace Terrarium3D
                 spriteBatch.DrawString(font, " (Meio)", meioPos, Color.Goldenrod, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
             }
             bool holdingBlock = Main.LocalPlayer != null && Main.LocalPlayer.HeldItem != null && Main.LocalPlayer.HeldItem.createTile >= TileID.Dirt;
-            if (Minecart3D.IsRiding || ((TerrariumConfig.Instance?.ShowControlsHint ?? true) && (holdingBlock || CurrentTarget.HasValue || _enemyInView != null)))
+            if (Minecart3D.IsRiding || Mount3D.IsRiding || ((TerrariumConfig.Instance?.ShowControlsHint ?? true) && (holdingBlock || CurrentTarget.HasValue || _enemyInView != null)))
             {
                 string hint = Minecart3D.IsRiding
                     ? "Carrinho | [R] Sair  [Espaco] Pular"
+                    : Mount3D.IsRiding ? Mount3D.Hint
                     : "[Esq] Minerar/Atacar  [Dir] Colocar  [Ctrl/C] Descer plat.  [G] Meio  [F] Tocha";
-                if (SandboxHooks.SmartCursorActive && !Minecart3D.IsRiding)
+                if (SandboxHooks.SmartCursorActive && !Minecart3D.IsRiding && !Mount3D.IsRiding)
                     hint += "  [Alt] Smart";
                 Vector2 hintPos = new Vector2(12f, statusPos.Y - font.MeasureString("Ag").Y - 2f);
                 spriteBatch.DrawString(font, hint, hintPos + new Vector2(1f, 1f), Color.Black, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
                 spriteBatch.DrawString(font, hint, hintPos, new Color(255, 255, 255, 160), 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
             }
 
-            if ((TerrariumConfig.Instance?.ShowHeldItem ?? true) && CurrentCameraMode == CameraMode.FirstPerson)
+            if ((TerrariumConfig.Instance?.ShowHeldItem ?? true) && CurrentCameraMode == CameraMode.FirstPerson && !Mount3D.BlocksItems)
                 DrawHeldItemViewmodel(spriteBatch);
         }
 

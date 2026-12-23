@@ -1625,6 +1625,7 @@ public static class World3D
             SnapshotOtherLayers(tx, ty);
 
         SetOverride(Key(tx, ty, z), 0);
+        Placing3D.Drop(tx, ty, z);
 
         if (killTile)
             EditVoxelTile(tx, ty, () => WorldGen.KillTile(tx, ty, noItem: false));
@@ -1816,7 +1817,7 @@ public static class World3D
         SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));
 
         if (z == HomeZ && !Main.tile[tx, ty].HasTile)
-            EditVoxelTile(tx, ty, () => WorldGen.PlaceTile(tx, ty, tileType, forced: true));
+            EditVoxelTile(tx, ty, () => WorldGen.PlaceTile(tx, ty, tileType, forced: true, style: style));
         else
             RecordSingleEdit(tx, ty);
 
@@ -1849,6 +1850,7 @@ public static class World3D
             return false;
 
         SetOverride(Key(tx, ty, z), 0);
+        Placing3D.Drop(tx, ty, z);
 
         if (z == HomeZ && Main.tile[tx, ty].HasTile)
             EditVoxelTile(tx, ty, () => WorldGen.KillTile(tx, ty, noItem: false));
@@ -1961,6 +1963,7 @@ public static class World3D
                     }
                     else
                         SetOverride(key, 0);
+                    Placing3D.Drop(tx, ty, z);
                 }
 
                 if (carved == before)
@@ -1979,7 +1982,7 @@ public static class World3D
         return carved;
     }
 
-    public static bool PlaceBlock(int tx, int ty, int z, int tileType)
+    public static bool PlaceBlock(int tx, int ty, int z, int tileType, int style = 0)
     {
         if (!InBounds(tx, ty, z) || tileType < 0 || tileType > ushort.MaxValue - 1)
             return false;
@@ -1990,12 +1993,13 @@ public static class World3D
         if (placeTile)
             SnapshotOtherLayers(tx, ty);
 
+        Placing3D.Drop(tx, ty, z); // a torch or other prop this block replaces
         SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));
 
         if (placeTile)
             EditVoxelTile(tx, ty, () =>
             {
-                WorldGen.PlaceTile(tx, ty, tileType, forced: true);
+                WorldGen.PlaceTile(tx, ty, tileType, forced: true, style: style);
                 WorldGen.SquareTileFrame(tx, ty);
             });
         else

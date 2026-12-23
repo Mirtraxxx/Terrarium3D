@@ -120,6 +120,7 @@ namespace Terrarium3D
                     Item held = self.HeldItem;
                     if (held != null && !held.IsAir
                         && (held.type == ItemID.LastPrism
+                            || held.createTile >= TileID.Dirt // Placing3D places and consumes it
                             || held.type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb
                             or ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite
                             || held.CountsAsClass(DamageClass.Melee)
@@ -511,13 +512,8 @@ namespace Terrarium3D
                 if (torch != null && CurrentTarget.HasValue)
                 {
                     Raycast3D.HitResult h = CurrentTarget.Value;
-                    if (World3D.PlaceProp(h.PlaceTx, h.PlaceTy, h.PlaceZ, TileID.Torches))
-                    {
-                        torch.stack--;
+                    if (Placing3D.Place(local, torch, h.PlaceTx, h.PlaceTy, h.PlaceZ))
                         _placeBounce = 1f;
-                        if (torch.stack <= 0)
-                            torch.TurnToAir();
-                    }
                     _torchCooldown = 0.25f;
                 }
                 else if (torch == null)
@@ -876,14 +872,7 @@ namespace Terrarium3D
                 else if (local.HeldItem != null && local.HeldItem.createTile >= TileID.Dirt
                     && Player.CanPlaceAt(h.PlaceTx, h.PlaceTy, h.PlaceZ))
                 {
-                    int ct = local.HeldItem.createTile;
-                    bool isPlatform = ct < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[ct];
-                    bool isProp = !isPlatform && (ct == TileID.Torches || ct == TileID.Campfire
-                        || (ct < Main.tileSolid.Length && !Main.tileSolid[ct]));
-                    bool placed = isProp
-                        ? World3D.PlaceProp(h.PlaceTx, h.PlaceTy, h.PlaceZ, ct, local.HeldItem.placeStyle, local.direction)
-                        : World3D.PlaceBlock(h.PlaceTx, h.PlaceTy, h.PlaceZ, ct);
-                    if (placed)
+                    if (Placing3D.Place(local, local.HeldItem, h.PlaceTx, h.PlaceTy, h.PlaceZ))
                     {
                         _placeCooldown = 0.18f;
                         _placeBounce = 1f;

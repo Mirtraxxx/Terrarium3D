@@ -82,7 +82,7 @@ public static class Liquid3D
     private static readonly List<(int X, int Y, bool WetOnly)> _changed = new();
     private static ushort[] _voxels = Array.Empty<ushort>();
     private static int _pass = 1, _epoch = 1, _cacheVersion, _skyColumns;
-    private static (int, int, bool, int, int, int, int, double) _worldKey;
+    private static (int, int, bool, int, int, int, int, double, int) _worldKey;
 
     public static bool TryGetLiquidAt(int tx, int ty, out int liquidType, out float fillHeight)
     {
@@ -257,7 +257,7 @@ public static class Liquid3D
     {
         _pass++;
         var worldKey = (depth, World3D.RoomDepth, TerrariumConfig.Instance?.OrganicDepth ?? true,
-            Main.worldID, Main.maxTilesX, Main.maxTilesY, Main.spawnTileY, Main.worldSurface);
+            Main.worldID, Main.maxTilesX, Main.maxTilesY, Main.spawnTileY, Main.worldSurface, World3D.UnderworldY);
         if (worldKey != _worldKey)
         {
             _worldKey = worldKey;

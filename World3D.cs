@@ -87,6 +87,25 @@ public static class World3D
     public const int UndergroundHalfSpan = 16;
     public static int UndergroundZMin => Math.Max(1, HomeZ - UndergroundHalfSpan);
     public static int UndergroundZMax => Math.Min(Depth - 2, HomeZ + UndergroundHalfSpan);
+    // Safe Underworld threshold: Main.UnderworldLayer is only meaningful in
+    // real worlds (maxTilesY >= 600); in the 300-tall synthetic test world it
+    // would be 100, above the surface. Tests set UnderworldLayerOverride.
+    internal static int? UnderworldLayerOverride;
+    public static int UnderworldY => UnderworldLayerOverride ?? (Main.maxTilesY >= 600 ? Main.UnderworldLayer : int.MaxValue);
+
+    // Volcanic cavern envelope in Hell: open across most of the depth, and
+    // ruined towers stand as standalone 3D structures inside it.
+    public const int HellHalfSpan = 44;
+    public const int HellRoomHalfSpan = 10;
+    public static int HellZMin => Math.Max(1, HomeZ - Math.Min(HellHalfSpan, Depth / 2 - 2));
+    public static int HellZMax => Math.Min(Depth - 2, HomeZ + Math.Min(HellHalfSpan, Depth / 2 - 2));
+    public static int HellRoomZMin => Math.Max(1, HomeZ - Math.Min(HellRoomHalfSpan, Depth / 2 - 2));
+    public static int HellRoomZMax => Math.Min(Depth - 2, HomeZ + Math.Min(HellRoomHalfSpan, Depth / 2 - 2));
+    public static int HellShellHalf => Math.Min(HellRoomHalfSpan, Depth / 2 - 2) + 1;
+
+    private static bool IsHellRuinedWall(ushort w)
+        => w is WallID.ObsidianBrick or WallID.ObsidianBrickUnsafe
+            or WallID.HellstoneBrick or WallID.HellstoneBrickUnsafe;
     // Sky zone: well above the ground surface (floating islands / sky clouds).
     // Depth >= 60 + high altitude, or a sky-island material well above
     // the surface. Allocation-free, O(1).
@@ -330,7 +349,8 @@ public static class World3D
                     continue;
                 if (n.TileType is TileID.Crimstone or TileID.Ebonstone or TileID.Mud
                     or TileID.SnowBlock or TileID.IceBlock or TileID.Sandstone or TileID.HardenedSand
-                    or TileID.Dirt or TileID.Stone or TileID.Granite or TileID.Marble or TileID.Ash)
+                    or TileID.Dirt or TileID.Stone or TileID.Granite or TileID.Marble or TileID.Ash
+                    or TileID.Obsidian or TileID.Hellstone)
                 {
                     rock = n.TileType;
                     return true;
@@ -353,8 +373,12 @@ public static class World3D
             case WallID.Marble: rock = TileID.Marble; return true;
             case WallID.AshWood: rock = TileID.Ash; return true;
             case WallID.Stone: rock = TileID.Stone; return true;
+            case WallID.ObsidianBrick: rock = TileID.Obsidian; return true;
+            case WallID.ObsidianBrickUnsafe: rock = TileID.Obsidian; return true;
+            case WallID.HellstoneBrick: rock = TileID.Hellstone; return true;
+            case WallID.HellstoneBrickUnsafe: rock = TileID.Hellstone; return true;
         }
-        rock = TileID.Stone;
+        rock = ty >= UnderworldY ? TileID.Ash : TileID.Stone;
         return true;
     }
 
@@ -604,7 +628,7 @@ public static class World3D
     // change takes effect on the next call.
     private readonly struct Env
     {
-        public readonly int Depth, HomeZ, RoomZMin, RoomZMax, Surface;
+        public readonly int Depth, HomeZ, RoomZMin, RoomZMax, Surface, Underworld;
         public readonly bool Organic;
 
         public Env(int depth, int roomDepth, bool organic)
@@ -614,11 +638,17 @@ public static class World3D
             RoomZMin = Math.Max(1, HomeZ - roomDepth / 2);
             RoomZMax = Math.Min(depth - 2, RoomZMin + roomDepth - 1);
             Surface = (int)Main.worldSurface;
+            Underworld = UnderworldY;
             Organic = organic;
         }
 
         public int UndergroundZMin => Math.Max(1, HomeZ - UndergroundHalfSpan);
         public int UndergroundZMax => Math.Min(Depth - 2, HomeZ + UndergroundHalfSpan);
+        public int HellZMin => Math.Max(1, HomeZ - Math.Min(HellHalfSpan, Depth / 2 - 2));
+        public int HellZMax => Math.Min(Depth - 2, HomeZ + Math.Min(HellHalfSpan, Depth / 2 - 2));
+        public int HellRoomZMin => Math.Max(1, HomeZ - Math.Min(HellRoomHalfSpan, Depth / 2 - 2));
+        public int HellRoomZMax => Math.Min(Depth - 2, HomeZ + Math.Min(HellRoomHalfSpan, Depth / 2 - 2));
+        public int HellShellHalf => Math.Min(HellRoomHalfSpan, Depth / 2 - 2) + 1;
     }
 
     private static Env ReadEnv()
@@ -1054,6 +1084,9 @@ public static class World3D
             if (Solid(e, z, out ushort type))
                 return (ushort)(type + 1);
             Tile t = Main.tile[tx, ty];
+            if (ty >= e.Underworld && IsHellRuinedWall(t.WallType)
+                && (z < e.HellRoomZMin || z > e.HellRoomZMax))
+                return 0;
             return t.HasTile && t.TileType < Main.tileSolidTop.Length && Main.tileSolidTop[t.TileType]
                 ? (ushort)(t.TileType + 1) : (ushort)0;
         }
@@ -1155,8 +1188,13 @@ public static class World3D
         private bool OrganicFill(in Env e, int z, out ushort tileType)
         {
             tileType = 0;
+            if (Wet())
+                return false;
             // Never fill inside a cozy room interior (flanks seal the outside).
             if (RoomWall() && z >= e.RoomZMin && z <= e.RoomZMax)
+                return false;
+            if (ty >= e.Underworld && IsHellRuinedWall(Main.tile[tx, ty].WallType)
+                && z >= e.HellRoomZMin && z <= e.HellRoomZMax)
                 return false;
             if (NonHouseWall())
                 return false;
@@ -1224,33 +1262,36 @@ public static class World3D
                 // Cozy room envelope: air tiles with a natural/underground wall
                 // are sealed solid outside [RoomZMin, RoomZMax]; the interior
                 // stays open. Vault the top inner corners under a ceiling.
+                // Hell ruined towers: interior [HellRoomZMin, HellRoomZMax] open,
+                // shell at HellRoomZMin - 1 / HellRoomZMax + 1 sealed, and
+                // outside the shell the volcanic cavern envelope decides.
                 if (RoomWall())
                 {
-                    if (z < e.RoomZMin || z > e.RoomZMax)
+                    if (ty >= e.Underworld && IsHellRuinedWall(t.WallType))
                     {
-                        if (Flank(out ushort flank))
+                        if (z >= e.HellRoomZMin && z <= e.HellRoomZMax)
                         {
-                            tileType = flank;
-                            return true;
+                            if ((z == e.HellRoomZMin || z == e.HellRoomZMax) && VaultCorner()
+                                && Flank(out ushort vault))
+                            {
+                                tileType = vault;
+                                return true;
+                            }
+                            return false;
                         }
+                        if (z == e.HellRoomZMin - 1 || z == e.HellRoomZMax + 1)
+                        {
+                            if (Flank(out ushort shell))
+                            {
+                                tileType = shell;
+                                return true;
+                            }
+                        }
+                        // Outside the shell: fall through to the cavern envelope.
                     }
-                    if ((z == e.RoomZMin || z == e.RoomZMax) && VaultCorner()
-                        && Flank(out ushort vault))
+                    else
                     {
-                        tileType = vault;
-                        return true;
-                    }
-                }
-                // Grow rocky ledges and overhangs into air voxels touching terrain.
-                // Underground cavern envelope: seal air outside the cozy 32-block
-                // cavern zone (Depth > 40, below the surface) with solid rock.
-                if (e.Depth > 40 && ty >= e.Surface + 2)
-                {
-                    int wobble = (int)MathF.Round((Broad(z) - 0.5f) * 6f);
-                    int funnel = Math.Max(0, (e.Surface + 20 - ty) / 3);
-                    if (z < e.UndergroundZMin - funnel + wobble || z > e.UndergroundZMax + funnel + wobble)
-                    {
-                        if (RoomWall())
+                        if (z < e.RoomZMin || z > e.RoomZMax)
                         {
                             if (Flank(out ushort flank))
                             {
@@ -1258,15 +1299,76 @@ public static class World3D
                                 return true;
                             }
                         }
-                        else if (CaveRock(out ushort rock))
+                        if ((z == e.RoomZMin || z == e.RoomZMax) && VaultCorner()
+                            && Flank(out ushort vault))
                         {
-                            tileType = rock;
+                            tileType = vault;
                             return true;
+                        }
+                    }
+                }
+                // Grow rocky ledges and overhangs into air voxels touching terrain.
+                // Underground cavern envelope: seal air outside the cozy 32-block
+                // cavern zone (Depth > 40, below the surface) with solid rock.
+                // Hell: a vast volcanic cavern (no funnel) sealed only at the
+                // z edges; Wet lava/water stays open across z = 1..Depth - 2.
+                if (e.Depth > 40 && ty >= e.Surface + 2)
+                {
+                    if (ty >= e.Underworld)
+                    {
+                        if (Wet())
+                        {
+                            if (z == 0 || z == e.Depth - 1)
+                            {
+                                if (CaveRock(out ushort rock))
+                                {
+                                    tileType = rock;
+                                    return true;
+                                }
+                                tileType = TileID.Obsidian;
+                                return true;
+                            }
                         }
                         else
                         {
-                            tileType = TileID.Stone;
-                            return true;
+                            int wobble = (int)MathF.Round((Broad(z) - 0.5f) * 6f);
+                            if (z == 0 || z == e.Depth - 1
+                                || z < e.HellZMin + wobble || z > e.HellZMax + wobble)
+                            {
+                                if (CaveRock(out ushort rock))
+                                {
+                                    tileType = rock;
+                                    return true;
+                                }
+                                tileType = TileID.Ash;
+                                return true;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        int wobble = (int)MathF.Round((Broad(z) - 0.5f) * 6f);
+                        int funnel = Math.Max(0, (e.Surface + 20 - ty) / 3);
+                        if (z < e.UndergroundZMin - funnel + wobble || z > e.UndergroundZMax + funnel + wobble)
+                        {
+                            if (RoomWall())
+                            {
+                                if (Flank(out ushort flank))
+                                {
+                                    tileType = flank;
+                                    return true;
+                                }
+                            }
+                            else if (CaveRock(out ushort rock))
+                            {
+                                tileType = rock;
+                                return true;
+                            }
+                            else
+                            {
+                                tileType = TileID.Stone;
+                                return true;
+                            }
                         }
                     }
                 }
@@ -1330,6 +1432,8 @@ public static class World3D
                     tileType = type;
                     return true;
                 }
+                if (ty >= e.Underworld && fromHome > e.HellShellHalf)
+                    return false;
                 if (ty >= e.Surface || (t.WallType != WallID.None && !Main.wallHouse[t.WallType]))
                 {
                     if (Flank(out ushort jamb))
@@ -1340,6 +1444,12 @@ public static class World3D
                 }
                 return false;
             }
+
+            // Ruined tower bricks stand only within the shell (HomeZ ± 11);
+            // beyond it the volcanic cavern is open, not a 96-deep slab.
+            if (ty >= e.Underworld && type is (TileID.ObsidianBrick or TileID.HellstoneBrick)
+                && fromHome > e.HellShellHalf)
+                return false;
 
             bool isTrunk = type == TileID.LivingWood || type == TileID.LivingMahogany;
             bool isCanopy = type == TileID.LeafBlock || type == TileID.LivingMahoganyLeaves;
@@ -1645,6 +1755,10 @@ public static class World3D
     {
         tileType = 0;
         if (!TryGetTileTypeRaw(tx, ty, z, out ushort type))
+            return false;
+        if (ty >= UnderworldY && tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
+            && IsHellRuinedWall(Main.tile[tx, ty].WallType)
+            && (z < HellRoomZMin || z > HellRoomZMax))
             return false;
         if (type < Main.tileSolidTop.Length && Main.tileSolidTop[type])
         {

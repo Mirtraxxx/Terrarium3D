@@ -2,3 +2,4 @@ displayName = Terrarium 3D (Glass Corridor)
 author = Mirtrax
 version = 0.1
 side = Client
+buildIgnore = tests/*

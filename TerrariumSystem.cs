@@ -407,6 +407,7 @@ namespace Terrarium3D
                         AutoBoss2D = true;
                         _announcedBossDead = false;
                         CurrentTarget = null;
+                        Player.SyncToTerraria(local);
                         Main.NewText("Modo Boss 2D ativo!", 255, 220, 120);
                         return;
                     }

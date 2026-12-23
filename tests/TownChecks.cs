@@ -39,7 +39,17 @@ public static class TownChecks
         var bricks = new ushort[xs.Count];
         Array.Fill(bricks, (ushort)(TileID.BlueDungeonBrick + 1));
         World3D.ImportOverrides(xs.ToArray(), ys.ToArray(), zs.ToArray(), bricks);
+        Simulate(DoorX + 7);
 
+        // Keep the same flat surrounding grade so walking outside cannot
+        // be mistaken for falling down the adjacent shaft.
+        DungeonEntranceChecks.Build(flat: true);
+        Checks.Assert(World3D.IsSolid(DoorX + 2, FloorY - 3, World3D.HomeZ - 37), "missing colonnade pillar");
+        Simulate(DoorX - 35);
+    }
+
+    private static void Simulate(int shaftX)
+    {
         Player3D player = TerrariumSystem.Player;
         bool downed = NPC.downedBoss3;
         NPC.downedBoss3 = false;
@@ -64,7 +74,7 @@ public static class TownChecks
             if (npc.Bottom.Y > (FloorY + 1) * 16) fallen++;
             // Lost down the shaft, as in worlds already played with the bug.
             Enemy3D.Reset();
-            npc.Bottom = new Vector2((DoorX + 7) * 16, (FloorY + 40) * 16);
+            npc.Bottom = new Vector2(shaftX * 16, (FloorY + 40) * 16);
             player.Position.X = DoorX - 100;
             for (int t = 0; t < 120; t++) Enemy3D.Update(1f / 60f, player);
             player.Position.X = DoorX - 15;

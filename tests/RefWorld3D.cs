@@ -871,6 +871,14 @@ public static class RefWorld3D
             return true;
         }
 
+        var entrance = DungeonEntrance3D.At(tx, ty, Depth);
+        if (entrance.Owned)
+        {
+            int code = entrance.Evaluate(z - HomeZ);
+            if (code <= 0) return false;
+            tileType = (ushort)(code - 1);
+            return true;
+        }
         if (Depth >= 60 && SkyIsland3D.TryFind(tx, ty, out var island)
             && !island.IsHouseCell(tx, ty, z))
         {
@@ -1499,6 +1507,14 @@ public static class RefWorld3D
             return true;
         }
 
+        var entrance = DungeonEntrance3D.At(tx, ty, Depth);
+        if (entrance.Owned)
+        {
+            int code = entrance.Evaluate(z - HomeZ);
+            if (code >= 0) return false;
+            tileType = (ushort)(-code - 1);
+            return true;
+        }
         Tile t = Main.tile[tx, ty];
         if (!t.HasTile)
             return false;

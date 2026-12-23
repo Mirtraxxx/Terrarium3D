@@ -52,6 +52,7 @@ public static class Checks
         ("open-door", OpenDoor),
         ("mod-windows", WindowChecks.CheatSheet),
         ("hell", Hell),
+        ("dungeon-entrance", DungeonEntranceChecks.Run),
         ("sky-islands", SkyIslandChecks.Run),
         ("ocean", OceanChecks.Run),
     };

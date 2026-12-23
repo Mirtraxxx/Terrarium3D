@@ -152,6 +152,152 @@ public static class LiquidChecks
             $"breath-3d: breath did not drain in 3D water ({local.breath})");
     }
 
+    private static int FlowAmount(int x, int y, int z)
+        => LiquidFlow3D.TryGet(x, y, z, out _, out float fill) ? (int)MathF.Round(fill * 255f) : 0;
+
+    private static int FlowType(int x, int y, int z)
+        => LiquidFlow3D.TryGet(x, y, z, out int type, out _) ? type : -1;
+
+    private static void Settle()
+    {
+        for (int i = 0; i < 500 && LiquidFlow3D.FrontierCount > 0; i++)
+            LiquidFlow3D.Step(64);
+        Checks.Assert(LiquidFlow3D.FrontierCount == 0, "flow did not settle");
+    }
+
+    private static void BuildEnclosedPool(int x0, int x1, int y, int z, int liquidId)
+    {
+        SyntheticWorld.Pool(x0, y, x1, y, liquidId);
+        // Basin at z-1, z and z+1 (pool liquid is Main.tile, so all layers
+        // are wet): side walls at y, y+1 and y+2, catch floor at y+3, so
+        // fallen water settles in a few cells instead of flooding the ground.
+        // are wet): side walls at y, y+1 and y+2, catch floor at y+3, so
+        // fallen water settles in a few cells instead of flooding the ground.
+        foreach (int zz in new[] { z - 1, z, z + 1 })
+        {
+            for (int x = x0; x <= x1; x++)
+                Checks.Assert(World3D.PlaceBlock(x, y + 1, zz, TileID.Stone), $"floor at {x},{y + 1},{zz} not placed");
+            foreach (int yy in new[] { y, y + 1, y + 2 })
+            {
+                Checks.Assert(World3D.PlaceBlock(x0 - 1, yy, zz, TileID.Stone), $"left wall at {x0 - 1},{yy},{zz} not placed");
+                Checks.Assert(World3D.PlaceBlock(x1 + 1, yy, zz, TileID.Stone), $"right wall at {x1 + 1},{yy},{zz} not placed");
+            }
+            for (int x = x0 - 1; x <= x1 + 1; x++)
+                Checks.Assert(World3D.PlaceBlock(x, y + 3, zz, TileID.Stone), $"catch floor at {x},{y + 3},{zz} not placed");
+        }
+        // Placements queued the pool; clear it so only the break triggers flow.
+        LiquidFlow3D.Reset();
+    }
+
+    private static void BottomBreak(int x0, int x1, int liquidId, string what)
+    {
+        int z = World3D.HomeZ + 10, y = 50, x = (x0 + x1) / 2;
+        FreshWorld();
+        BuildEnclosedPool(x0, x1, y, z, liquidId);
+        Checks.Assert(FlowAmount(x, y, z) == 255, $"{what}: pool not wet before break");
+        Checks.Assert(World3D.MineBlock(x, y + 1, z), $"{what}: floor at {x},{y + 1},{z} not mined");
+        LiquidFlow3D.Step(1);
+        Checks.Assert(FlowAmount(x, y, z) == 0, $"{what}: source did not drain to 0 (got {FlowAmount(x, y, z)})");
+        Checks.Assert(FlowAmount(x, y + 1, z) > 0, $"{what}: water did not fall into floor cell");
+        Checks.Assert(FlowType(x, y + 1, z) == liquidId, $"{what}: fallen liquid type {FlowType(x, y + 1, z)} != {liquidId}");
+        // Newly-wet dry column below must be meshed by Liquid3D.Rebuild.
+        var snap = Snapshot(x, y, fresh: false);
+        Checks.Assert(HasVertex(snap.Vertices, x, x, y + 1, y + 1), $"{what}: Rebuild emitted no vertex for newly-wet column {x},{y + 1}");
+        Settle();
+        Checks.Assert(FlowAmount(x, y, z) == 0, $"{what}: source regenerated from baseline after settle");
+        bool below = false;
+        for (int yy = y + 2; yy <= y + 65; yy++)
+            if (FlowAmount(x, yy, z) > 0) { below = true; break; }
+        Checks.Assert(below, $"{what}: water never fell below floor cell");
+    }
+
+    public static void Flow()
+    {
+        BottomBreak(120, 122, LiquidID.Water, "water bottom break");
+        BottomBreak(130, 132, LiquidID.Lava, "lava bottom break");
+
+        // Platforms are not floors: water falls right through them.
+        int z = World3D.HomeZ + 10;
+        FreshWorld();
+        SyntheticWorld.Pool(140, 50, 140, 50, LiquidID.Water);
+        Checks.Assert(World3D.PlaceBlock(140, 51, z, TileID.Platforms), "platform not placed");
+        foreach (int zz in new[] { z - 1, z, z + 1 })
+        {
+            Checks.Assert(World3D.PlaceBlock(140, 53, zz, TileID.Stone), $"platform catch floor at {zz} not placed");
+            Checks.Assert(World3D.PlaceBlock(139, 52, zz, TileID.Stone), $"platform left wall at {zz} not placed");
+            Checks.Assert(World3D.PlaceBlock(141, 52, zz, TileID.Stone), $"platform right wall at {zz} not placed");
+        }
+        Checks.Assert(!World3D.IsSolid(140, 51, z), "platform counted as solid");
+        LiquidFlow3D.Reset();
+        LiquidFlow3D.NotifyEdit(140, 50, z);
+        LiquidFlow3D.Step(1);
+        Checks.Assert(FlowAmount(140, 50, z) == 0, "water did not drain through platform");
+        Checks.Assert(FlowAmount(140, 51, z) > 0, "water did not enter platform cell");
+        Settle();
+        bool through = false;
+        for (int yy = 52; yy <= 115; yy++)
+            if (FlowAmount(140, yy, z) > 0) { through = true; break; }
+        Checks.Assert(through, "water never fell through platform to below");
+
+        // Side wall break: spills sideways, then falls.
+        FreshWorld();
+        BuildEnclosedPool(150, 152, 50, z, LiquidID.Water);
+        Checks.Assert(World3D.MineBlock(149, 50, z), "side wall not mined");
+        Settle();
+        Checks.Assert(FlowAmount(150, 50, z) < 255, "pool did not spill sideways");
+        bool spilled = FlowAmount(149, 50, z) > 0;
+        for (int yy = 51; yy <= 115 && !spilled; yy++)
+            if (FlowAmount(149, yy, z) > 0) spilled = true;
+        Checks.Assert(spilled, "no water in the opened side column or below it");
+
+        // Settled = 0 work.
+        int version = LiquidFlow3D.Version, overrides = LiquidFlow3D.OverrideCount;
+        var clock = Stopwatch.StartNew();
+        for (int i = 0; i < 100; i++) LiquidFlow3D.Step();
+        double settledMs = clock.Elapsed.TotalMilliseconds;
+        Checks.Assert(settledMs < 1.0, $"100 settled Step() calls took {settledMs:F3} ms");
+        Checks.Assert(LiquidFlow3D.Version == version && LiquidFlow3D.OverrideCount == overrides,
+            "settled Step() mutated state");
+
+        // Active queue: >=64 cells, one Step(64) median < 0.5 ms.
+        FreshWorld();
+        BuildEnclosedPool(160, 223, 50, z, LiquidID.Water);
+        var times = new List<double>();
+        for (int run = 0; run < 5; run++)
+        {
+            for (int x = 160; x <= 223; x++) LiquidFlow3D.NotifyEdit(x, 50, z);
+            Checks.Assert(LiquidFlow3D.FrontierCount >= 64, $"active queue only {LiquidFlow3D.FrontierCount} cells");
+            var c = Stopwatch.StartNew();
+            LiquidFlow3D.Step(64);
+            times.Add(c.Elapsed.TotalMilliseconds);
+        }
+        times.Sort();
+        Checks.Assert(times[times.Count / 2] < 0.5, $"Step(64) median {times[times.Count / 2]:F3} ms");
+
+        // Save/load round-trip restores drained and fallen cells identically.
+        FreshWorld();
+        BuildEnclosedPool(120, 122, 50, z, LiquidID.Water);
+        Checks.Assert(World3D.MineBlock(121, 51, z), "save/load floor not mined");
+        Settle();
+        var before = new Dictionary<(int, int, int), (int, int)>();
+        for (int zz = z - 1; zz <= z + 1; zz++)
+            for (int x = 119; x <= 124; x++)
+                for (int yy = 50; yy <= 115; yy++)
+                    before[(x, yy, zz)] = (FlowType(x, yy, zz), FlowAmount(x, yy, zz));
+        var tag = new Terraria.ModLoader.IO.TagCompound();
+        LiquidFlow3D.SaveWorldData(tag);
+        World3D.Reset();
+        LiquidFlow3D.LoadWorldData(tag);
+        Checks.Assert(FlowAmount(121, 50, z) == 0, "save/load: drained source regenerated");
+        foreach (var (cell, expect) in before)
+        {
+            var got = (FlowType(cell.Item1, cell.Item2, cell.Item3), FlowAmount(cell.Item1, cell.Item2, cell.Item3));
+            Checks.Assert(got == expect, $"save/load changed {cell}: {expect} -> {got}");
+        }
+        Checks.Assert(LiquidFlow3D.FrontierCount == 0, "save/load left a frontier");
+        Console.WriteLine($"  bottom/side/platform, settled {settledMs:F3} ms, Step(64) median {times[times.Count / 2]:F3} ms");
+    }
+
     private static int Const(string name) => (int)typeof(Liquid3D).GetField(name, Any).GetValue(null);
 
     private static void FreshWorld()

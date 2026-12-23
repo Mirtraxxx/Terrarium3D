@@ -248,6 +248,7 @@ namespace Terrarium3D
             }
             DungeonEntrance3D.Save(tag);
             SkyIsland3D.SaveWorldData(tag);
+            LiquidFlow3D.SaveWorldData(tag);
         }
 
         public override void LoadWorldData(TagCompound tag)
@@ -265,6 +266,7 @@ namespace Terrarium3D
             }
             DungeonEntrance3D.Load(tag);
             SkyIsland3D.LoadWorldData(tag);
+            LiquidFlow3D.LoadWorldData(tag);
         }
 
         private static bool ShouldSkipVanillaTiles()
@@ -674,6 +676,7 @@ namespace Terrarium3D
             }
             if (!ridingCart)
                 Liquid3D.UpdatePlayerLiquid(dt, Player, jump);
+            LiquidFlow3D.Step();
             PlayerBillboard3D.Tick(Player, local.HeldItem, ridingCart || Mount3D.IsRiding);
             Player.SyncToTerraria(local);
             if (!SandboxHooks.GodMode)

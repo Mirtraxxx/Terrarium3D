@@ -719,6 +719,16 @@ public static class Liquid3D
 
     public static void DrawWorldLiquids(GraphicsDevice gd, Matrix view, Matrix projection, Player3D player, bool diorama, bool underground, float fogStart, float fogEnd, Vector3 fogColor)
     {
+        Prepare(player, diorama, underground);
+        DrawPrepared(gd, view, projection, player, diorama, underground, fogStart, fogEnd, fogColor);
+    }
+
+    internal static (int Left, int Right) CommittedX =>
+        (Math.Max(0, centerX - LiquidRadiusX), Math.Min(Main.maxTilesX, centerX + LiquidRadiusX + 1));
+    internal static int CommittedY => centerY;
+
+    internal static void Prepare(Player3D player, bool diorama, bool underground)
+    {
         int x = (int)MathF.Floor(player.Position.X);
         int y = (int)MathF.Floor(-player.Position.Y);
         int depth = World3D.Depth;
@@ -742,6 +752,10 @@ public static class Liquid3D
             else
                 lastScan = Main.GameUpdateCount;
         }
+    }
+
+    internal static void DrawPrepared(GraphicsDevice gd, Matrix view, Matrix projection, Player3D player, bool diorama, bool underground, float fogStart, float fogEnd, Vector3 fogColor)
+    {
         if (Clear.Count + Molten.Count == 0)
             return;
 

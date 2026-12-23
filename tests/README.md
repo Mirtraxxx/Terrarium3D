@@ -8,7 +8,7 @@ From the mod folder (Git Bash; in PowerShell use `& "$env:USERPROFILE\.dotnet\do
     "$USERPROFILE/.dotnet/dotnet" run -c Release --project tests -p:BuildMod=false
     "$USERPROFILE/.dotnet/dotnet" run -c Release --project tests -p:BuildMod=false -- match edit-log
 
-Arguments are check names (`bench` runs both benchmarks). Exit code: 0 pass,
+Arguments are check names (`bench` runs all benchmarks). Exit code: 0 pass,
 1 failure, 2 unknown name. `TEST_TRACE=1` prints stack traces. Another tModLoader
 install: `-p:tML=<folder>\`.
 
@@ -33,7 +33,13 @@ install: `-p:tML=<folder>\`.
 | open-door | opening a door clears only the doorway; the walls beside it in depth stay, whichever way it swings |
 | mod-windows | an open, sliding-in or expanded-hotbar Cheat Sheet window counts as UI, so the mouse is released; a closed, closing, collapsed or deselected one does not, and standard 2D mode leaves every interface layer active with no `Terrarium3D: Scene` |
 | mesh-palms | palms are drawn with vanilla's frames, lean and crown, scattered over the depth, and an axe fells them where they are drawn |
-| bench-walk | main-thread ms per frame of the chunk cache while walking and bombing |
+| horizon-bounds | Clipped page vertices and indices at both world ends for depths 18, 60, 96 and 120, plus underground scheduling |
+| horizon-seam | Committed and retained chunks, missing and replacing jobs, all 16 chunk offsets and eight liquid offsets, shared 4/8 grid edge |
+| horizon-ocean | Fractional lake and ocean levels, exposed water runs and dry sandbars |
+| horizon-island, horizon-dungeon | Cloud underside, air gap, house, lake, vertical coverage and dungeon parapet height and color |
+| horizon-cache | Warm allocations, edit locality, stale job rejection after teleport, depth change and disposal |
+| bench-horizon | Main-thread scheduler slices for cold fill, entry, teleport and edits. Reports median, p95, p99, worst, cached vertices and triangles. Excludes background time, sleep and GPU work. |
+| bench-walk | Paired 280-frame wide-world walk with the horizon disabled and enabled, followed by surface and cave walks and bombs |
 | hell | Hell is a vast volcanic cavern open at HomeZ ± 40 and sealed at the z edges, ruined towers stand alone (interior ± 10, shell ± 11), lava spans the depth, and HomeZ matches vanilla |
 | sky-islands | round sky islands: watertight bowl water, HomeZ fidelity, house pavilion, dig/save-load stability, z-aware swimming |
 | ocean | Ocean seabed varies in 3D relief at shoreline and deep floor, deep water stays open across the depth, HomeZ +/- 1 matches vanilla, no underwater air pockets, liquid cached == full, inland pools untouched |

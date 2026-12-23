@@ -29,7 +29,7 @@ public static class ProjectileChecks
     private static void Mode(bool threeD)
         => typeof(TerrariumSystem).GetProperty("Active3D", Any).SetValue(null, threeD);
 
-    private static Player Setup()
+    internal static Player Setup()
     {
         typeof(MovementChecks).GetMethod("Flat", Any).Invoke(null, null);
         OpenAir();

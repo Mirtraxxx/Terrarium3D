@@ -315,6 +315,7 @@ namespace Terrarium3D
             || Main.mapFullscreen
             || (local != null && local.talkNPC >= 0)
             || !string.IsNullOrEmpty(Main.npcChatText)
+            || ModWindows3D.AnyOpen()
             || Main.instance == null
             || !Main.instance.IsActive;
 
@@ -448,17 +449,15 @@ namespace Terrarium3D
                 local.breath = local.breathMax;
             }
 
-            // UI open / window inactive: pause mouse-look capture, show cursor.
+            // UI open / window inactive: pause mouse-look capture. The only
+            // cursor is Terraria's own, which is where every UI reads the click.
             if (IsUiOpen(local))
             {
                 _skipMouseRecenter = true;
-                Main.instance.IsMouseVisible = true;
                 // Vanilla still updates the hidden player: hold it where the 3D player stands.
                 Player.SyncToTerraria(local);
                 return;
             }
-
-            Main.instance.IsMouseVisible = DioramaMode;
 
             KeyboardState keyboard = Keyboard.GetState();
             float forwardInput = (keyboard.IsKeyDown(Keys.W) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.S) ? 1f : 0f);
@@ -841,7 +840,6 @@ namespace Terrarium3D
                     Main.playerInventory = false;
                     SoundEngine.PlaySound(SoundID.MenuOpen);
                     _skipMouseRecenter = true;
-                    Main.instance.IsMouseVisible = true;
                     _placeCooldown = 0.35f;
                 }
             }
@@ -1098,7 +1096,7 @@ namespace Terrarium3D
                 return;
 
             Vector2 center = new Vector2(Main.screenWidth / 2f, Main.screenHeight / 2f);
-            if (!DioramaMode)
+            if (!DioramaMode && !IsUiOpen(Main.LocalPlayer))
             {
                 Vector2 plusSize = font.MeasureString("+");
                 Vector2 plusOrigin = plusSize * 0.5f;

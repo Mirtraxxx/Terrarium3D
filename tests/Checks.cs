@@ -41,6 +41,7 @@ public static class Checks
         ("mount-drill", MountChecks.Drill),
         ("mount-lifecycle", MountChecks.Lifecycle),
         ("old-man", TownChecks.OldMan),
+        ("mod-windows", WindowChecks.CheatSheet),
     };
 
     private const int ChunkW = 18, ChunkH = 34;

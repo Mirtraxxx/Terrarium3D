@@ -11,7 +11,7 @@ namespace Terrarium3D;
 
 public static class WeaponVfx3D
 {
-    private enum Kind { Wave, Slash, Arrow, Rift, Impact }
+    private enum Kind { Wave, Slash, Arrow, Impact }
     private sealed class Fx
     {
         public Kind Type;
@@ -30,17 +30,15 @@ public static class WeaponVfx3D
     private static readonly Spark[] Sparks = new Spark[256];
     private static int _nextSpark, _liveSparks;
     private static Texture2D _white;
-    private static bool Original => TerrariumConfig.Instance?.WeaponVfxMode == WeaponVfxStyle.TerrariaOriginal3D;
-
     private static readonly List<Fx> Active = new();
-    private static readonly Color[] Spectrum = [new(255, 36, 69), new(255, 128, 24), new(255, 232, 32),
-        new(44, 255, 123), new(28, 209, 255), new(174, 66, 255)];
-    private static readonly Color Gold = new(255, 184, 43), Mint = new(26, 255, 141), Ice = new(66, 208, 255);
+    private static readonly Color[] Spectrum = [new(255, 73, 211), new(255, 102, 92), new(255, 229, 93),
+        new(78, 255, 163), new(58, 224, 255), new(143, 123, 255)];
+    private static readonly Color Gold = new(255, 184, 43), Mint = new(26, 255, 141);
     private static Vertex[] _vertices = new Vertex[16384];
     private static int _count;
     private static BasicEffect _effect;
     private static Vector3 _eye, _right, _up;
-    private static float _time;
+    private static float _time, _prismSpin;
     private static bool _reverseWave;
 
     private static Vector3 Unit(Vector3 v, Vector3 fallback) =>
@@ -67,12 +65,9 @@ public static class WeaponVfx3D
         Add(new Fx { Type = Kind.Wave, Position = origin, Direction = Unit(dir, Vector3.Forward),
             Roll = _reverseWave ? -0.28f : 0.28f,
             Speed = speed, Life = Math.Min(3f, 105f / speed), Sprite = ProjectileID.TerraBlade2Shot });
-        if (Original)
-        {
-            dir = Unit(dir, Vector3.Forward);
-            Add(new Fx { Type = Kind.Slash, Position = origin + dir * 1.1f, Direction = dir,
-                Roll = _reverseWave ? -1f : 1f, Life = 0.22f, Sprite = ProjectileID.TerraBlade2Shot });
-        }
+        dir = Unit(dir, Vector3.Forward);
+        Add(new Fx { Type = Kind.Slash, Position = origin + dir * 1.1f, Direction = dir,
+            Roll = _reverseWave ? -1f : 1f, Life = 0.22f, Sprite = ProjectileID.TerraBlade2Shot });
         _reverseWave = !_reverseWave;
     }
 
@@ -84,7 +79,6 @@ public static class WeaponVfx3D
             ItemID.JestersArrow => ProjectileID.JestersArrow,
             _ => ProjectileID.WoodenArrowFriendly
         };
-        Add(new Fx { Type = Kind.Rift, Position = skyOrigin, Life = 0.55f });
         for (int i = 0; i < 4; i++)
         {
             Vector3 spread = Radial(Vector3.UnitX, Vector3.UnitZ, i * 2.4f + _time) * (0.32f + i * 0.33f);
@@ -100,7 +94,12 @@ public static class WeaponVfx3D
     {
         if (dt <= 0) return;
         _time = (_time + dt) % 3600f;
-        bool original = Original;
+        // Integrate angular velocity so a late cast cannot inherit hours of phase acceleration.
+        if (SandboxHooks.LastPrismActive)
+        {
+            float conv = Math.Clamp(SandboxHooks.LastPrismCharge / 0.85f, 0f, 1f);
+            _prismSpin = (_prismSpin + dt * (1.8f + conv * 5.5f)) % MathF.Tau;
+        }
         if (_liveSparks > 0)
         {
             _liveSparks = 0;
@@ -132,7 +131,7 @@ public static class WeaponVfx3D
                 fx.Position = p;
                 distance -= step;
             }
-            if (original && fx.Type is Kind.Wave or Kind.Slash)
+            if (fx.Type is Kind.Wave or Kind.Slash)
             {
                 Vector3 p = fx.Position;
                 if (fx.Type == Kind.Wave)
@@ -158,7 +157,7 @@ public static class WeaponVfx3D
         _nextSpark = _liveSparks = 0;
         _reverseWave = false;
         _count = 0;
-        _time = 0;
+        _time = _prismSpin = 0;
     }
 
     public static void Dispose()
@@ -209,18 +208,6 @@ public static class WeaponVfx3D
             Vector3 next = Radial(u, v, i * MathF.Tau / sides) * radius;
             Quad(a + last, a + next, b + next, b + last, start, end);
             last = next;
-        }
-    }
-
-    private static void Ring(Vector3 center, Vector3 normal, float radius, float width, Color color, int segments = 32)
-    {
-        Basis(Unit(normal, Vector3.Up), out var u, out var v);
-        Vector3 a = center + u * radius;
-        for (int i = 1; i <= segments; i++)
-        {
-            Vector3 b = center + Radial(u, v, i * MathF.Tau / segments) * radius;
-            Streak(a, b, width, color, color);
-            a = b;
         }
     }
 
@@ -349,7 +336,7 @@ public static class WeaponVfx3D
             }
             if (tex == null)
             {
-                Storm(fx, true);
+                Streak(p, p - dir * 1.1f, 0.038f, Color.White, Gold);
                 return;
             }
             Flush(gd);
@@ -437,52 +424,35 @@ public static class WeaponVfx3D
             Tube(a, b, 0.086f * w, new Color(255, 232, 127), Gold);
             Streak(a, b, 0.033f, Color.White, Color.White);
         }
-        for (int i = 0; i < 19; i++)
-        {
-            float f = (i / 19f + fx.Age * 1.9f) % 1;
-            Vector3 a = p + Radial(u, v, i * 2.4f + f * 5) * (0.35f + f * 1.85f) - d * (f * 3.7f);
-            Streak(a, a - d * 0.39f, 0.045f, Mint * (1 - f), Color.Transparent);
-        }
-        float pulse = fx.Age * 3 % 1;
-        Ring(p - d * pulse, d, 0.35f + pulse * 1.75f, 0.04f, Gold * (1 - pulse));
     }
 
-    private static void Storm(Fx fx, bool creative)
+    private static void StormImpact(Fx fx)
     {
         float t = Math.Clamp(fx.Age / fx.Life, 0, 1);
-        Vector3 p = fx.Position;
-        if (fx.Type == Kind.Rift)
+        Star(fx.Position, 0.82f * (1 - t), Color.White);
+        for (int i = 0; i < 7; i++)
         {
-            if (!creative) return;
-            float glow = MathF.Sin(t * MathHelper.Pi);
-            Ring(p, Vector3.Up, 1.6f + t * 0.36f, 0.08f, Gold * glow);
-            Ring(p, Vector3.Up, 1.45f, 0.032f, Color.White * glow);
-            for (int i = 0; i < 12; i++)
-                Star(p + Radial(Vector3.UnitX, Vector3.UnitZ, i * MathF.Tau / 12 + t) * 1.6f, 0.26f, Gold * glow);
-        }
-        else if (fx.Type == Kind.Arrow)
-        {
-            Vector3 tail = p - fx.Direction * Math.Min(5, fx.Age * fx.Speed);
-            Tube(p, tail, 0.15f, Ice * 0.59f, Color.Transparent);
-            Streak(p, tail, 0.053f, Gold, Color.Transparent);
-            Tube(p, p - fx.Direction * 1.1f, 0.038f, Color.White, Gold);
-            Star(p, 0.34f, Color.White);
-        }
-        else
-        {
-            Star(p, 0.82f * (1 - t), Color.White);
-            if (creative)
-                Ring(p + Vector3.Up * 0.06f, Vector3.Up, 0.12f + 1.85f * t, 0.067f * (1 - t), Gold * (1 - t));
-            for (int i = 0; i < 7; i++)
-            {
-                Vector3 offset = Radial(Vector3.UnitX, Vector3.UnitZ, i * 2.4f) * t
-                    + Vector3.Up * (t * (1.1f + i % 3 * 0.55f) - t * t);
-                Star(p + offset, 0.19f * (1 - t), creative && i % 2 == 0 ? Ice : Gold);
-            }
+            Vector3 offset = Radial(Vector3.UnitX, Vector3.UnitZ, i * 2.4f) * t
+                + Vector3.Up * (t * (1.1f + i % 3 * 0.55f) - t * t);
+            Star(fx.Position + offset, 0.19f * (1 - t), Gold);
         }
     }
 
-    private static void Prism(bool creative)
+    private static void Triangle(Vector3 a, Vector3 b, Vector3 c, Color ca, Color cb, Color cc)
+    {
+        if (_count + 3 > _vertices.Length) Array.Resize(ref _vertices, _vertices.Length * 2);
+        _vertices[_count++] = new(a, ca, Vector2.Zero);
+        _vertices[_count++] = new(b, cb, Vector2.Zero);
+        _vertices[_count++] = new(c, cc, Vector2.Zero);
+    }
+
+    private static Color Opacity(Color tint, float alpha)
+    {
+        tint.A = (byte)(255f * Math.Clamp(alpha, 0f, 1f));
+        return tint;
+    }
+
+    private static void Prism()
     {
         float length = SandboxHooks.LastPrismLength;
         if (length <= 0) return;
@@ -491,84 +461,99 @@ public static class WeaponVfx3D
         Vector3 end = start + dir * length;
         if (Vector3.DistanceSquared(_eye, start) < 4.5f)
         {
-            start += dir * 1.15f + _right * 0.42f - _up * 0.24f;
+            start = _eye + dir * 1.45f + _right * 0.34f - _up * 0.26f;
             dir = Unit(end - start, dir);
             length = Vector3.Distance(start, end);
         }
-        float focusDistance = MathF.Min(length, 2.2f);
+        if (length < 0.001f) return;
         Basis(dir, out var u, out var v);
-        float phase = _time * 5;
-        if (creative)
-        {
-            for (int i = 0; i < 6; i++)
-            {
-                Vector3 a = start + Radial(u, v, phase + i * MathF.Tau / 6) * 0.22f;
-                Vector3 b = start + Radial(u, v, phase + (i + 1) * MathF.Tau / 6) * 0.22f;
-                Quad(a, b, start + dir * 0.61f, start + dir * 0.61f, Spectrum[i], Color.White);
-                Quad(b, a, start - dir * 0.38f, start - dir * 0.38f, Spectrum[i], Spectrum[i] * 0.52f);
-                float offset = 0.45f + i * 1.15f;
-                if (offset <= length)
-                    Ring(start + dir * offset, dir + Radial(u, v, phase + i * MathF.Tau / 6) * 0.12f,
-                        0.38f + i * 0.14f, 0.016f, Spectrum[i] * 0.75f, segments: 18);
-            }
-        }
-        float focus = MathHelper.SmoothStep(0, 1, (charge - 0.6f) / 0.4f);
-        if (!creative)
-        {
-            Vector3 convergence = start + dir * focusDistance;
-            for (int i = 0; i < 6; i++)
-            {
-                Vector3 source = start + Radial(u, v, phase + i * MathF.Tau / 6) * 0.23f;
-                Color color = Spectrum[i];
-                Streak(source, convergence, 0.095f, color * 0.38f, color * 0.38f);
-                Streak(source, convergence, 0.045f, color, color);
-            }
-            Star(convergence, 0.32f, Color.White);
-            if (length > focusDistance)
-            {
-                Tube(convergence, end, 0.035f + 0.019f * focus, Color.White, Color.White, 8);
-                Star(end - dir * 0.05f, 0.45f + 0.2f * focus, Color.White);
-            }
-            return;
-        }
-        int segments = Math.Clamp((int)(length * 0.65f), 10, 28);
+        float conv = Math.Clamp(charge / 0.85f, 0f, 1f);
+        float spread = 0.54f * MathF.Pow(1f - conv, 1.35f);
+        float focus = MathHelper.SmoothStep(0f, 1f, (charge - 0.80f) / 0.16f);
+        float spin = _prismSpin;
+        float hue = _time * 0.32f % 6f;
+        Vector3 middle = start - dir * 0.19f;
+        Vector3 back = middle - dir * 0.14f;
+        float auraWidth = MathHelper.Lerp(0.13f, 0.28f, conv);
+        float coreWidth = MathHelper.Lerp(0.055f, 0.13f, conv);
+
+        // Six facets and six straight rays share the same rotating frame.
         for (int i = 0; i < 6; i++)
         {
-            float angle = phase + i * MathF.Tau / 6;
-            Vector3 Point(float f)
-            {
-                float radius = (1 - charge) * (0.23f + f * length * 0.082f)
-                    + 0.22f * charge;
-                float twist = f * length * (0.87f - charge * 0.68f);
-                return start + dir * (f * length) + Radial(u, v, angle - twist) * radius;
-            }
-            Color color = Spectrum[i];
-            Color glow = color * 0.38f;
-            Vector3 a = Point(0);
-            for (int j = 1; j <= segments; j++)
-            {
-                Vector3 b = Point((float)j / segments);
-                Streak(a, b, 0.21f, glow, glow);
-                Streak(a, b, 0.08f, color, color);
-                a = b;
-            }
+            int index = (i + (int)hue) % 6;
+            Color tint = Color.Lerp(Spectrum[index], Spectrum[(index + 1) % 6], hue - (int)hue);
+            float angle = spin + i * MathF.Tau / 6f;
+            Vector3 radial = Radial(u, v, angle);
+            Vector3 a = middle + radial * 0.16f;
+            Vector3 b = middle + Radial(u, v, angle + MathF.Tau / 6f) * 0.16f;
+            Color facet = Opacity(tint, 0.61f + 0.24f * MathF.Sin(angle + _time * 3f));
+            Triangle(a, b, start, facet, facet, Color.White);
+            Triangle(b, a, back, facet, facet, Color.White);
+
+            if (focus >= 1f) continue;
+            Vector3 beamDir = Unit(dir + radial * spread, dir);
+            Vector3 beamEnd = start + beamDir * length;
+            // Once collinear, the six additive passes share one brightness budget.
+            float fade = (1f - focus) / (1f + 5f * MathHelper.SmoothStep(0f, 1f, (conv - 0.94f) / 0.06f));
+            Color glow = Opacity(tint, (0.26f + 0.49f * conv) * fade);
+            Color white = Opacity(Color.White, (0.21f + 0.79f * conv) * fade);
+            Streak(start, beamEnd, auraWidth, glow, glow);
+            Streak(start, beamEnd, coreWidth, white, white);
+            Vector3 tip = _up * auraWidth;
+            Streak(beamEnd - tip, beamEnd + tip, coreWidth * 0.55f, glow, white);
         }
-        if (focus > 0)
+
+        Vector3 side = Unit(Vector3.Cross(dir, _eye - start), _right);
+        float pulse = 0.5f + 0.5f * MathF.Sin(_time * 4f);
+        Color pink = Color.Lerp(Spectrum[0], new Color(255, 153, 248), pulse);
+        Color cyan = Color.Lerp(Spectrum[4], new Color(124, 175, 255), 1f - pulse);
+        float scale = MathHelper.Lerp(0.76f, 1f, Math.Clamp(length / 6f, 0f, 1f));
+        float bulb = MathHelper.Lerp(0.075f + 0.145f * conv, 0.325f * scale, focus);
+        for (int i = 0; i < 12; i++)
         {
-            float coreRadius = 0.31f * focus * Math.Clamp(length / 8f, 0.35f, 1f);
-            Tube(start, end, coreRadius, Color.White * focus, Color.White * focus, sides: 8);
-            Star(end - dir * 0.05f, 2.4f * focus, Color.White);
-            for (int i = 0; i < 12; i++)
-                Streak(end - dir * 0.1f, end + Radial(u, v, i * MathF.Tau / 12 + phase)
-                    * (focus * (1.5f + i % 2)) - dir * 0.63f, 0.071f, Spectrum[i % 6], Color.Transparent);
+            Vector3 a = Radial(_right, _up, i * MathF.Tau / 12f);
+            Vector3 b = Radial(_right, _up, (i + 1) * MathF.Tau / 12f);
+            Color halo = Color.Lerp(cyan, pink, 0.5f + 0.5f * Vector3.Dot(a, side));
+            Triangle(start, start + a * (1.56f * bulb), start + b * (1.56f * bulb),
+                halo, Color.Transparent, Color.Transparent);
+            Triangle(start, start + a * bulb, start + b * bulb, Color.White, halo, halo);
         }
+        if (focus <= 0f) return;
+
+        float radius = (0.275f + 0.012f * pulse) * scale * focus;
+        Vector3 neck = start + dir * MathF.Min(0.9f, length);
+        Color core = Opacity(Color.White, focus);
+        // A short flared base joins the octagonal core without a seam.
+        Vector3 previous = u * radius;
+        for (int i = 1; i <= 8; i++)
+        {
+            Vector3 next = Radial(u, v, i * MathF.Tau / 8f) * radius;
+            Quad(start + previous * 1.15f, start + next * 1.15f, neck + next, neck + previous, core, core);
+            if (length > 0.9f)
+                Quad(neck + previous, neck + next, end + next, end + previous, core, core);
+            previous = next;
+        }
+        Vector3 offset = side * (radius * 0.14f);
+        Color warm = Opacity(pink, 0.78f * focus), cool = Opacity(cyan, 0.78f * focus);
+        Streak(start + offset, end + offset, radius * 1.12f, warm, warm);
+        Streak(start - offset, end - offset, radius * 1.12f, cool, cool);
+        Streak(start, end, radius, core, core);
+
+        Vector3 hit = end - dir * MathF.Min(0.06f, length);
+        for (int i = 0; i < 6; i++)
+        {
+            Vector3 ray = Radial(_right, _up, spin * 0.2f + i * MathF.Tau / 6f);
+            Vector3 wing = Vector3.Cross(ray, Vector3.Cross(_right, _up)) * radius;
+            Triangle(hit - wing, hit + wing, hit + ray * (radius * 4.5f),
+                core, core, Opacity(Spectrum[i], focus * 0.24f));
+        }
+        Lighting.AddLight((int)MathF.Floor(hit.X), (int)MathF.Floor(-hit.Y),
+            0.94f * focus, 0.86f * focus, 1.15f * focus);
     }
 
     public static void Draw(GraphicsDevice gd, Matrix view, Matrix projection, Player3D player)
     {
         if (Active.Count == 0 && _liveSparks == 0 && !SandboxHooks.LastPrismActive) return;
-        WeaponVfxStyle style = TerrariumConfig.Instance?.WeaponVfxMode ?? WeaponVfxStyle.AstraCreative3D;
-        bool creative = style == WeaponVfxStyle.AstraCreative3D;
         var blend = gd.BlendState;
         var depth = gd.DepthStencilState;
         var raster = gd.RasterizerState;
@@ -598,16 +583,13 @@ public static class WeaponVfx3D
             foreach (Fx fx in Active)
             {
                 if (fx.Age < 0) continue;
-                if (creative && fx.Type == Kind.Slash) continue;
-                if (!creative && fx.Type is Kind.Wave or Kind.Slash or Kind.Arrow)
+                if (fx.Type is Kind.Wave or Kind.Slash or Kind.Arrow)
                     Sprite(gd, fx);
-                else if (fx.Type == Kind.Wave)
-                    Crescent(fx);
                 else
-                    Storm(fx, creative);
+                    StormImpact(fx);
             }
-            if (!creative && _liveSparks > 0) DrawSparks();
-            if (SandboxHooks.LastPrismActive) Prism(creative);
+            if (_liveSparks > 0) DrawSparks();
+            if (SandboxHooks.LastPrismActive) Prism();
             Flush(gd);
         }
         finally

@@ -247,7 +247,7 @@ public static class World3D
             return true;
         if (t.TileType >= Main.tileSolid.Length || t.TileType >= Main.tileSolidTop.Length)
             return false;
-        if (!Main.tileSolid[t.TileType] && !Main.tileSolidTop[t.TileType])
+        if (Main.tileSolid[t.TileType] && !Main.tileSolidTop[t.TileType])
             return false;
         return t.TileType is not (TileID.ClosedDoor or TileID.OpenDoor or TileID.MinecartTrack
             or TileID.Heart or TileID.Containers or TileID.Containers2);

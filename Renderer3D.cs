@@ -354,6 +354,7 @@ namespace Terrarium3D
                 // 3D magic sparks, bolts, arrows, bullets, throwables, and explosions.
                 RangedMagic3D.DrawWorldProjectiles(gd, _effect.View, _effect.Projection);
                 WeaponVfx3D.Draw(gd, _effect.View, _effect.Projection, player);
+                MobilityVfx3D.Draw(gd, _effect.View, _effect.Projection, player);
 
                 // Crystal-clear 3D water, lava, honey, and shimmer volumes.
                 Liquid3D.DrawWorldLiquids(gd, _effect.View, _effect.Projection, player, diorama, _underground);

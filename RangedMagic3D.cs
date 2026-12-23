@@ -509,7 +509,8 @@ public static class RangedMagic3D
             }
             for (float d = 1f; d < length; d += 1.5f)
                 if (SmashBreakable(origin + dir * d, potsAndWebsOnly: true)) break;
-            SoundEngine.PlaySound(SoundID.Item9, local.Center);
+            if (Main.GameUpdateCount % 12 < 6)
+                SoundEngine.PlaySound(SandboxHooks.LastPrismCharge >= 0.8f ? SoundID.Item67 : SoundID.Item15, local.Center);
         }
     }
 

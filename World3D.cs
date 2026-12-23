@@ -1150,7 +1150,11 @@ public static class World3D
             // hollow air gap under every terrace. Non-solid clutter that fills
             // nothing still returns false below, as before.
             bool inRimHill = ty < e.Surface + 2 && !Sky(e) && Raise(e, z) > 0;
-            if (!t.HasTile || (inRimHill && IsNonSolidForRimHill(t)) || (fromHome >= 2 && IsReplaceableSurfaceClutter(t)))
+            // An open door keeps the walls around it: the hinge column follows the
+            // ClosedDoor rule below, the leaf hangs in what is air when closed.
+            bool openDoor = t.HasTile && t.TileType == TileID.OpenDoor;
+            bool openLeaf = IsOpenDoorLeaf(t);
+            if (!t.HasTile || openLeaf || (inRimHill && IsNonSolidForRimHill(t)) || (fromHome >= 2 && IsReplaceableSurfaceClutter(t)))
             {
                 // Sky zone: no valley rim / mounds / cavern envelope / organic
                 // fill. Skyware (DiscWall) air seals only the house's own
@@ -1238,7 +1242,7 @@ public static class World3D
                         return true;
                     }
                 }
-                if (t.HasTile && inRimHill)
+                if (t.HasTile && inRimHill && !openLeaf)
                     return false; // rim hill only: don't trigger mounds / organic fill over Sunflowers/Trees
                 // Gentle valley floor undulation (Depth >= 60, surface air only):
                 // broad +1 block meadow mounds, never noisy 1-block spikes.
@@ -1270,10 +1274,12 @@ public static class World3D
             // ClosedDoor: solid only at the doorway (HomeZ +/- 1). Flanks get
             // solid jambs inside rooms; on the surface they stay open so the
             // visible door model lines up with the collision.
-            if (type == TileID.ClosedDoor)
+            if (type == TileID.ClosedDoor || openDoor)
             {
                 if (fromHome <= 1)
                 {
+                    if (openDoor)
+                        return false;
                     tileType = type;
                     return true;
                 }
@@ -1447,6 +1453,9 @@ public static class World3D
             || !IsSolidPlane(tx, ty + 1) || !IsSolidPlane(tx, ty - 1);
     }
 
+    private static bool IsOpenDoorLeaf(Tile t)
+        => t.HasTile && t.TileType == TileID.OpenDoor && t.TileFrameX % 72 is >= 18 and < 54;
+
     private static bool IsSolidPlane(int tx, int ty)
     {
         if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
@@ -1455,6 +1464,8 @@ public static class World3D
         if (!t.HasTile)
             return false;
         ushort type = t.TileType;
+        if (type == TileID.OpenDoor && !IsOpenDoorLeaf(t))
+            return true;
         return type < Main.tileSolid.Length && type < Main.tileSolidTop.Length
             && Main.tileSolid[type] && !Main.tileSolidTop[type];
     }
@@ -1493,9 +1504,10 @@ public static class World3D
                 continue;
             if (!Main.tileSolid[type] || Main.tileSolidTop[type])
                 continue;
-            // Living trees stay natural - never extruded into outer layers.
+            // Living trees and doors stay natural - never extruded into outer layers.
             if (type == TileID.LivingWood || type == TileID.LeafBlock
-                || type == TileID.LivingMahogany || type == TileID.LivingMahoganyLeaves)
+                || type == TileID.LivingMahogany || type == TileID.LivingMahoganyLeaves
+                || type == TileID.ClosedDoor)
                 continue;
             tileType = type;
             return true;

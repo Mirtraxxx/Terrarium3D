@@ -23,6 +23,7 @@ install: `-p:tML=<folder>\`.
 | mesh-bomb | a crater shows in the same frame, rebuilds only chunks around it, and ends equal to a fresh build |
 | mesh-stations | a crafting station off HomeZ is drawn over its whole footprint with the frames vanilla gives it; one without a record stays 1x1 |
 | old-man | the Old Man stands at the dungeon door on clear ground, is back there when the player returns, and leaves after the curse |
+| open-door | opening a door clears only the doorway; the walls beside it in depth stay, whichever way it swings |
 | mod-windows | an open Cheat Sheet window counts as UI, so the mouse is released; a closed or closing one does not |
 | bench-walk | main-thread ms per frame of the chunk cache while walking and bombing |
 

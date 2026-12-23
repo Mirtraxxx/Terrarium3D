@@ -41,8 +41,47 @@ public static class Checks
         ("mount-drill", MountChecks.Drill),
         ("mount-lifecycle", MountChecks.Lifecycle),
         ("old-man", TownChecks.OldMan),
+        ("open-door", OpenDoor),
         ("mod-windows", WindowChecks.CheatSheet),
     };
+
+    // Opening a door must only clear the doorway: the walls beside it in depth
+    // stay as they were, for a leaf swinging either way.
+    private static void OpenDoor()
+    {
+        Fresh();
+        const int door = 220, top = 162;
+        for (int row = 0; row < 3; row++)
+            SyntheticWorld.Clear(door - 1, top + row);
+        var closed = Doorway();
+        foreach (int dir in new[] { 1, -1 })
+        {
+            Fresh();
+            for (int row = 0; row < 3; row++)
+                SyntheticWorld.Clear(door - 1, top + row);
+            for (int row = 0; row < 3; row++)
+            {
+                SyntheticWorld.Set(door, top + row, TileID.OpenDoor, dir == 1 ? 0 : 54, row * 18);
+                SyntheticWorld.Set(door + dir, top + row, TileID.OpenDoor, dir == 1 ? 18 : 36, row * 18);
+            }
+            var open = Doorway();
+            foreach (var (cell, solid) in closed)
+            {
+                bool doorway = cell.X == door && Math.Abs(cell.Z - World3D.HomeZ) <= 1;
+                Assert(open[cell] == (doorway ? 0 : solid), $"leaf {dir}: {cell} was {solid}, is {open[cell]} with the door open");
+            }
+        }
+
+        static Dictionary<(int X, int Y, int Z), ushort> Doorway()
+        {
+            var cells = new Dictionary<(int X, int Y, int Z), ushort>();
+            for (int x = door - 1; x <= door + 1; x++)
+                for (int y = top; y < top + 3; y++)
+                    for (int z = 0; z < World3D.Depth; z++)
+                        cells[(x, y, z)] = World3D.TryGetTileType(x, y, z, out ushort type) ? type : (ushort)0;
+            return cells;
+        }
+    }
 
     private const int ChunkW = 18, ChunkH = 34;
 

@@ -1709,7 +1709,12 @@ namespace Terrarium3D
                 bool left = open && tx > 0 && Main.tile[tx - 1, ty].HasTile
                     && Main.tile[tx - 1, ty].TileType == TileID.OpenDoor;
                 if (!below && !left)
-                    EmitDoor(models, tx, ty, World3D.HomeZ, open, t.TileFrameX, t.TileFrameY / 54, tileLight);
+                    {
+                    // A door that opens left has its hinge in the right column.
+                    int frameX = t.TileFrameX % 72;
+                    EmitDoor(models, open && frameX >= 36 ? tx + 1 : tx, ty, World3D.HomeZ,
+                        open, frameX, t.TileFrameY / 54, tileLight);
+                }
                 return;
             }
 

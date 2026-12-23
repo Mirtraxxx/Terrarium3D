@@ -14,8 +14,10 @@ namespace Terrarium3D
         private const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static
             | BindingFlags.Public | BindingFlags.NonPublic;
 
+        // "hotbar" is the entry point: its buttons open every browser below,
+        // so it counts as UI while expanded, not only while a browser is open.
         private static readonly string[] WindowFields =
-            { "itemBrowser", "npcBrowser", "recipeBrowser", "extendedCheatMenu", "paintToolsUI" };
+            { "hotbar", "itemBrowser", "npcBrowser", "recipeBrowser", "extendedCheatMenu", "paintToolsUI" };
 
         internal static bool AnyOpen()
         {
@@ -34,14 +36,27 @@ namespace Terrarium3D
             return false;
         }
 
-        // A window sliding away is still Visible but already hidden.
+        // A window sliding away is still Visible but already hidden; one
+        // sliding in is still hidden but already selected. Either state
+        // means the mouse must stay free, so selected wins over hidden.
         private static bool IsShown(object window)
         {
             if (window == null)
                 return false;
             Type type = window.GetType();
-            return type.GetProperty("Visible", Any)?.GetValue(window) is true
-                && type.GetField("hidden", Any)?.GetValue(window) is false;
+            if (BoolMember(type, window, "selected") is true)
+                return true;
+            if (BoolMember(type, window, "Visible") is not true)
+                return false;
+            return BoolMember(type, window, "hidden") is not true;
+        }
+
+        // Field or property, either visibility; null when the member is absent.
+        private static bool? BoolMember(Type type, object target, string name)
+        {
+            object value = type.GetField(name, Any)?.GetValue(target)
+                ?? type.GetProperty(name, Any)?.GetValue(target);
+            return value as bool?;
         }
     }
 }

@@ -31,7 +31,7 @@ install: `-p:tML=<folder>\`.
 | dungeon-entrance | Depth-adaptive mirrored keeps (60?120), natural edge margins, six pillar rows, unsafe-wall pillar strips, unobstructed sky, stairs, shaft, center slices, bulk queries and persisted edits in all three brick colors |
 | old-man | all 40 Old Man identities stand on clear ground in both the original and colonnade fixtures, is back there when the player returns, and leaves after the curse |
 | open-door | opening a door clears only the doorway; the walls beside it in depth stay, whichever way it swings |
-| mod-windows | an open Cheat Sheet window counts as UI, so the mouse is released; a closed or closing one does not |
+| mod-windows | an open, sliding-in or expanded-hotbar Cheat Sheet window counts as UI, so the mouse is released; a closed, closing, collapsed or deselected one does not, and standard 2D mode leaves every interface layer active with no `Terrarium3D: Scene` |
 | mesh-palms | palms are drawn with vanilla's frames, lean and crown, scattered over the depth, and an axe fells them where they are drawn |
 | bench-walk | main-thread ms per frame of the chunk cache while walking and bombing |
 | hell | Hell is a vast volcanic cavern open at HomeZ ± 40 and sealed at the z edges, ruined towers stand alone (interior ± 10, shell ± 11), lava spans the depth, and HomeZ matches vanilla |

@@ -362,6 +362,7 @@ namespace Terrarium3D
                 else
                 {
                     Active3D = false;
+                    _skipMouseRecenter = true;
                     Minecart3D.Reset();
                     WeaponVfx3D.Reset();
                     MobilityVfx3D.Reset();
@@ -401,11 +402,11 @@ namespace Terrarium3D
                     if (Main.npc[i].active && Main.npc[i].boss && !Enemy3D.IsBossSupportedIn3D(Main.npc[i]))
                     {
                         Active3D = false;
+                        _skipMouseRecenter = true;
                         Minecart3D.Reset();
                         AutoBoss2D = true;
                         _announcedBossDead = false;
                         CurrentTarget = null;
-                        Player.SyncToTerraria(local);
                         Main.NewText("Modo Boss 2D ativo!", 255, 220, 120);
                         return;
                     }
@@ -926,6 +927,10 @@ namespace Terrarium3D
 
         public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
         {
+            // Standard 2D mode is untouched: no cursor deactivation and no
+            // "Terrarium3D: Scene" insertion, so vanilla UI runs as-is.
+            if (!Active3D && !AutoBoss2D)
+                return;
             // Hide Terraria's red cursor in 1st/3rd person gameplay; UI,
             // Diorama and 2D modes keep it automatically.
             if (Active3D && !DioramaMode && !Main.gameMenu && !IsUiOpen(Main.LocalPlayer))

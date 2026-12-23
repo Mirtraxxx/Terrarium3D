@@ -27,6 +27,7 @@ public static class SkyIslandChecks
         Checks.Assert(snow != null, "snow island not discovered");
         Checks.Assert(lake.Lake, "lake island has no lake");
         Checks.Assert(!SkyIsland3D.TryFind(250, 24, out _), "small dry cloud became a SkyIsland");
+        Checks.Assert(!SkyIsland3D.TryFind(310, 75, out _), "surface mountain reaching sky band became a SkyIsland");
 
         NoLeaks(lake);
         RoundAndBounded(lake);
@@ -62,6 +63,14 @@ public static class SkyIslandChecks
         for (int y = HouseTop - 3; y < HouseTop; y++)
             SyntheticWorld.Set(HouseCx - 8, y, TileID.ClosedDoor, 0, (y - (HouseTop - 3)) * 18);
         BuildIsland(SnowCx, SnowTop, SnowHalf, TileID.SnowBlock, TileID.SnowBlock, TileID.SnowCloud, lake: false);
+        // Tall grass/dirt surface mountain reaching well above worldSurface - 25:
+        // must NEVER be captured as a floating sky island!
+        for (int x = 295; x <= 325; x++)
+        {
+            int peak = 70 + Math.Abs(x - 310) * 2;
+            for (int y = peak; y <= 130; y++)
+                SyntheticWorld.Set(x, y, y == peak ? TileID.Grass : TileID.Dirt);
+        }
     }
 
     private static void BuildIsland(int cx, int top, int half, ushort topType, ushort bodyType,

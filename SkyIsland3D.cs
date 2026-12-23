@@ -516,22 +516,31 @@ public static class SkyIsland3D
             return;
         if (Main.maxTilesX <= 0 || Main.maxTilesY <= 0) return;
         _islands.Clear();
-        int limit = Math.Max(Math.Max(40, Main.spawnTileY - 55), (int)Main.worldSurface - 25);
+        int groundCutoff = Math.Max(40, (int)Main.worldSurface - 10);
+        int limit = Math.Min(groundCutoff, Math.Max(Math.Max(40, Main.spawnTileY - 55), (int)Main.worldSurface - 25));
         if (limit > 0)
         {
             var visited = new bool[Main.maxTilesX * Main.maxTilesY];
             for (int sy = 0; sy < Math.Min(limit, Main.maxTilesY); sy++)
                 for (int sx = 0; sx < Main.maxTilesX; sx++)
                 {
-                    if (visited[sy * Main.maxTilesX + sx] || !Mass(sx, sy)) continue;
+                    Tile seed = Main.tile[sx, sy];
+                    if (visited[sy * Main.maxTilesX + sx] || !seed.HasTile || !IsCloud(seed.TileType)) continue;
                     var cells = new HashSet<(int, int)>();
                     var q = new Queue<(int, int)>();
                     q.Enqueue((sx, sy)); cells.Add((sx, sy)); visited[sy * Main.maxTilesX + sx] = true;
-                    int a = sx, b = sx, c = sy, d = sy;
+                    int a = sx, b = sx, c = sy, d = sy, cloudCount = 0;
+                    bool grounded = false;
                     while (q.Count > 0)
                     {
                         var (x, y) = q.Dequeue();
                         a = Math.Min(a, x); b = Math.Max(b, x); c = Math.Min(c, y); d = Math.Max(d, y);
+                        if (Main.tile[x, y].HasTile && IsCloud(Main.tile[x, y].TileType)) cloudCount++;
+                        if (y >= groundCutoff || b - a + 1 > 180 || d - c + 1 > 80)
+                        {
+                            grounded = true;
+                            break;
+                        }
                         for (int i = -2; i < 3; i++)
                             for (int j = -1; j < 2; j++)
                             {
@@ -545,6 +554,8 @@ public static class SkyIsland3D
                                 }
                             }
                     }
+                    if (grounded || cloudCount < 8)
+                        continue;
                     int n = b - a + 1, h = d - c + 1;
                     var solid = new bool[n, h];
                     var kind = new ushort[n, h];
@@ -677,19 +688,19 @@ public static class SkyIsland3D
             // access: solid/kind are private, so use the island's own accessors below.
             isl.AppendSaveData(n, kinds, liqs, amts);
         }
-        tag["skyHeaders"] = headers.ToArray();
-        tag["skyKind"] = kinds.ToArray();
-        tag["skyLiq"] = liqs.ToArray();
-        tag["skyAmt"] = amts.ToArray();
+        tag["skyHeaders2"] = headers.ToArray();
+        tag["skyKind2"] = kinds.ToArray();
+        tag["skyLiq2"] = liqs.ToArray();
+        tag["skyAmt2"] = amts.ToArray();
     }
 
     public static void LoadWorldData(TagCompound tag)
     {
-        if (!tag.ContainsKey("skyHeaders")) { _built = false; return; }
-        int[] headers = tag.GetIntArray("skyHeaders");
-        int[] kinds = tag.GetIntArray("skyKind");
-        byte[] liqs = tag.GetByteArray("skyLiq");
-        byte[] amts = tag.GetByteArray("skyAmt");
+        if (!tag.ContainsKey("skyHeaders2")) { _built = false; return; }
+        int[] headers = tag.GetIntArray("skyHeaders2");
+        int[] kinds = tag.GetIntArray("skyKind2");
+        byte[] liqs = tag.GetByteArray("skyLiq2");
+        byte[] amts = tag.GetByteArray("skyAmt2");
         if (headers.Length % HeaderLen != 0) return;
         _islands.Clear();
         int ki = 0, li = 0, ai = 0;

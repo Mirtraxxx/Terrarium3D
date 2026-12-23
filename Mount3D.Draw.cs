@@ -136,7 +136,8 @@ public static partial class Mount3D
             for (int layer = 0; layer < 4; layer++)
             {
                 Draws.Clear();
-                mount.Draw(Draws, layer, local, new Vector2(-local.width * 0.5f, -pxHalf), light, SpriteEffects.None, 0f);
+                // PlayerDrawSet lifts the whole drawing by PlayerOffset and Mount.Draw takes it back.
+                mount.Draw(Draws, layer, local, new Vector2(-local.width * 0.5f, -pxHalf - mount.PlayerOffset), light, SpriteEffects.None, 0f);
                 DrawData relief = default;
                 Rectangle reliefSrc = default;
                 foreach (DrawData d in Draws)
@@ -172,7 +173,7 @@ public static partial class Mount3D
                         * Matrix.CreateScale(1f / 16f, -1f / 16f, 1f / 16f);
                     Vector3 at = new(d.position.X / 16f, (pxHalf - d.position.Y) / 16f, 0f);
                     if (ring && firstPerson)
-                        at.Z = -0.85f; // the hoop circles the rider: keep it off the line of sight
+                        at.Z = -1.15f; // the hoop circles the rider: keep it off the line of sight
                     else if (ring && diorama)
                         at.Z = 0.8f * Math.Clamp(-MathF.Sin(yaw) * 3f, -1f, 1f); // behind the rider, as in 2D
                     if (diode)
@@ -277,7 +278,7 @@ public static partial class Mount3D
         if (IsDrill && _beamCount > 0)
         {
             Player local = Main.LocalPlayer;
-            Vector3 hub = Vector3.Transform(new Vector3(0f, (local.height * 0.5f - local.mount.YOffset - local.mount.PlayerOffset) / 16f, 0f), model);
+            Vector3 hub = Vector3.Transform(new Vector3(0f, (local.height * 0.5f - local.mount.YOffset) / 16f, 0f), model);
             Basis(_aim, out Vector3 up, out _);
             for (int i = 0; i < _beamCount; i++)
             {

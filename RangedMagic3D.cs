@@ -65,8 +65,9 @@ public static class RangedMagic3D
     private static bool Solid(Vector3 v) => World3D.IsSolid((int)MathF.Floor(v.X),
         -(int)MathF.Floor(v.Y) - 1, (int)MathF.Floor(v.Z));
 
-    private static bool Enemy(NPC n) => n != null && n.active && !n.friendly && !n.dontTakeDamage
-        && n.life > 0 && n.lifeMax > 5 && !n.immortal;
+    private static bool Enemy(NPC n, Player local) => n != null && n.active && !n.friendly && !n.townNPC && !n.dontTakeDamage
+        && n.life > 0 && n.lifeMax > 0 && !n.immortal
+        && !(local != null && local.dontHurtCritters && Enemy3D.IsPassive(n));
 
     private static bool Contact(NPC n, Vector3 a, Vector3 b, float radius, out Vector3 point)
     {
@@ -153,6 +154,8 @@ public static class RangedMagic3D
         if (p.Buff != 0 && n.active) n.AddBuff(p.Buff, 180);
         if (n.HitSound is { } sound) SoundEngine.PlaySound(sound, n.Center);
         SpawnBurst(point, p.Tint, .7f, .25f);
+        Vector3 c = Enemy3D.GetWorldCenter(n);
+        Item3D.RecordDropHint(c.X, c.Y, c.Z);
     }
 
     private static void Explode(Player local, int index, Vector3 pos)
@@ -177,7 +180,7 @@ public static class RangedMagic3D
         for (int i = 0; i < Main.maxNPCs; i++)
         {
             NPC n = Main.npc[i];
-            if (Enemy(n) && Contact(n, pos, pos, blast, out _))
+            if (Enemy(n, local) && Contact(n, pos, pos, blast, out _))
                 Damage(local, p, n, Enemy3D.GetWorldCenter(n));
         }
     }
@@ -213,14 +216,17 @@ public static class RangedMagic3D
         cooldown = 0f;
         if (local == null || local.dead || player == null) return false;
         Item item = local.HeldItem;
-        if (item == null || item.IsAir || item.damage <= 0) return false;
+        bool isExplosive = item != null && item.type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb
+            or ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite;
+        bool isDynamite = item != null && item.type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite;
+        if (item == null || item.IsAir || (!isExplosive && item.damage <= 0)) return false;
         if (item.pick > 0 || item.axe > 0 || item.hammer > 0) return false;
         if (item.CountsAsClass(DamageClass.Melee) || item.CountsAsClass(DamageClass.Summon)) return false;
         if (item.type == ItemID.LastPrism) return false; // channeled in UpdateChanneling
 
         Vector3 aim = Unit(aimDir, Facing(player));
         Vector3 origin = player.Position + Vector3.Up * 1.48f + aim * .5f;
-        int damage = Math.Max(1, local.GetWeaponDamage(item));
+        int damage = isExplosive ? (isDynamite ? 250 : 100) : Math.Max(1, local.GetWeaponDamage(item));
         int crit = local.GetWeaponCrit(item);
         float knock = item.knockBack;
 
@@ -462,7 +468,7 @@ public static class RangedMagic3D
             for (int i = 0; i < Main.maxNPCs; i++)
             {
                 NPC n = Main.npc[i];
-                if (!Enemy(n) || !Contact(n, origin, end, 1.0f, out Vector3 point)) continue;
+                if (!Enemy(n, local) || !Contact(n, origin, end, 1.25f, out Vector3 point)) continue;
                 int sign = n.Center.X >= local.Center.X ? 1 : -1;
                 bool isCrit = Main.rand.Next(100) < crit;
                 try { local.ApplyDamageToNPC(n, dmg, item.knockBack, sign, isCrit); }
@@ -470,6 +476,8 @@ public static class RangedMagic3D
                 Enemy3D.ApplyKnockback(n, dir * Math.Clamp(item.knockBack * 1.5f, 2.5f, 10f) + Vector3.Up * 1.5f);
                 if (n.HitSound is { } sound) SoundEngine.PlaySound(sound, n.Center);
                 SpawnBurst(point, new Color(190, 130, 255), .7f, .25f);
+                Vector3 c = Enemy3D.GetWorldCenter(n);
+                Item3D.RecordDropHint(c.X, c.Y, c.Z);
             }
             for (float d = 1f; d < length; d += 1f)
                 SmashBreakable(origin + dir * d);
@@ -539,7 +547,7 @@ public static class RangedMagic3D
                     for (int i = 0; i < Main.maxNPCs; i++)
                     {
                         NPC n = Main.npc[i];
-                        if (p.NextHit[i] > p.Age || !Enemy(n) || !Contact(n, p.Pos, next, p.Radius, out Vector3 point)) continue;
+                        if (p.NextHit[i] > p.Age || !Enemy(n, local) || !Contact(n, p.Pos, next, p.Radius, out Vector3 point)) continue;
                         p.NextHit[i] = float.PositiveInfinity;
                         if (p.Kind == Kind.Grenade)
                         {

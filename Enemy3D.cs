@@ -168,8 +168,8 @@ public static class Enemy3D
     private static void Initialize(ref MobState s, NPC npc, int i)
     {
         float homeZ = World3D.HomeZ + 0.5f;
-        float z = npc.friendly
-            ? Math.Clamp(homeZ + (Hash01(i, 7) * 3f - 1.5f), MinZ, World3D.Depth - MinZ)
+        float z = IsPassive(npc)
+            ? Math.Clamp(homeZ + (Hash01(i, 7) * 12f - 6f), MinZ, World3D.Depth - MinZ)
             : Math.Clamp(homeZ + (Hash01(i, 9) * 8f - 4f), MinZ, World3D.Depth - MinZ);
         s.Active = true;
         s.Pos = new Vector3(npc.Center.X / 16f, -npc.Bottom.Y / 16f, z);
@@ -201,6 +201,45 @@ public static class Enemy3D
         => npc.noGravity || npc.aiStyle == NPCAIStyleID.DemonEye || npc.aiStyle == NPCAIStyleID.Flying
             || npc.aiStyle == NPCAIStyleID.Bat || npc.aiStyle == NPCAIStyleID.FlyingFish;
 
+    // Wild critters have friendly == false (hittable / Bug Net-able) but
+    // damage == 0 / catchItem > 0 / CountsAsCritter; friendly alone misses them.
+    internal static bool IsPassive(NPC npc)
+    {
+        if (npc == null)
+            return false;
+        if (npc.friendly || npc.townNPC || npc.damage <= 0 || npc.catchItem > 0)
+            return true;
+        if (npc.type >= NPCID.None && npc.type < NPCID.Sets.CountsAsCritter.Length && NPCID.Sets.CountsAsCritter[npc.type])
+            return true;
+        if (npc.type >= NPCID.None && npc.type < NPCID.Sets.TownCritter.Length && NPCID.Sets.TownCritter[npc.type])
+            return true;
+        // Owl/Seagull use Bird, Turtle uses Passive in 1.4.4 (no such AI styles).
+        return npc.aiStyle is NPCAIStyleID.Passive or NPCAIStyleID.Bird or NPCAIStyleID.Butterfly
+            or NPCAIStyleID.Firefly or NPCAIStyleID.Snail or NPCAIStyleID.CritterWorm
+            or NPCAIStyleID.Duck or NPCAIStyleID.Ladybug or NPCAIStyleID.Dragonfly
+            or NPCAIStyleID.WaterStrider or NPCAIStyleID.Seahorse;
+    }
+
+    private static bool IsNoAggro(NPC npc)
+    {
+        if (IsPassive(npc))
+            return true;
+        return Main.LocalPlayer != null && npc.type >= NPCID.None
+            && npc.type < Main.LocalPlayer.npcTypeNoAggro.Length
+            && Main.LocalPlayer.npcTypeNoAggro[npc.type];
+    }
+
+    // Vanilla: unhurt daytime surface green/blue/etc. slimes hop peacefully
+    // until hurt or night; slime rain makes them aggressive.
+    private static bool IsDaytimePassiveSlime(NPC npc)
+    {
+        return npc.aiStyle == NPCAIStyleID.Slime && Main.dayTime && !Main.slimeRain
+            && npc.life >= npc.lifeMax && npc.Center.Y / 16f < Main.worldSurface
+            && npc.netID is NPCID.GreenSlime or NPCID.BlueSlime or NPCID.UmbrellaSlime
+            or NPCID.Pinky or NPCID.SlimeRibbonWhite or NPCID.SlimeRibbonYellow
+            or NPCID.SlimeRibbonGreen or NPCID.SlimeRibbonRed or NPCID.SlimeMasked;
+    }
+
     // Ground archetypes return (targetYaw, speed, turnRate, driveHorizontal).
     // driveHorizontal only applies while grounded; hops/jumps set Vel.Y here.
     private static (float, float, float, bool) SteerGround(ref MobState s, NPC npc, Player3D player, float dt)
@@ -211,21 +250,21 @@ public static class Enemy3D
 
         if (npc.townNPC)
             return SteerTown(ref s, npc, player, dt, dx, dz, distH);
-        if (npc.aiStyle == NPCAIStyleID.Slime)
-            return SteerSlime(ref s, player, dt, dx, dz, distH);
-        if (npc.friendly)
+        if (IsPassive(npc))
             return SteerCritter(ref s, npc, player, dt, dx, dz, distH);
+        if (npc.aiStyle == NPCAIStyleID.Slime)
+            return SteerSlime(ref s, npc, player, dt, dx, dz, distH);
         return SteerFighter(ref s, npc, player, dt, dx, dz, distH);
     }
 
-    private static (float, float, float, bool) SteerSlime(ref MobState s, Player3D player, float dt, float dx, float dz, float distH)
+    private static (float, float, float, bool) SteerSlime(ref MobState s, NPC npc, Player3D player, float dt, float dx, float dz, float distH)
     {
         if (!s.OnGround)
             return (s.Yaw, 0f, 0f, false); // airborne: keep hop velocity, gravity only
 
         s.ActionTimer -= dt;
         float desired = s.WanderYaw;
-        if (distH < 24f && distH > 0.01f)
+        if (!IsNoAggro(npc) && !IsDaytimePassiveSlime(npc) && distH < 24f && distH > 0.01f)
             desired = YawFromVector(dx, dz) + s.FlankAngle * 0.5f;
         else
         {
@@ -251,7 +290,7 @@ public static class Enemy3D
         if (s.ActionTimer > 0f)
             s.ActionTimer -= dt;
 
-        if (distH <= 26f)
+        if (distH <= 26f && !IsNoAggro(npc))
         {
             float flank = distH <= 4f ? 0f : s.FlankAngle * Math.Clamp((distH - 4f) / 4f, 0f, 1f);
             float target = YawFromVector(dx, dz) + flank;
@@ -320,17 +359,25 @@ public static class Enemy3D
 
     private static (float, float, float, bool) SteerCritter(ref MobState s, NPC npc, Player3D player, float dt, float dx, float dz, float distH)
     {
-        // Dart away in a curved arc if a hostile mob is right next to them.
+        // Crawlers stroll gently; hoppers (bunnies, frogs, grasshoppers) hop.
+        bool crawler = npc.aiStyle is NPCAIStyleID.Snail or NPCAIStyleID.CritterWorm
+            or NPCAIStyleID.WaterStrider || npc.netID == NPCID.Turtle;
+
+        // Dart away in a curved arc if a real hostile mob is right next to them.
+        // Never dart from other passive critters, and never toward/face the player.
         for (int j = 0; j < Main.npc.Length; j++)
         {
             NPC other = Main.npc[j];
-            if (j == npc.whoAmI || !other.active || other.friendly || other.lifeMax <= 5)
+            if (j == npc.whoAmI || !other.active || other.lifeMax <= 5
+                || IsPassive(other) || other.damage <= 0)
                 continue;
             float ox = other.Center.X / 16f - s.Pos.X;
             float oz = GetZ(other) - s.Pos.Z;
             if (ox * ox + oz * oz < 3.5f * 3.5f && (ox != 0f || oz != 0f))
             {
                 float away = YawFromVector(-ox, -oz) + 0.6f;
+                if (crawler)
+                    return (away, 2.2f, 4f, true); // gentle ground dart, no leap
                 if (s.OnGround && s.ActionTimer <= 0f)
                 {
                     s.Vel.Y = 6.5f + Main.rand.NextFloat() * 2f;
@@ -345,8 +392,23 @@ public static class Enemy3D
         if (!s.OnGround)
             return (s.Yaw, 0f, 0f, false);
 
+        if (s.PauseTimer > 0f)
+        {
+            s.PauseTimer -= dt;
+            return (s.Yaw, 0f, 0f, false); // gentle pause, no player-facing
+        }
+
         if (s.ActionTimer <= 0f)
         {
+            if (crawler)
+            {
+                // Gentle stroll: slow turn, occasional pause, no hop/leap.
+                s.WanderYaw += (Main.rand.NextBool() ? -1f : 1f) * (0.3f + Main.rand.NextFloat() * 0.4f);
+                s.ActionTimer = 3f + Main.rand.NextFloat() * 4f;
+                if (Main.rand.NextFloat() < 0.35f)
+                    s.PauseTimer = 1f + Main.rand.NextFloat() * 2f;
+                return (s.WanderYaw, 1.0f + Main.rand.NextFloat() * 0.7f, 2.5f, true);
+            }
             // Playful little hop across X and Z.
             s.Vel.Y = 6.5f + Main.rand.NextFloat() * 2f;
             s.OnGround = false;
@@ -369,7 +431,10 @@ public static class Enemy3D
         Vector3 desiredPoint;
         float speed;
 
-        if (!npc.friendly)
+        bool hostile = !IsNoAggro(npc);
+        float distSqEye = Vector3.DistanceSquared(center, eye);
+
+        if (hostile && distSqEye <= 28f * 28f)
         {
             // Swooping, banking pursuit: orbit/diving sine offset around the eye.
             Vector3 toPlayer = eye - center;
@@ -380,20 +445,34 @@ public static class Enemy3D
             desiredPoint = eye + right * (MathF.Sin(phase) * 1.5f) + new Vector3(0f, MathF.Sin(phase * 1.3f) * 0.5f, 0f);
             speed = 6.5f;
         }
-        else if (Vector3.DistanceSquared(center, eye) < 144f) // within 12 tiles
+        else if (!hostile && distSqEye < 9f) // within 3 tiles: flutter gently away, slightly up
         {
-            // Friendly flutter: gentle loops around the player.
-            desiredPoint = eye + new Vector3(MathF.Sin(phase * 0.8f) * 2.5f, 1.0f + MathF.Sin(phase) * 0.4f,
-                MathF.Cos(phase * 0.8f) * 2.5f);
-            speed = 3.2f;
+            Vector3 away = new Vector3(center.X - player.Position.X, 0f, center.Z - player.Position.Z);
+            if (away.LengthSquared() < 0.01f)
+                away = new Vector3(-MathF.Sin(s.WanderYaw), 0f, -MathF.Cos(s.WanderYaw));
+            else
+                away.Normalize();
+            desiredPoint = center + away * 6f + new Vector3(0f, 1.5f, 0f);
+            speed = 3.5f;
         }
         else
         {
-            // Free flutter: curved wander at current altitude, zero-mean bob.
+            // Free natural flutter / patrol: curved 3D arcs, gentle bob,
+            // never orbiting or swarming the player's head.
             s.WanderYaw += s.TurnSpeed * dt;
-            desiredPoint = center + new Vector3(-MathF.Sin(s.WanderYaw), 0f, -MathF.Cos(s.WanderYaw)) * 6f
-                + new Vector3(0f, MathF.Sin(phase) * 1.2f, 0f);
-            speed = 3.0f;
+            Vector3 forward = new Vector3(-MathF.Sin(s.WanderYaw), 0f, -MathF.Cos(s.WanderYaw));
+            float desiredY = center.Y + MathF.Sin(phase) * 1.2f; // zero-mean bob around altitude
+            float groundTop = GroundTopBelow(ref s);
+            if (groundTop > float.MinValue)
+            {
+                float above = s.Pos.Y - groundTop; // feet above ground top
+                if (above < 2f)
+                    desiredY = groundTop + 2.5f; // keep >= ~2 tiles above ground
+                else if (above > 10f)
+                    desiredY = groundTop + 10f; // gently settle back to <= ~10 tiles
+            }
+            desiredPoint = center + forward * 6f + new Vector3(0f, desiredY - center.Y, 0f);
+            speed = hostile ? 3.5f : 3.0f;
         }
 
         Vector3 dir = desiredPoint - center;
@@ -418,6 +497,22 @@ public static class Enemy3D
         if (MathF.Abs(s.Vel.X) > 0.5f || MathF.Abs(s.Vel.Z) > 0.5f)
             TurnToward(ref s.Yaw, YawFromVector(s.Vel.X, s.Vel.Z), 5f, dt);
     }
+    // Top Y (tile coords, +Y up) of the nearest solid voxel <=12 tiles below
+    // the feet, or float.MinValue if none. Same -iy-1 row mapping as ProbeBlocked.
+    private static float GroundTopBelow(ref MobState s)
+    {
+        int tx = (int)MathF.Floor(s.Pos.X);
+        int tz = (int)MathF.Floor(s.Pos.Z);
+        int feet = (int)MathF.Floor(s.Pos.Y);
+        for (int d = 1; d <= 12; d++)
+        {
+            int iy = feet - d;
+            if (World3D.IsSolid(tx, -iy - 1, tz))
+                return iy + 1f;
+        }
+        return float.MinValue;
+    }
+
 
     // Wall taller than 1 block directly ahead (feet+1.5 probe), or player higher up.
     private static bool TallWallAhead(ref MobState s)
@@ -607,6 +702,8 @@ public class Enemy3DGlobalNPC : GlobalNPC
 
     public override bool CanHitPlayer(NPC npc, Player target, ref int cooldownSlot)
     {
+        if (Enemy3D.IsPassive(npc))
+            return false; // critters/town NPCs never damage the player
         if (TerrariumSystem.Active3D && Enemy3D.IsControlling(npc) && target == Main.LocalPlayer)
         {
             float dz = MathF.Abs(Enemy3D.GetZ(npc) - TerrariumSystem.Player.Position.Z);

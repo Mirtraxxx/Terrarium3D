@@ -757,6 +757,7 @@ public static class World3D
         }
 
         RecordSingleEdit(tx, ty);
+        Item3D.RecordDropHint(tx + 0.5f, -ty - 0.5f, z + 0.5f);
         return true;
     }
 
@@ -828,6 +829,7 @@ public static class World3D
         }
 
         RecordSingleEdit(tx, ty);
+        Item3D.RecordDropHint(tx + 0.5f, -ty - 0.5f, z + 0.5f);
         return true;
     }
 
@@ -998,6 +1000,7 @@ public static class World3D
         }
         if (carved > 0)
         {
+            Item3D.RecordDropHint(cx + 0.5f, -cy - 0.5f, cz + 0.5f);
             LastEditSingleTile = false;
             Version++;
         }

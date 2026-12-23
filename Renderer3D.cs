@@ -2578,7 +2578,7 @@ namespace Terrarium3D
                 Rectangle frame = ItemFrame(item.type, tex);
                 float scale = 0.85f / Math.Max(frame.Width, frame.Height);
                 Color shade = World3D.GetTileLight((int)ix, (int)-iy, MathF.Max(PropFloor, 0.35f));
-                DrawSprite(gd, tex, frame, right, ix, iy, scale, shade);
+                DrawSprite(gd, tex, frame, right, ix, iy, scale, shade, zPos: Item3D.GetZ(item));
             }
         }
 

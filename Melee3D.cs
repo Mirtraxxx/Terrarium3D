@@ -157,8 +157,9 @@ public static class Melee3D
         -(int)MathF.Floor(v.Y) - 1, (int)MathF.Floor(v.Z));
 
     private static Vector3 Center(NPC n) => Enemy3D.GetWorldCenter(n);
-    private static bool Enemy(NPC n) => n != null && n.active && !n.friendly && !n.dontTakeDamage
-        && n.life > 0 && n.lifeMax > 5 && !n.immortal;
+    private static bool Enemy(NPC n, Player local) => n != null && n.active && !n.friendly && !n.townNPC && !n.dontTakeDamage
+        && n.life > 0 && n.lifeMax > 0 && !n.immortal
+        && !(local != null && local.dontHurtCritters && Enemy3D.IsPassive(n));
 
     // Nearest point on a swept shaft/projectile to the enemy's world-space hit box.
     private static bool Contact(NPC n, Vector3 a, Vector3 b, float radius, out Vector3 point)
@@ -180,7 +181,7 @@ public static class Melee3D
         return start + dir * distance;
     }
 
-    private static Vector3 Target(Vector3 eye, Vector3 aim, float distance, bool external)
+    private static Vector3 Target(Player local, Vector3 eye, Vector3 aim, float distance, bool external)
     {
         Vector3 end = external ? eye + aim * distance : Trace(eye, aim, distance);
         Vector3 target = end;
@@ -188,7 +189,7 @@ public static class Melee3D
         for (int i = 0; i < Main.maxNPCs; i++)
         {
             NPC n = Main.npc[i];
-            if (!Enemy(n) || !Contact(n, eye, end, .32f, out Vector3 hit)) continue;
+            if (!Enemy(n, local) || !Contact(n, eye, end, .32f, out Vector3 hit)) continue;
             float d = Vector3.DistanceSquared(eye, hit);
             if (d >= best) continue;
             best = d;
@@ -210,12 +211,12 @@ public static class Melee3D
         if (external)
         {
             float plane = MathF.Abs(aim.Z) > .001f ? (player.Position.Z - eye.Z) / aim.Z : 20;
-            target = Target(eye, aim, 60, true);
+            target = Target(local, eye, aim, 60, true);
             if (Vector3.DistanceSquared(eye, target) >= 3599)
                 target = eye + aim * Math.Clamp(plane, 0f, 60f);
             aim = Unit(target - hand, Facing(player));
         }
-        else target = Target(eye, aim, 16, false);
+        else target = Target(local, eye, aim, 16, false);
 
         float reach = kind switch
         {
@@ -233,7 +234,7 @@ public static class Melee3D
             for (int i = 0; i < Main.maxNPCs && !found; i++)
             {
                 NPC n = Main.npc[i];
-                found = Enemy(n) && Vector3.Dot(Center(n) - hand, aim) > 0
+                found = Enemy(n, local) && Vector3.Dot(Center(n) - hand, aim) > 0
                     && Contact(n, hand, end, .56f, out _);
             }
             if (!found) return false;
@@ -357,6 +358,8 @@ public static class Melee3D
         if (n.active && buff != 0) n.AddBuff(buff, 180);
         if (n.HitSound is { } sound) SoundEngine.PlaySound(sound, n.Center);
         Burst(point, e.Type, e.Kind == Kind.Chop ? .93f : .66f);
+        Vector3 c = Enemy3D.GetWorldCenter(n);
+        Item3D.RecordDropHint(c.X, c.Y, c.Z);
     }
 
     private static void Explode(Player local, Effect3D e, Vector3 pos, float radius, float scale)
@@ -366,7 +369,7 @@ public static class Melee3D
         for (int i = 0; i < Main.maxNPCs; i++)
         {
             NPC n = Main.npc[i];
-            if (Enemy(n) && Contact(n, pos, pos, radius, out _))
+            if (Enemy(n, local) && Contact(n, pos, pos, radius, out _))
                 Damage(local, e, n, Center(n), scale);
         }
     }
@@ -376,7 +379,7 @@ public static class Melee3D
         for (int i = 0; i < Main.maxNPCs; i++)
         {
             NPC n = Main.npc[i];
-            if (e.NextHit[i] > e.Age || !Enemy(n) || !Contact(n, a, b, radius, out Vector3 point)) continue;
+            if (e.NextHit[i] > e.Age || !Enemy(n, local) || !Contact(n, a, b, radius, out Vector3 point)) continue;
             if ((e.Kind is Kind.Chop or Kind.Slash or Kind.Jab or Kind.Spear) &&
                 Vector3.Dot(Center(n) - a, e.Aim) <= 0) continue;
             if (e.Kind == Kind.Wave && e.Type == ItemID.TerraBlade)

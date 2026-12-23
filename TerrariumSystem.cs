@@ -105,6 +105,26 @@ namespace Terrarium3D
                 };
             }
             _hooksActive = true;
+            // Suppress vanilla 2D item use in 3D mode: PostUpdateEverything
+            // fires Melee3D / RangedMagic3D / LastPrism / mining from the
+            // player's actual 3D position, so a vanilla ItemCheck would
+            // duplicate it (e.g. a 2D bomb spawned at HomeZ).
+            On_Player.ItemCheck += (orig, self) =>
+            {
+                if (ShouldSkipVanillaTiles())
+                {
+                    Item held = self.HeldItem;
+                    if (held != null && !held.IsAir
+                        && (held.type == ItemID.LastPrism
+                            || held.type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb
+                            or ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite
+                            || held.CountsAsClass(DamageClass.Melee)
+                            || held.CountsAsClass(DamageClass.Ranged)
+                            || held.CountsAsClass(DamageClass.Magic)))
+                        return;
+                }
+                orig(self);
+            };
         }
 
         private static void DisposeGraphicsOnMainThread(Renderer3D renderer, Texture2D bgPixel)
@@ -166,6 +186,7 @@ namespace Terrarium3D
             Footsteps3D.Reset();
             Melee3D.Reset();
             RangedMagic3D.Reset();
+            Item3D.Reset();
             World3D.Reset();
             Minecart3D.Reset();
         }
@@ -182,6 +203,7 @@ namespace Terrarium3D
             Footsteps3D.Reset();
             Melee3D.Reset();
             RangedMagic3D.Reset();
+            Item3D.Reset();
             World3D.Reset();
             Minecart3D.Reset();
             _wasDead = false;
@@ -555,6 +577,7 @@ namespace Terrarium3D
                 Footsteps3D.Update(dt, Player, sprint);
             Melee3D.Update(dt, local, Player);
             RangedMagic3D.Update(dt, local, Player);
+            Item3D.Update(dt, Player);
             WeaponVfx3D.Update(dt);
 
             Vector3 eye;
@@ -1450,6 +1473,8 @@ namespace Terrarium3D
                 return true;
             }
             _treeChopHits = 0;
+            float treeZ = World3D.GetPropZ(bestTx, bestTy, TileID.Trees);
+            Item3D.RecordDropHint(bestTx + 0.5f, -bestTy - 0.5f, treeZ);
             WorldGen.KillTile(bestTx, bestTy, noItem: false);
             SoundEngine.PlaySound(SoundID.Dig);
             BumpWorldVersion();

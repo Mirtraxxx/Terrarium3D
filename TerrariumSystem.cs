@@ -202,6 +202,7 @@ namespace Terrarium3D
             RangedMagic3D.Reset();
             Item3D.Reset();
             World3D.Reset();
+            SkyIsland3D.EnsureBuilt();
             Minecart3D.Reset();
         }
 
@@ -219,6 +220,7 @@ namespace Terrarium3D
             RangedMagic3D.Reset();
             Item3D.Reset();
             World3D.Reset();
+            SkyIsland3D.Reset();
             Minecart3D.Reset();
             _wasDead = false;
             _mineDamage = 0f;
@@ -244,6 +246,7 @@ namespace Terrarium3D
                 tag["zs"] = zs;
                 tag["vals"] = valsInt;
             }
+            SkyIsland3D.SaveWorldData(tag);
         }
 
         public override void LoadWorldData(TagCompound tag)
@@ -259,6 +262,7 @@ namespace Terrarium3D
                     vals[i] = (ushort)valsInt[i];
                 World3D.ImportOverrides(xs, ys, zs, vals);
             }
+            SkyIsland3D.LoadWorldData(tag);
         }
 
         private static bool ShouldSkipVanillaTiles()

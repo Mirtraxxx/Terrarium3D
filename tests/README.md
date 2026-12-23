@@ -34,6 +34,7 @@ install: `-p:tML=<folder>\`.
 | mesh-palms | palms are drawn with vanilla's frames, lean and crown, scattered over the depth, and an axe fells them where they are drawn |
 | bench-walk | main-thread ms per frame of the chunk cache while walking and bombing |
 | hell | Hell is a vast volcanic cavern open at HomeZ ± 40 and sealed at the z edges, ruined towers stand alone (interior ± 10, shell ± 11), lava spans the depth, and HomeZ matches vanilla |
+| sky-islands | round sky islands: watertight bowl water, HomeZ fidelity, house pavilion, dig/save-load stability, z-aware swimming |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 

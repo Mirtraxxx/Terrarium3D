@@ -11,7 +11,7 @@ namespace Terrarium3D;
 // (AI, gravity, bouncing, piercing, lifetime); this adds Z and a Z velocity beside
 // it, answers tile queries from the voxel layer the projectile is on, and lets a
 // hostile one touch the player only when they also overlap in depth.
-// Grappling hooks are never touched. In 2D mode every hook falls through to vanilla.
+// Grappling hooks and bobbers are never touched. 2D mode falls through to vanilla.
 public static class Projectile3D
 {
     private struct State
@@ -44,10 +44,12 @@ public static class Projectile3D
 
     private static float HomeZ => World3D.HomeZ + 0.5f;
 
-    private static bool IsHook(Projectile p) => p.aiStyle == ProjAIStyleID.Hook || Main.projHook[p.type];
+    // Hooks belong to Grapple3D. A bobber looks for water on the vanilla slice, so it stays there.
+    private static bool Untouched(Projectile p)
+        => p.aiStyle == ProjAIStyleID.Hook || Main.projHook[p.type] || p.bobber;
 
     private static bool Owns(Projectile p)
-        => p.whoAmI >= 0 && p.whoAmI < States.Length && Main.projectile[p.whoAmI] == p && !IsHook(p);
+        => p.whoAmI >= 0 && p.whoAmI < States.Length && Main.projectile[p.whoAmI] == p && !Untouched(p);
 
     private static bool Friendly(Projectile p)
         => p.friendly && !p.hostile && p.owner == Main.myPlayer;
@@ -64,7 +66,7 @@ public static class Projectile3D
 
     // How to draw its sprite on a camera-facing quad: vanilla's rotation and flip,
     // turned so it points along the 3D travel as this camera sees it.
-    // `angle` is clockwise on screen, like Projectile.rotation. Hooks are not posed.
+    // `angle` is clockwise on screen, like Projectile.rotation.
     public static void GetSpritePose(Projectile p, Vector3 right, out float angle, out bool flip)
     {
         angle = 0f;
@@ -97,7 +99,7 @@ public static class Projectile3D
             return;
         Projectile p = Main.projectile[slot];
         p.whoAmI = slot; // vanilla only sets it on the first update
-        if (IsHook(p))
+        if (Untouched(p))
             return;
         var s = new State { Set = true, Z = HomeZ }; // traps, falling tiles, the world itself
         Entity entity = (source as EntitySource_Parent)?.Entity ?? (source as EntitySource_TileInteraction)?.Entity;
@@ -393,7 +395,7 @@ public static class Projectile3D
             orig(self, i);
             return;
         }
-        if (!In3D || Main.projectile[i] != self || IsHook(self))
+        if (!In3D || Main.projectile[i] != self || Untouched(self))
         {
             orig(self, i);
             return;

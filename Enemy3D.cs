@@ -22,7 +22,7 @@ public static class Enemy3D
     private const float Eps = 0.002f;
     private const float Skin = 0.003f;
     private const float MinZ = 0.7f;
-    private const float ControlRange = 40f;
+    private const float ControlRange = 110f;
 
     private struct MobState
     {
@@ -221,7 +221,15 @@ public static class Enemy3D
         float z = IsPassive(npc)
             ? Math.Clamp(homeZ + (Hash01(i, 7) * 12f - 6f), MinZ, World3D.Depth - MinZ)
             : Math.Clamp(homeZ + (Hash01(i, 9) * 8f - 4f), MinZ, World3D.Depth - MinZ);
-        if (npc.type == NPCID.ServantofCthulhu && Main.npc != null)
+        bool isServant = npc.type == NPCID.ServantofCthulhu;
+        if (!isServant && !npc.townNPC && !npc.boss && !IsPassive(npc))
+        {
+            // Hostile mobs spawn around the player's Z band, not HomeZ, so
+            // they engage across the 96-block valley instead of sitting
+            // stuck in the middle until the player approaches.
+            z = TerrariumSystem.Player.Position.Z + (Hash01(i, 17) - 0.5f) * 28f;
+        }
+        if (isServant && Main.npc != null)
         {
             // Spawn near an active Eye's Z so Servants fly out of it in 3D.
             for (int j = 0; j < Main.npc.Length; j++)
@@ -235,6 +243,23 @@ public static class Enemy3D
         }
         s.Active = true;
         s.Pos = new Vector3(npc.Center.X / 16f, -npc.Bottom.Y / 16f, z);
+        if (!isServant && !npc.townNPC && !npc.boss && !IsPassive(npc))
+        {
+            // Clamp the player's-band Z into the walkable band for this depth.
+            if (-s.Pos.Y < Main.worldSurface + 2 && World3D.Depth >= 60)
+                s.Pos.Z = Math.Clamp(s.Pos.Z, 12f, World3D.Depth - 12f);
+            else if (-s.Pos.Y >= Main.worldSurface + 2 && World3D.Depth > 40)
+                s.Pos.Z = Math.Clamp(s.Pos.Z, World3D.UndergroundZMin + 1.5f, World3D.UndergroundZMax - 1.5f);
+            else
+                s.Pos.Z = Math.Clamp(s.Pos.Z, MinZ + 1f, World3D.Depth - MinZ - 1f);
+            // Never embed the mob inside a solid voxel at its feet.
+            if (World3D.IsSolid((int)MathF.Floor(s.Pos.X), (int)MathF.Floor(-s.Pos.Y) - 1, (int)MathF.Floor(s.Pos.Z)))
+            {
+                s.Pos.Z = Math.Clamp(TerrariumSystem.Player.Position.Z, MinZ, World3D.Depth - MinZ);
+                if (World3D.IsSolid((int)MathF.Floor(s.Pos.X), (int)MathF.Floor(-s.Pos.Y) - 1, (int)MathF.Floor(s.Pos.Z)))
+                    s.Pos.Z = homeZ;
+            }
+        }
         s.Vel = Vector3.Zero;
         float yaw = (Hash01(i, 360) - 0.5f) * MathHelper.TwoPi;
         s.Yaw = yaw;
@@ -353,7 +378,8 @@ public static class Enemy3D
         if (s.ActionTimer > 0f)
             s.ActionTimer -= dt;
 
-        if (distH <= 26f && !IsNoAggro(npc))
+        float engageRange = npc.aiStyle == NPCAIStyleID.Spider ? 34f : 32f;
+        if (distH <= engageRange && !IsNoAggro(npc))
         {
             float flank = distH <= 4f ? 0f : s.FlankAngle * Math.Clamp((distH - 4f) / 4f, 0f, 1f);
             float target = YawFromVector(dx, dz) + flank;
@@ -994,7 +1020,7 @@ public class Enemy3DGlobalNPC : GlobalNPC
     {
         if (Enemy3D.IsPassive(npc))
             return false; // critters/town NPCs never damage the player
-        if (TerrariumSystem.Active3D && Enemy3D.IsControlling(npc) && target == Main.LocalPlayer)
+        if (TerrariumSystem.Active3D && target == Main.LocalPlayer)
         {
             float dz = MathF.Abs(Enemy3D.GetZ(npc) - TerrariumSystem.Player.Position.Z);
             float tolerance = npc.boss ? Math.Clamp(npc.width / 32f, 1.0f, 3.6f) + 0.75f : 1.35f;

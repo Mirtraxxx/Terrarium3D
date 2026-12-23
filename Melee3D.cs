@@ -290,6 +290,7 @@ public static class Melee3D
                 var terraWave = Attack(Kind.Wave, hand, aim, 2.2f, 1f);
                 terraWave.Velocity = aim * 30f;
                 WeaponVfx3D.SpawnTerraWave(hand, aim, 30f);
+                SoundEngine.PlaySound(SoundID.Item60, local.Center);
                 break;
         }
         SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);

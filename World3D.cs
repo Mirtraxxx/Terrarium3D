@@ -177,6 +177,21 @@ public static class World3D
     // Natural/generated room wall: player-built house walls above the surface
     // are left open (player decides enclosure); everything else with a wall
     // below the surface, or a non-house wall, gets the cozy envelope.
+    public static bool IsConstructedRoomWall(ushort w)
+    {
+        if (IsLivingWall(w))
+            return true;
+        return w is WallID.Wood or WallID.Planked or WallID.BorealWood or WallID.RichMaogany
+            or WallID.PalmWood or WallID.Ebonwood or WallID.Shadewood or WallID.Pearlwood
+            or WallID.GrayBrick or WallID.RedBrick or WallID.GoldBrick or WallID.MudstoneBrick
+            or WallID.IridescentBrick or WallID.SandstoneBrick or WallID.ObsidianBrick
+            or WallID.ObsidianBrickUnsafe or WallID.HellstoneBrick or WallID.HellstoneBrickUnsafe
+            or WallID.BlueDungeonUnsafe or WallID.BlueDungeonSlabUnsafe or WallID.BlueDungeonTileUnsafe
+            or WallID.GreenDungeonUnsafe or WallID.GreenDungeonSlabUnsafe or WallID.GreenDungeonTileUnsafe
+            or WallID.PinkDungeonUnsafe or WallID.PinkDungeonSlabUnsafe or WallID.PinkDungeonTileUnsafe
+            or WallID.LihzahrdBrickUnsafe or WallID.DiscWall;
+    }
+
     public static bool IsRoomWallTile(int tx, int ty)
     {
         if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
@@ -184,7 +199,7 @@ public static class World3D
         Tile t = Main.tile[tx, ty];
         if (t.WallType == WallID.None)
             return false;
-        return !Main.wallHouse[t.WallType] || ty >= (int)Main.worldSurface;
+        return IsConstructedRoomWall(t.WallType) || (Main.wallHouse[t.WallType] && ty >= (int)Main.worldSurface);
     }
 
     public static bool IsLivingWall(ushort wallType)
@@ -222,6 +237,68 @@ public static class World3D
             or TileID.Trees or TileID.Sunflower or TileID.Torches
             or TileID.Campfire or TileID.Rope or TileID.SilkRope
             or TileID.VineRope or TileID.WebRope or TileID.MinecartTrack);
+    }
+
+    // True for air / non-solid tiles that the rim hill should fill through,
+    // including Sunflowers / Trees / Torches that sit in the rim hills.
+    private static bool IsNonSolidForRimHill(Tile t)
+    {
+        if (!t.HasTile)
+            return true;
+        if (t.TileType >= Main.tileSolid.Length || t.TileType >= Main.tileSolidTop.Length)
+            return false;
+        if (!Main.tileSolid[t.TileType] && !Main.tileSolidTop[t.TileType])
+            return false;
+        return t.TileType is not (TileID.ClosedDoor or TileID.OpenDoor or TileID.MinecartTrack
+            or TileID.Heart or TileID.Containers or TileID.Containers2);
+    }
+
+    private static bool TryBiomeCaveRock(int tx, int ty, out ushort rock)
+    {
+        rock = TileID.Stone;
+        if (TryEdgeSolidNeighbor(tx, ty, out rock))
+            return true;
+        // ±4 cross scan for nearest non-structural solid natural terrain.
+        for (int d = 1; d <= 4; d++)
+        {
+            (int nx, int ny)[] cross = { (tx + d, ty), (tx - d, ty), (tx, ty + d), (tx, ty - d) };
+            foreach ((int nx, int ny) in cross)
+            {
+                if (nx < 0 || nx >= Main.maxTilesX || ny < 0 || ny >= Main.maxTilesY)
+                    continue;
+                Tile n = Main.tile[nx, ny];
+                if (!n.HasTile || n.TileType >= Main.tileSolid.Length || n.TileType >= Main.tileSolidTop.Length)
+                    continue;
+                if (!Main.tileSolid[n.TileType] || Main.tileSolidTop[n.TileType] || IsStructuralTile(n.TileType))
+                    continue;
+                if (n.TileType is TileID.Crimstone or TileID.Ebonstone or TileID.Mud
+                    or TileID.SnowBlock or TileID.IceBlock or TileID.Sandstone or TileID.HardenedSand
+                    or TileID.Dirt or TileID.Stone or TileID.Granite or TileID.Marble or TileID.Ash)
+                {
+                    rock = n.TileType;
+                    return true;
+                }
+            }
+        }
+        if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
+            return false;
+        switch (Main.tile[tx, ty].WallType)
+        {
+            case WallID.CrimstoneUnsafe: rock = TileID.Crimstone; return true;
+            case WallID.EbonstoneUnsafe: rock = TileID.Ebonstone; return true;
+            case WallID.SnowWallUnsafe: rock = TileID.SnowBlock; return true;
+            case WallID.IceUnsafe: rock = TileID.IceBlock; return true;
+            case WallID.MudUnsafe: rock = TileID.Mud; return true;
+            case WallID.Sandstone: rock = TileID.Sandstone; return true;
+            case WallID.Dirt: rock = TileID.Dirt; return true;
+            case WallID.Jungle: rock = TileID.Mud; return true;
+            case WallID.Granite: rock = TileID.Granite; return true;
+            case WallID.Marble: rock = TileID.Marble; return true;
+            case WallID.AshWood: rock = TileID.Ash; return true;
+            case WallID.Stone: rock = TileID.Stone; return true;
+        }
+        rock = TileID.Stone;
+        return true;
     }
 
     private static bool HasNaturalCaveWall(int tx, int ty)
@@ -639,7 +716,8 @@ public static class World3D
         // run through the air fill below, or rim hills / mounds leave a
         // hollow air gap under every terrace. Non-solid clutter that fills
         // nothing still returns false below, as before.
-        if (!t.HasTile || (Math.Abs(z - HomeZ) >= 2 && IsReplaceableSurfaceClutter(t)))
+        bool inRimHill = ty < (int)Main.worldSurface + 2 && !IsSkyZone(tx, ty) && GetValleyRimRaise(tx, z) > 0;
+        if (!t.HasTile || (inRimHill && IsNonSolidForRimHill(t)) || (Math.Abs(z - HomeZ) >= 2 && IsReplaceableSurfaceClutter(t)))
         {
             // Sky zone: no valley rim / mounds / cavern envelope / organic
             // fill. Skyware (DiscWall) air seals only the house's own
@@ -682,26 +760,30 @@ public static class World3D
             // Grow rocky ledges and overhangs into air voxels touching terrain.
             // Underground cavern envelope: seal air outside the cozy 32-block
             // cavern zone (Depth > 40, below the surface) with solid rock.
-            if (Depth > 40 && ty >= (int)Main.worldSurface + 2
-                && (z < UndergroundZMin || z > UndergroundZMax))
+            if (Depth > 40 && ty >= (int)Main.worldSurface + 2)
             {
-                if (IsRoomWallTile(tx, ty))
+                int wobble = (int)MathF.Round((SmoothNoise(tx * 0.08f, ty * 0.08f, z * 0.08f) - 0.5f) * 6f);
+                int funnel = Math.Max(0, ((int)Main.worldSurface + 20 - ty) / 3);
+                if (z < UndergroundZMin - funnel + wobble || z > UndergroundZMax + funnel + wobble)
                 {
-                    if (TryRoomFlankType(tx, ty, out ushort flank))
+                    if (IsRoomWallTile(tx, ty))
                     {
-                        tileType = flank;
+                        if (TryRoomFlankType(tx, ty, out ushort flank))
+                        {
+                            tileType = flank;
+                            return true;
+                        }
+                    }
+                    else if (TryBiomeCaveRock(tx, ty, out ushort rock))
+                    {
+                        tileType = rock;
                         return true;
                     }
-                }
-                else if (TryEdgeSolidNeighbor(tx, ty, out ushort rock))
-                {
-                    tileType = rock;
-                    return true;
-                }
-                else
-                {
-                    tileType = TileID.Stone;
-                    return true;
+                    else
+                    {
+                        tileType = TileID.Stone;
+                        return true;
+                    }
                 }
             }
             // Surface natural valley rim hills (Depth >= 60): raise the surface
@@ -748,6 +830,8 @@ public static class World3D
                     }
                 }
             }
+            if (t.HasTile && inRimHill)
+                return false; // rim hill only: don't trigger mounds / organic fill over Sunflowers/Trees
             // Gentle valley floor undulation (Depth >= 60, surface air only):
             // broad +1 block meadow mounds, never noisy 1-block spikes.
             if (organic && Math.Abs(z - HomeZ) >= 6 && GetValleyRimRaise(tx, z) == 0
@@ -899,18 +983,26 @@ public static class World3D
         // Two solid blocks above are required, never punching thin roofs.
         if (ty >= (int)Main.worldSurface - 40 && ty <= (int)Main.worldSurface + 18
             && (type is TileID.Dirt or TileID.Stone or TileID.Mud
-            or TileID.Sandstone or TileID.SnowBlock or TileID.IceBlock)
+            or TileID.Sandstone or TileID.SnowBlock or TileID.IceBlock
+            or TileID.Crimstone or TileID.Ebonstone or TileID.CrimsonGrass
+            or TileID.CorruptGrass or TileID.HardenedSand)
             && !IsStructuralTile(type) && !HasLiquidNeighbor(tx, ty)
-            && !IsLivingWall(t.WallType) && Math.Abs(z - HomeZ) <= 9
-            && IsSolidPlane(tx, ty - 1) && IsSolidPlane(tx, ty - 2))
+            && !IsLivingWall(t.WallType))
         {
+            int wobble = (int)MathF.Round((SmoothNoise(tx * 0.08f, ty * 0.08f, z * 0.08f) - 0.5f) * 4f);
             bool below1 = ty + 1 < Main.maxTilesY
                 && !Main.tile[tx, ty + 1].HasTile && HasNaturalCaveWall(tx, ty + 1);
-            if (below1 && Math.Abs(z - HomeZ) <= 8)
+            if (below1 && Math.Abs(z - HomeZ) <= 11 + wobble)
                 return false;
             bool below2 = ty + 2 < Main.maxTilesY
                 && !Main.tile[tx, ty + 2].HasTile && HasNaturalCaveWall(tx, ty + 2);
-            if (below2 && IsSolidPlane(tx, ty + 1) && Math.Abs(z - HomeZ) <= 5)
+            if (below2 && IsSolidPlane(tx, ty + 1) && Math.Abs(z - HomeZ) <= 7 + wobble)
+                return false;
+            bool below3 = ty + 3 < Main.maxTilesY
+                && !Main.tile[tx, ty + 3].HasTile && HasNaturalCaveWall(tx, ty + 3);
+            if (below3 && IsSolidPlane(tx, ty + 1) && IsSolidPlane(tx, ty + 2)
+                && IsSolidPlane(tx, ty - 1) && IsSolidPlane(tx, ty - 2)
+                && Math.Abs(z - HomeZ) <= 4 + wobble)
                 return false;
         }
         // A rim hill sitting on a surface grass tile buries it: return
@@ -970,7 +1062,7 @@ public static class World3D
             if (nx < 0 || nx >= Main.maxTilesX || ny < 0 || ny >= Main.maxTilesY)
                 continue;
             ushort wall = Main.tile[nx, ny].WallType;
-            if (wall != WallID.None && !Main.wallHouse[wall])
+            if (IsConstructedRoomWall(wall))
                 return true;
         }
         return false;

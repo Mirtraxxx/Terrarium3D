@@ -3,6 +3,7 @@ using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria;
 using Terraria.Audio;
+using Terraria.GameContent;
 using Terraria.ID;
 using Terraria.ModLoader;
 
@@ -21,13 +22,14 @@ public static class RangedMagic3D
         public Vector3 Pos, PrevPos, Vel;
         public Color Tint;
         public float[] NextHit;
+        public bool Stuck;
     }
 
     private const int MaxProjectiles = 96;
     private static readonly Proj3D[] Pool = new Proj3D[MaxProjectiles];
     private static BasicEffect _effect;
-    private static Texture2D _whiteTexture;
     private static readonly VertexPositionColor[] Mesh = new VertexPositionColor[16384];
+    private static readonly VertexPositionColorTexture[] _spriteQuad = new VertexPositionColorTexture[6];
     private static int _count;
     private static Vector3 _cameraRight, _cameraUp, _cameraBack;
     private static float _prismManaTimer, _prismHitTimer;
@@ -53,8 +55,6 @@ public static class RangedMagic3D
         Reset();
         _effect?.Dispose();
         _effect = null;
-        _whiteTexture?.Dispose();
-        _whiteTexture = null;
     }
 
     private static Vector3 Unit(Vector3 v, Vector3 fallback) =>
@@ -136,10 +136,11 @@ public static class RangedMagic3D
         p.Pierce = pierce;
         p.Bounces = bounces;
         p.Buff = buff;
-        p.Fuse = kind != Kind.Grenade ? 0f : type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite ? 3.2f
-            : type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb ? 2.6f : 2.2f;
+        p.Fuse = kind != Kind.Grenade ? 0f : type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite ? 4.0f
+            : type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb ? 3.0f : 2.5f;
         if (kind == Kind.Grenade && p.Life <= p.Fuse) p.Life = p.Fuse + 0.6f;
         p.Spin = 0f;
+        p.Stuck = false;
         Array.Clear(p.NextHit);
         return index;
     }
@@ -179,13 +180,15 @@ public static class RangedMagic3D
             or ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite;
         bool isDynamite = p.Type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite;
         float blast = isDynamite ? 4.2f : 3.2f;
-        SpawnBurst(pos, p.Tint, blast, .45f);
+        SpawnBurst(pos, new Color(255, 140, 40), blast, .45f);
+        SpawnBurst(pos, new Color(255, 220, 100), blast * .65f, .35f);
+        SpawnBurst(pos, new Color(200, 180, 160), blast * .85f, .6f);
         SoundEngine.PlaySound(SoundID.Item14, new Vector2(pos.X, -pos.Y) * 16);
         AddLightAt(pos, p.Tint);
         if (isBomb)
         {
             int cx = (int)MathF.Floor(pos.X);
-            int cy = -(int)MathF.Floor(pos.Y) - 1;
+            int cy = (int)MathF.Floor(-pos.Y);
             int cz = (int)MathF.Floor(pos.Z);
             World3D.CarveSphereCrater(cx, cy, cz, isDynamite ? 5.6f : 3.4f);
         }
@@ -221,6 +224,9 @@ public static class RangedMagic3D
 
     private static bool IsGrenadeType(int type) => type is ItemID.Grenade or ItemID.BouncyGrenade or ItemID.StickyGrenade;
 
+    private static bool IsExplosiveTileBreaker(int type) => type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb
+        or ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite;
+
     private static float FireCooldown(Item item) => Math.Clamp(item.useAnimation / 60f, .12f, .55f);
 
     public static bool TryUse(Player local, Player3D player, Vector3 eye, Vector3 aimDir, out float cooldown)
@@ -251,9 +257,13 @@ public static class RangedMagic3D
             bool sticky = item.type is ItemID.StickyBomb or ItemID.StickyDynamite;
             Color bombTint = item.type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite
                 ? new Color(255, 180, 60) : new Color(200, 180, 120);
+            float speed = item.type is ItemID.BouncyBomb ? 18f
+                : item.type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite ? 13.5f : 16f;
+            float life = item.type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite ? 4.5f : 3.5f;
+            Vector3 vel = aim * speed + (aim.Y > -0.5f ? Vector3.Up * 2.5f : Vector3.Zero);
             // Bounces == 0 marks sticky (stops on first solid); otherwise bounces.
-            Spawn(Kind.Grenade, item.type, origin, aim * 16f, 2.3f,
-                damage, crit, knock, bombTint, 24f, .6f, 0, sticky ? 0 : 1, 0);
+            Spawn(Kind.Grenade, item.type, origin, vel, life,
+                damage, crit, knock, bombTint, 20f, .6f, 0, sticky ? 0 : 1, 0);
             item.stack--;
             if (item.stack <= 0) item.TurnToAir();
             return true;
@@ -417,8 +427,9 @@ public static class RangedMagic3D
             };
             if (IsGrenadeType(item.type))
             {
-                Spawn(Kind.Grenade, item.type, origin, aim * Math.Clamp(item.shootSpeed * 2.4f, 18f, 32f), 2.3f,
-                    damage, crit, knock, tint, 22f, .6f, 0, item.type == ItemID.StickyGrenade ? 0 : 1, 0);
+                Vector3 vel = aim * 20f + (aim.Y > -0.5f ? Vector3.Up * 2.5f : Vector3.Zero);
+                Spawn(Kind.Grenade, item.type, origin, vel, 3.0f,
+                    damage, crit, knock, tint, 20f, .6f, 0, item.type == ItemID.StickyGrenade ? 0 : 1, 0);
             }
             else
             {
@@ -514,97 +525,139 @@ public static class RangedMagic3D
                 ref Proj3D p = ref Pool[idx];
                 p.Age += step;
                 p.PrevPos = p.Pos;
-                p.Spin += step * 15f;
                 if (p.Kind != Kind.Burst)
                 {
-                    p.Vel.Y -= p.Gravity * step;
-                    Vector3 next = p.Pos + p.Vel * step;
-                    if (p.Kind == Kind.Grenade && p.Fuse > 0 && p.Age >= p.Fuse)
+                    if (p.Kind == Kind.Grenade)
                     {
-                        Explode(local, idx, p.Pos);
-                        continue;
-                    }
-                    if (Solid(next))
-                    {
-                        if (p.Kind == Kind.Grenade)
+                        if (p.Fuse > 0 && p.Age >= p.Fuse)
                         {
-                            if (p.Bounces == 0)
+                            Explode(local, idx, p.Pos);
+                            continue;
+                        }
+                        const float r = 0.32f;
+                        bool stuck = p.Bounces == 0 && p.Vel == Vector3.Zero;
+                        if (!stuck) p.Vel.Y -= p.Gravity * step;
+                        bool isBouncy = p.Type is ItemID.BouncyBomb or ItemID.BouncyDynamite or ItemID.BouncyGrenade;
+                        bool isSticky = p.Bounces == 0;
+                        float bounce = isBouncy ? 0.85f : 0.45f;
+                        float nx = p.Pos.X + p.Vel.X * step;
+                        if (p.Vel.X != 0f && Solid(new Vector3(nx + MathF.Sign(p.Vel.X) * r, p.Pos.Y, p.Pos.Z)))
+                        {
+                            if (isSticky) { p.Vel = Vector3.Zero; p.Stuck = true; }
+                            else p.Vel.X = -p.Vel.X * bounce;
+                        }
+                        else p.Pos.X = nx;
+                        float nz = p.Pos.Z + p.Vel.Z * step;
+                        if (p.Vel.Z != 0f && Solid(new Vector3(p.Pos.X, p.Pos.Y, nz + MathF.Sign(p.Vel.Z) * r)))
+                        {
+                            if (isSticky) { p.Vel = Vector3.Zero; p.Stuck = true; }
+                            else p.Vel.Z = -p.Vel.Z * bounce;
+                        }
+                        else p.Pos.Z = nz;
+                        float ny = p.Pos.Y + p.Vel.Y * step;
+                        if (p.Vel.Y < 0f && Solid(new Vector3(p.Pos.X, ny - r, p.Pos.Z)))
+                        {
+                            if (isSticky)
                             {
-                                // Sticky bombs/grenades stick on first solid.
                                 p.Vel = Vector3.Zero;
+                                p.Stuck = true;
                             }
                             else
                             {
-                                Vector3 normal = Solid(new Vector3(next.X, p.Pos.Y, p.Pos.Z)) ? Vector3.UnitX :
-                                    Solid(new Vector3(p.Pos.X, next.Y, p.Pos.Z)) ? Vector3.UnitY : Vector3.UnitZ;
-                                p.Vel = Vector3.Reflect(p.Vel, normal) * .55f;
-                                p.Pos = p.Pos + p.Vel * step * .5f;
+                                int hitTy = (int)MathF.Floor(-(ny - r));
+                                p.Pos.Y = -hitTy + r + 0.01f;
+                                if (!isBouncy && MathF.Abs(p.Vel.Y) < 3.0f) p.Vel.Y = 0f;
+                                else p.Vel.Y = -p.Vel.Y * bounce;
+                                float drag = isBouncy ? 0.992f : 0.90f;
+                                p.Vel.X *= MathF.Pow(drag, step * 60f);
+                                p.Vel.Z *= MathF.Pow(drag, step * 60f);
+                                if (MathF.Abs(p.Vel.X) < 0.15f) p.Vel.X = 0f;
+                                if (MathF.Abs(p.Vel.Z) < 0.15f) p.Vel.Z = 0f;
                             }
                         }
-                        else if (p.Kind == Kind.Bolt && p.Type == ItemID.WaterBolt && p.Bounces > 0)
+                        else if (p.Vel.Y > 0f && Solid(new Vector3(p.Pos.X, ny + r, p.Pos.Z)))
                         {
-                            p.Bounces--;
-                            Vector3 normal = Solid(new Vector3(next.X, p.Pos.Y, p.Pos.Z)) ? Vector3.UnitX :
-                                Solid(new Vector3(p.Pos.X, next.Y, p.Pos.Z)) ? Vector3.UnitY : Vector3.UnitZ;
-                            p.Vel = Vector3.Reflect(p.Vel, normal);
-                            p.Pos = p.Pos + p.Vel * step * .5f;
+                            if (isSticky) { p.Vel = Vector3.Zero; p.Stuck = true; }
+                            else p.Vel.Y = -p.Vel.Y * bounce;
                         }
-                        else
+                        else p.Pos.Y = ny;
+                        p.Spin += step * Math.Clamp(p.Vel.Length() * 1.4f, 0f, 18f);
+                        if (p.Fuse > 0 && p.Age < p.Fuse)
+                            AddLightAt(p.Pos, new Color(255, 180, 80));
+                        if (!IsExplosiveTileBreaker(p.Type))
                         {
-                            SmashBreakable(next);
-                            if (p.Kind == Kind.Spark || p.Kind == Kind.Bolt)
-                                SpawnBurst(p.Pos, p.Tint, .8f, .3f);
-                            Pool[idx].Active = false;
-                            Pool[idx].Kind = Kind.None;
-                        }
-                        // Fall through to write-back below.
-                    }
-                    // Enemy contact along the swept segment.
-                    bool hit = false;
-                    for (int i = 0; i < Main.maxNPCs; i++)
-                    {
-                        NPC n = Main.npc[i];
-                        if (p.NextHit[i] > p.Age || !Enemy(n, local) || !Contact(n, p.Pos, next, p.Radius, out Vector3 point)) continue;
-                        p.NextHit[i] = float.PositiveInfinity;
-                        if (p.Kind == Kind.Grenade)
-                        {
-                            Explode(local, idx, point);
-                            hit = true;
-                            break;
-                        }
-                        Damage(local, p, n, point);
-                        if (p.Kind == Kind.Spark || p.Kind == Kind.Throw)
-                        {
-                            Pool[idx].Active = false;
-                            Pool[idx].Kind = Kind.None;
-                            hit = true;
-                            break;
-                        }
-                        if (p.Pierce > 0) { p.Pierce--; }
-                        else if (p.Kind != Kind.Bolt && p.Kind != Kind.Arrow)
-                        {
-                            Pool[idx].Active = false;
-                            Pool[idx].Kind = Kind.None;
-                            hit = true;
-                            break;
-                        }
-                        else if (p.Kind == Kind.Bolt || p.Kind == Kind.Arrow)
-                        {
-                            // Pierce spent (or no pierce): bolt/arrow ends on hit.
-                            if (p.Pierce < 0 || (p.Kind == Kind.Arrow && p.Pierce == 0 && p.Type != ItemID.JestersArrow))
+                            for (int i = 0; i < Main.maxNPCs; i++)
                             {
-                                // Arrow with no pierce ends; bolt with pierce exhausted ends.
-                                if (p.Kind == Kind.Arrow || p.Pierce == 0)
+                                NPC n = Main.npc[i];
+                                if (p.NextHit[i] > p.Age || !Enemy(n, local) || !Contact(n, p.PrevPos, p.Pos, p.Radius, out Vector3 point)) continue;
+                                p.NextHit[i] = float.PositiveInfinity;
+                                Explode(local, idx, point);
+                                break;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        p.Spin += step * 15f;
+                        p.Vel.Y -= p.Gravity * step;
+                        Vector3 next = p.Pos + p.Vel * step;
+                        if (Solid(next))
+                        {
+                            if (p.Kind == Kind.Bolt && p.Type == ItemID.WaterBolt && p.Bounces > 0)
+                            {
+                                p.Bounces--;
+                                Vector3 normal = Solid(new Vector3(next.X, p.Pos.Y, p.Pos.Z)) ? Vector3.UnitX :
+                                    Solid(new Vector3(p.Pos.X, next.Y, p.Pos.Z)) ? Vector3.UnitY : Vector3.UnitZ;
+                                p.Vel = Vector3.Reflect(p.Vel, normal);
+                                p.Pos = p.Pos + p.Vel * step * .5f;
+                            }
+                            else
+                            {
+                                SmashBreakable(next);
+                                if (p.Kind == Kind.Spark || p.Kind == Kind.Bolt)
+                                    SpawnBurst(p.Pos, p.Tint, .8f, .3f);
+                                Pool[idx].Active = false;
+                                Pool[idx].Kind = Kind.None;
+                            }
+                        }
+                        bool hit = false;
+                        for (int i = 0; i < Main.maxNPCs; i++)
+                        {
+                            NPC n = Main.npc[i];
+                            if (p.NextHit[i] > p.Age || !Enemy(n, local) || !Contact(n, p.Pos, next, p.Radius, out Vector3 point)) continue;
+                            p.NextHit[i] = float.PositiveInfinity;
+                            Damage(local, p, n, point);
+                            if (p.Kind == Kind.Spark || p.Kind == Kind.Throw)
+                            {
+                                Pool[idx].Active = false;
+                                Pool[idx].Kind = Kind.None;
+                                hit = true;
+                                break;
+                            }
+                            if (p.Pierce > 0) { p.Pierce--; }
+                            else if (p.Kind != Kind.Bolt && p.Kind != Kind.Arrow)
+                            {
+                                Pool[idx].Active = false;
+                                Pool[idx].Kind = Kind.None;
+                                hit = true;
+                                break;
+                            }
+                            else if (p.Kind == Kind.Bolt || p.Kind == Kind.Arrow)
+                            {
+                                if (p.Pierce < 0 || (p.Kind == Kind.Arrow && p.Pierce == 0 && p.Type != ItemID.JestersArrow))
                                 {
-                                    Pool[idx].Active = false;
-                                    Pool[idx].Kind = Kind.None;
-                                    hit = true;
-                                    break;
+                                    if (p.Kind == Kind.Arrow || p.Pierce == 0)
+                                    {
+                                        Pool[idx].Active = false;
+                                        Pool[idx].Kind = Kind.None;
+                                        hit = true;
+                                        break;
+                                    }
                                 }
                             }
                         }
+                        if (!hit) p.Pos = next;
                     }
-                    if (!hit) p.Pos = next;
                 }
                 if (p.Kind == Kind.Spark || p.Kind == Kind.Bolt || p.Kind == Kind.Arrow)
                     AddLightAt(p.Pos, p.Tint);
@@ -645,17 +698,36 @@ public static class RangedMagic3D
     }
 
 
-    private static void Octahedron(Vector3 center, float radius, Color color)
+    private static void DrawGrenadeSprite(GraphicsDevice gd, Proj3D p)
     {
-        Vector3 x = Vector3.UnitX * radius, y = Vector3.UnitY * radius, z = Vector3.UnitZ * radius;
-        Triangle(center + y, center + x, center + z, color, color, color);
-        Triangle(center + y, center + z, center - x, color, color, color);
-        Triangle(center + y, center - x, center - z, color, color, color);
-        Triangle(center + y, center - z, center + x, color, color, color);
-        Triangle(center - y, center + z, center + x, color, color, color);
-        Triangle(center - y, center - x, center + z, color, color, color);
-        Triangle(center - y, center - z, center - x, color, color, color);
-        Triangle(center - y, center + x, center - z, color, color, color);
+        if ((uint)p.Type >= TextureAssets.Item.Length) return;
+        var asset = TextureAssets.Item[p.Type];
+        if (!asset.IsLoaded)
+        {
+            try { Main.instance?.LoadItem(p.Type); } catch { }
+        }
+        if (!asset.IsLoaded || asset.Value == null || asset.Value.IsDisposed) return;
+        Texture2D tex = asset.Value;
+        Rectangle f = Renderer3D.ItemFrame(p.Type, tex);
+        float left = f.Left / (float)tex.Width, right = f.Right / (float)tex.Width;
+        float top = f.Top / (float)tex.Height, bottom = f.Bottom / (float)tex.Height;
+        float angle = p.Vel.LengthSquared() < 0.25f ? 0f : p.Spin;
+        const float half = 0.52f;
+        Vector3 x = (_cameraRight * MathF.Cos(angle) + _cameraUp * MathF.Sin(angle)) * half;
+        Vector3 y = (_cameraUp * MathF.Cos(angle) - _cameraRight * MathF.Sin(angle)) * half;
+        Color tint = Color.White;
+        if (p.Fuse > 0 && p.Fuse - p.Age < 0.8f)
+            tint = Color.Lerp(Color.Red, Color.White, 0.5f + 0.5f * MathF.Sin(p.Age * 30f));
+        _spriteQuad[0] = new(p.Pos - x + y, tint, new Vector2(left, top));
+        _spriteQuad[1] = new(p.Pos + x + y, tint, new Vector2(right, top));
+        _spriteQuad[2] = new(p.Pos + x - y, tint, new Vector2(right, bottom));
+        _spriteQuad[3] = _spriteQuad[0];
+        _spriteQuad[4] = _spriteQuad[2];
+        _spriteQuad[5] = new(p.Pos - x - y, tint, new Vector2(left, bottom));
+        _effect.TextureEnabled = true;
+        _effect.Texture = tex;
+        _effect.CurrentTechnique.Passes[0].Apply();
+        gd.DrawUserPrimitives(PrimitiveType.TriangleList, _spriteQuad, 0, 2);
     }
     public static void DrawWorldProjectiles(GraphicsDevice gd, Matrix view, Matrix projection)
     {
@@ -668,12 +740,6 @@ public static class RangedMagic3D
         {
             _effect?.Dispose();
             _effect = new BasicEffect(gd) { VertexColorEnabled = true, World = Matrix.Identity };
-        }
-        if (_whiteTexture == null || _whiteTexture.IsDisposed || _whiteTexture.GraphicsDevice != gd)
-        {
-            _whiteTexture?.Dispose();
-            _whiteTexture = new Texture2D(gd, 1, 1);
-            _whiteTexture.SetData(new[] { Color.White });
         }
         _effect.View = view;
         _effect.Projection = projection;
@@ -746,18 +812,10 @@ public static class RangedMagic3D
                     }
                     case Kind.Grenade:
                     {
-                        if (p.Type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb)
+                        if (p.Type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb
+                            or ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite)
                         {
-                            Color body = p.Type is ItemID.StickyBomb ? new Color(48, 62, 86)
-                                : p.Type is ItemID.BouncyBomb ? new Color(86, 52, 72) : new Color(42, 46, 54);
-                            Octahedron(p.Pos, .35f, body);
                             Glow(p.Pos + Vector3.Up * .42f, .28f + .12f * MathF.Sin(p.Age * 40f), new Color(255, 200, 60));
-                        }
-                        else if (p.Type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite)
-                        {
-                            Vector3 axis = _cameraRight * MathF.Cos(p.Spin) + _cameraUp * MathF.Sin(p.Spin);
-                            Streak(p.Pos - axis * .45f, p.Pos + axis * .45f, .16f, new Color(220, 45, 35), new Color(220, 45, 35));
-                            Glow(p.Pos + axis * .55f, .22f + .08f * MathF.Sin(p.Age * 40f), new Color(255, 220, 60));
                         }
                         else
                         {
@@ -774,11 +832,17 @@ public static class RangedMagic3D
                     }
                 }
             }
+            gd.BlendState = BlendState.AlphaBlend;
+            gd.SamplerStates[0] = SamplerState.PointClamp;
+            for (int i = 0; i < Pool.Length; i++)
+            {
+                if (!Pool[i].Active || Pool[i].Kind != Kind.Grenade) continue;
+                try { DrawGrenadeSprite(gd, Pool[i]); } catch { }
+            }
             if (_count > 0)
             {
                 gd.BlendState = BlendState.Additive;
-                _effect.TextureEnabled = true;
-                _effect.Texture = _whiteTexture;
+                _effect.TextureEnabled = false;
                 _effect.CurrentTechnique.Passes[0].Apply();
                 gd.DrawUserPrimitives(PrimitiveType.TriangleList, Mesh, 0, _count / 3);
             }

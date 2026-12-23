@@ -1177,9 +1177,10 @@ public static class RefWorld3D
                 continue;
             if (!Main.tileSolid[type] || Main.tileSolidTop[type])
                 continue;
-            // Living trees stay natural - never extruded into outer layers.
+            // Living trees and doors stay natural - never extruded into outer layers.
             if (type == TileID.LivingWood || type == TileID.LeafBlock
-                || type == TileID.LivingMahogany || type == TileID.LivingMahoganyLeaves)
+                || type == TileID.LivingMahogany || type == TileID.LivingMahoganyLeaves
+                || type == TileID.ClosedDoor)
                 continue;
             tileType = type;
             return true;

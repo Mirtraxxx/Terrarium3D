@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria;
@@ -14,12 +15,14 @@ public static class Liquid3D
     {
         public VertexPositionColorTexture[] Vertices = Array.Empty<VertexPositionColorTexture>();
         public int Count;
-        private Vector2 scroll;
+        // UVs are never rewritten, so the buffer is uploaded only after a rebuild.
+        public DynamicVertexBuffer Buffer;
+        public bool Dirty;
 
         public void Clear()
         {
             Count = 0;
-            scroll = Vector2.Zero;
+            Dirty = true;
         }
 
         public void Quad(Vector3 origin, Vector3 across, Vector3 up, Color color)
@@ -40,17 +43,6 @@ public static class Liquid3D
             Vertices[i + 5] = new(origin + up, color, uv + v);
             Count += 6;
         }
-
-        public void Scroll(float time)
-        {
-            Vector2 next = new(MathF.Floor(time * 3) % 32, MathF.Floor(time * 2) % 32);
-            next /= 32f;
-            if (next == scroll)
-                return;
-            for (int i = 0; i < Count; i++)
-                Vertices[i].TextureCoordinate += next - scroll;
-            scroll = next;
-        }
     }
 
     private static readonly Mesh Clear = new();
@@ -62,9 +54,34 @@ public static class Liquid3D
     private static readonly bool[] _colRight = new bool[128];
     private static BasicEffect effect;
     private static Texture2D ripples, magma;
+    private static Color[] ripplePixels, magmaPixels;
+    private static readonly Color[] _shifted = new Color[32 * 32];
+    private static int rippleScroll, magmaScroll;
     private static int centerX, centerY, version, cachedDepth;
     private static ulong lastScan, lastLiquidHash;
     private static bool valid, wasWet, cachedDiorama, cachedUnderground;
+
+    // Column solidity survives between rebuilds, so a rebuild only queries
+    // tiles that are new or near a change. A column depends on tiles around it
+    // (rim hills, cave mouths, arches); a sky island depends on its whole span.
+    private const int ColumnsWide = 128, ColumnsHigh = 64; // window 113x61 plus neighbours
+    private const int SeenWide = 256, SeenHigh = 128;      // window plus dependency margin
+    private const int TileReachX = 6, TileReachY = 12, WetReach = 2, SkyReach = 46;
+
+    private struct Column
+    {
+        public int Key, Pass, Epoch;
+        public bool Sky;
+        public ulong Lo, Hi; // bit z set = open
+    }
+
+    private static readonly Column[] _columns = new Column[ColumnsWide * ColumnsHigh];
+    private static readonly (int Key, int Pass, ulong State)[] _seen = new (int, int, ulong)[SeenWide * SeenHigh];
+    private static readonly List<World3D.EditRegion> _edits = new();
+    private static readonly List<(int X, int Y, bool WetOnly)> _changed = new();
+    private static ushort[] _voxels = Array.Empty<ushort>();
+    private static int _pass = 1, _epoch = 1, _cacheVersion, _skyColumns;
+    private static (int, int, bool, int, int, int, int, double) _worldKey;
 
     public static bool TryGetLiquidAt(int tx, int ty, out int liquidType, out float fillHeight)
     {
@@ -162,16 +179,201 @@ public static class Liquid3D
         return hash;
     }
 
-    private static bool HasLiquidNear(int tx, int ty)
+    private static bool InWorld(int x, int y) => x >= 0 && x < Main.maxTilesX && y >= 0 && y < Main.maxTilesY;
+
+    private static ref Column Slot(int x, int y)
+        => ref _columns[(y & (ColumnsHigh - 1)) * ColumnsWide + (x & (ColumnsWide - 1))];
+
+    // Out of the world is solid on every layer, like World3D.IsSolid.
+    private static void ReadColumn(int x, int y, Span<bool> open, int depth)
     {
-        for (int dy = -2; dy <= 2; dy++)
-        for (int dx = -2; dx <= 2; dx++)
+        ulong lo = 0, hi = 0;
+        if (InWorld(x, y))
         {
-            int nx = tx + dx, ny = ty + dy;
-            if (nx < 0 || nx >= Main.maxTilesX || ny < 0 || ny >= Main.maxTilesY)
+            ref Column c = ref Slot(x, y);
+            lo = c.Lo;
+            hi = c.Hi;
+        }
+        for (int z = 0; z < depth; z++)
+            open[z] = (((z < 64 ? lo >> z : hi >> (z - 64))) & 1) != 0;
+    }
+
+    // Marks a column as needed by this rebuild. It stays usable only if the
+    // previous rebuild needed it too, because only then were its surroundings
+    // watched for changes.
+    private static void Want(int x, int y)
+    {
+        if (!InWorld(x, y))
+            return;
+        int key = y * Main.maxTilesX + x;
+        ref Column c = ref Slot(x, y);
+        if (c.Key != key || c.Pass < _pass - 1)
+        {
+            if (c.Sky)
+                _skyColumns--;
+            c = default;
+            c.Key = key;
+        }
+        c.Pass = _pass;
+    }
+
+    private static bool NeedsFetch(int x, int y)
+    {
+        if (!InWorld(x, y))
+            return false;
+        ref Column c = ref Slot(x, y);
+        return c.Key == y * Main.maxTilesX + x && c.Pass == _pass && c.Epoch != _epoch;
+    }
+
+    private static void Invalidate(int x, int y, bool skyOnly)
+    {
+        if (!InWorld(x, y))
+            return;
+        ref Column c = ref Slot(x, y);
+        if (c.Key == y * Main.maxTilesX + x && (!skyOnly || c.Sky))
+            c.Epoch = 0;
+    }
+
+    private static void RefreshColumns(int cx, int cy, int depth)
+    {
+        _pass++;
+        var worldKey = (depth, World3D.RoomDepth, TerrariumConfig.Instance?.OrganicDepth ?? true,
+            Main.worldID, Main.maxTilesX, Main.maxTilesY, Main.spawnTileY, Main.worldSurface);
+        if (worldKey != _worldKey)
+        {
+            _worldKey = worldKey;
+            _epoch++;
+        }
+
+        // Logged edits, which include voxel overrides that leave Main.tile alone.
+        _edits.Clear();
+        if (!World3D.TryGetEditsSince(_cacheVersion, _edits))
+            _epoch++;
+        _cacheVersion = World3D.Version;
+        foreach (World3D.EditRegion r in _edits)
+        {
+            for (int y = Math.Max(r.MinTy - 1, cy - 31); y <= Math.Min(r.MaxTy + 1, cy + 31); y++)
+            for (int x = Math.Max(r.MinTx - 1, cx - 57); x <= Math.Min(r.MaxTx + 1, cx + 57); x++)
+                Invalidate(x, y, false);
+        }
+
+        // Terraria changes tiles without logging them (liquid, grass, doors), so
+        // compare everything a cached column can depend on with the last rebuild.
+        _changed.Clear();
+        int spanX = 57 + SkyReach, spanY = 31 + TileReachY;
+        for (int y = Math.Max(0, cy - spanY); y <= Math.Min(Main.maxTilesY - 1, cy + spanY); y++)
+        for (int x = Math.Max(0, cx - spanX); x <= Math.Min(Main.maxTilesX - 1, cx + spanX); x++)
+        {
+            Tile t = Main.tile[x, y];
+            ulong state = (t.HasTile ? 1UL | (ulong)t.TileType << 8 : 0) |
+                (t.LiquidAmount > 0 ? 2UL : 0) | (ulong)t.WallType << 24;
+            int key = y * Main.maxTilesX + x;
+            ref var seen = ref _seen[(y & (SeenHigh - 1)) * SeenWide + (x & (SeenWide - 1))];
+            if (seen.Key == key && seen.Pass == _pass - 1 && seen.State != state)
+                _changed.Add((x, y, (seen.State ^ state) == 2));
+            seen = (key, _pass, state);
+        }
+        foreach (var change in _changed)
+        {
+            int reachX = change.WetOnly ? WetReach : TileReachX;
+            int reachY = change.WetOnly ? WetReach : TileReachY;
+            for (int y = change.Y - reachY; y <= change.Y + reachY; y++)
+            for (int x = change.X - reachX; x <= change.X + reachX; x++)
+                Invalidate(x, y, false);
+            if (_skyColumns > 0)
+                for (int y = change.Y - TileReachY; y <= change.Y + TileReachY; y++)
+                for (int x = change.X - SkyReach; x <= change.X + SkyReach; x++)
+                    Invalidate(x, y, true);
+        }
+
+        int minX = Math.Max(0, cx - 56), maxX = Math.Min(Main.maxTilesX - 1, cx + 56);
+        int minY = Math.Max(0, cy - 30), maxY = Math.Min(Main.maxTilesY - 1, cy + 30);
+        for (int y = minY; y <= maxY; y++)
+        for (int x = minX; x <= maxX; x++)
+        {
+            Tile t = Main.tile[x, y];
+            if (t.LiquidAmount == 0)
                 continue;
-            if (Main.tile[nx, ny].LiquidAmount > 0)
+            Want(x, y);
+            if (t.LiquidAmount / 255f >= 0.98f && y > 0 && Main.tile[x, y - 1].LiquidAmount / 255f >= 0.98f)
+                Want(x, y - 1);
+            if (y + 1 < Main.maxTilesY && Main.tile[x, y + 1].LiquidAmount == 0)
+                Want(x, y + 1);
+            if (x > 0 && Main.tile[x - 1, y].LiquidAmount == 0)
+                Want(x - 1, y);
+            if (x + 1 < Main.maxTilesX && Main.tile[x + 1, y].LiquidAmount == 0)
+                Want(x + 1, y);
+        }
+
+        // Fetch the stale columns as rectangles.
+        for (int y = minY - 1; y <= maxY + 1; y++)
+        for (int x = minX - 1; x <= maxX + 1; x++)
+        {
+            if (!NeedsFetch(x, y))
+                continue;
+            int width = 1, height = 1;
+            while (NeedsFetch(x + width, y))
+                width++;
+            for (bool whole = true; whole && y + height <= maxY + 1;)
+            {
+                for (int i = 0; i < width && whole; i++)
+                    whole = NeedsFetch(x + i, y + height);
+                if (whole)
+                    height++;
+            }
+            Fetch(x, y, width, height, depth);
+        }
+    }
+
+    private static void Fetch(int minX, int minY, int width, int height, int depth)
+    {
+        int size = width * height * depth;
+        if (_voxels.Length < size)
+            _voxels = new ushort[Math.Max(size, _voxels.Length * 2)];
+        World3D.FillVoxels(minX, minY, width, height, _voxels);
+        int i = 0;
+        for (int y = minY; y < minY + height; y++)
+        for (int x = minX; x < minX + width; x++)
+        {
+            ref Column c = ref Slot(x, y);
+            ulong lo = 0, hi = 0;
+            for (int z = 0; z < depth; z++)
+            {
+                int type = _voxels[i++] - 1;
+                if (type >= 0 && type < Main.tileSolid.Length && type < Main.tileSolidTop.Length
+                    && Main.tileSolid[type] && !Main.tileSolidTop[type])
+                    continue;
+                if (z < 64) lo |= 1UL << z;
+                else hi |= 1UL << (z - 64);
+            }
+            c.Lo = lo;
+            c.Hi = hi;
+            c.Epoch = _epoch;
+            Tile t = Main.tile[x, y];
+            bool sky = (depth >= 60 && y < Math.Max(40, Main.spawnTileY - 55)) ||
+                (y < (int)Main.worldSurface - 25 && t.HasTile &&
+                    t.TileType is TileID.Cloud or TileID.RainCloud or TileID.SnowCloud or TileID.Sunplate);
+            if (sky != c.Sky)
+                _skyColumns += sky ? 1 : -1;
+            c.Sky = sky;
+        }
+    }
+
+    // True when an edit since the given version may have changed visible liquid.
+    private static bool EditsTouchLiquid(int since)
+    {
+        _edits.Clear();
+        // Version bumps without a logged region have no known location.
+        if (!World3D.TryGetEditsSince(since, _edits) || World3D.Version - since != _edits.Count)
+            return true;
+        foreach (World3D.EditRegion r in _edits)
+        {
+            if ((long)(r.MaxTx - r.MinTx + 5) * (r.MaxTy - r.MinTy + 5) > 2048)
                 return true;
+            for (int y = Math.Max(0, r.MinTy - 2); y <= Math.Min(Main.maxTilesY - 1, r.MaxTy + 2); y++)
+            for (int x = Math.Max(0, r.MinTx - 2); x <= Math.Min(Main.maxTilesX - 1, r.MaxTx + 2); x++)
+                if (Main.tile[x, y].LiquidAmount > 0)
+                    return true;
         }
         return false;
     }
@@ -179,6 +381,7 @@ public static class Liquid3D
     private static void Rebuild(int cx, int cy, int depth, bool diorama, bool underground)
     {
         int zLimit = Math.Min(depth, 128);
+        RefreshColumns(cx, cy, depth);
         Clear.Clear();
         Molten.Clear();
         Color water = WaterColor(Main.LocalPlayer);
@@ -237,40 +440,35 @@ public static class Liquid3D
             bool aboveAllOpen = true;
             if (!top)
             {
+                ReadColumn(x, y - 1, aboveOpen, zLimit);
                 for (int z = 0; z < zLimit; z++)
-                {
-                    aboveOpen[z] = !World3D.IsSolid(x, y - 1, z);
                     if (!aboveOpen[z])
                         aboveAllOpen = false;
-                }
                 if (!belowDry && !leftDry && !rightDry && aboveAllOpen)
                 {
                     // Interior pool tile: mask is always 0, so only the
                     // front/back edge quads at z=0 / z=depth-1 can appear.
                     // Skips the whole self-column scan for most pool tiles.
-                    if (!World3D.IsSolid(x, y, 0))
+                    ReadColumn(x, y, _colSelf, zLimit);
+                    if (_colSelf[0])
                         mesh.Quad(new Vector3(x, bottom, 0), Vector3.UnitX, rise, edge);
-                    if (depth > 1 && !World3D.IsSolid(x, y, depth - 1))
+                    if (depth > 1 && _colSelf[depth - 1])
                         mesh.Quad(new Vector3(x, bottom, depth), Vector3.UnitX, rise, edge);
                     continue;
                 }
             }
 
             Span<bool> open = _colSelf;
-            for (int z = 0; z < zLimit; z++)
-                open[z] = !World3D.IsSolid(x, y, z);
+            ReadColumn(x, y, open, zLimit);
             Span<bool> belowOpen = _colBelow;
             if (belowDry)
-                for (int z = 0; z < zLimit; z++)
-                    belowOpen[z] = !World3D.IsSolid(x, y + 1, z);
+                ReadColumn(x, y + 1, belowOpen, zLimit);
             Span<bool> leftOpen = _colLeft;
             if (leftDry)
-                for (int z = 0; z < zLimit; z++)
-                    leftOpen[z] = !World3D.IsSolid(x - 1, y, z);
+                ReadColumn(x - 1, y, leftOpen, zLimit);
             Span<bool> rightOpen = _colRight;
             if (rightDry)
-                for (int z = 0; z < zLimit; z++)
-                    rightOpen[z] = !World3D.IsSolid(x + 1, y, z);
+                ReadColumn(x + 1, y, rightOpen, zLimit);
 
             // Merge consecutive z with the same exposed-face mask into one
             // quad per face: one top / side quad per run, never one per slice,
@@ -311,9 +509,9 @@ public static class Liquid3D
         valid = true;
     }
 
-    private static Texture2D MakeTexture(GraphicsDevice gd, bool lava)
+    private static Texture2D MakeTexture(GraphicsDevice gd, bool lava, out Color[] pixels)
     {
-        Color[] pixels = new Color[32 * 32];
+        pixels = new Color[32 * 32];
         for (int y = 0; y < 32; y++)
         for (int x = 0; x < 32; x++)
         {
@@ -341,10 +539,10 @@ public static class Liquid3D
             depth != cachedDepth || diorama != cachedDiorama || underground != cachedUnderground;
         if (version != World3D.Version)
         {
-            if (World3D.LastEditSingleTile && !HasLiquidNear(World3D.LastEditTx, World3D.LastEditTy))
-                version = World3D.Version;
-            else
+            if (EditsTouchLiquid(version))
                 needRebuild = true;
+            else
+                version = World3D.Version;
         }
         if (needRebuild)
             Rebuild(x, y, depth, diorama, underground);
@@ -365,8 +563,8 @@ public static class Liquid3D
         {
             ReleaseGraphics();
             effect = new BasicEffect(gd) { TextureEnabled = true, VertexColorEnabled = true, World = Matrix.Identity };
-            ripples = MakeTexture(gd, false);
-            magma = MakeTexture(gd, true);
+            ripples = MakeTexture(gd, false, out ripplePixels);
+            magma = MakeTexture(gd, true, out magmaPixels);
         }
 
         BlendState blend = gd.BlendState;
@@ -383,11 +581,15 @@ public static class Liquid3D
             effect.View = view;
             effect.Projection = projection;
             float time = Main.GlobalTimeWrappedHourly;
-            DrawMesh(gd, Molten, magma, time * 0.6f);
-            DrawMesh(gd, Clear, ripples, time);
+            gd.Textures[0] = null; // SetData must not hit a bound texture
+            Scroll(magma, magmaPixels, ref magmaScroll, time * 0.6f);
+            Scroll(ripples, ripplePixels, ref rippleScroll, time);
+            DrawMesh(gd, Molten, magma);
+            DrawMesh(gd, Clear, ripples);
         }
         finally
         {
+            gd.SetVertexBuffer(null);
             gd.Textures[0] = texture;
             gd.SamplerStates[0] = sampler;
             gd.RasterizerState = rasterizer;
@@ -396,17 +598,46 @@ public static class Liquid3D
         }
     }
 
-    private static void DrawMesh(GraphicsDevice gd, Mesh mesh, Texture2D texture, float time)
+    // Scrolls by whole texels: shifting the 32x32 texture samples exactly what
+    // offsetting every vertex UV by n/32 did, without touching the vertices.
+    private static void Scroll(Texture2D texture, Color[] pixels, ref int current, float time)
+    {
+        int sx = (int)(MathF.Floor(time * 3) % 32), sy = (int)(MathF.Floor(time * 2) % 32);
+        int next = sy * 32 + sx;
+        if (next == current)
+            return;
+        current = next;
+        for (int y = 0; y < 32; y++)
+        for (int x = 0; x < 32; x++)
+            _shifted[y * 32 + x] = pixels[((y + sy) & 31) * 32 + ((x + sx) & 31)];
+        texture.SetData(_shifted);
+    }
+
+    private static void DrawMesh(GraphicsDevice gd, Mesh mesh, Texture2D texture)
     {
         if (mesh.Count == 0)
             return;
-        mesh.Scroll(time);
+        if (mesh.Buffer == null || mesh.Buffer.IsDisposed || mesh.Buffer.GraphicsDevice != gd ||
+            mesh.Buffer.VertexCount < mesh.Count)
+        {
+            mesh.Buffer?.Dispose();
+            mesh.Buffer = new DynamicVertexBuffer(gd, typeof(VertexPositionColorTexture),
+                mesh.Vertices.Length, BufferUsage.WriteOnly);
+            mesh.Dirty = true;
+        }
+        if (mesh.Dirty || mesh.Buffer.IsContentLost)
+        {
+            gd.SetVertexBuffer(null);
+            mesh.Buffer.SetData(mesh.Vertices, 0, mesh.Count, SetDataOptions.Discard);
+            mesh.Dirty = false;
+        }
+        gd.SetVertexBuffer(mesh.Buffer);
         effect.Texture = texture;
         foreach (EffectPass pass in effect.CurrentTechnique.Passes)
         {
             pass.Apply();
             for (int i = 0; i < mesh.Count; i += 60000)
-                gd.DrawUserPrimitives(PrimitiveType.TriangleList, mesh.Vertices, i, Math.Min(60000, mesh.Count - i) / 3);
+                gd.DrawPrimitives(PrimitiveType.TriangleList, i, Math.Min(60000, mesh.Count - i) / 3);
         }
     }
 
@@ -464,6 +695,9 @@ public static class Liquid3D
     {
         valid = wasWet = false;
         lastLiquidHash = 0;
+        _pass += 2; // forget cached columns and the tile snapshot
+        _skyColumns = 0;
+        Array.Clear(_columns);
         Clear.Clear();
         Molten.Clear();
     }
@@ -473,6 +707,10 @@ public static class Liquid3D
         effect?.Dispose();
         ripples?.Dispose();
         magma?.Dispose();
+        Clear.Buffer?.Dispose();
+        Molten.Buffer?.Dispose();
+        Clear.Buffer = Molten.Buffer = null;
+        rippleScroll = magmaScroll = 0;
         effect = null;
         ripples = magma = null;
     }
@@ -482,5 +720,6 @@ public static class Liquid3D
         Reset();
         ReleaseGraphics();
         Clear.Vertices = Molten.Vertices = Array.Empty<VertexPositionColorTexture>();
+        _voxels = Array.Empty<ushort>();
     }
 }

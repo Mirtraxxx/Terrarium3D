@@ -1019,13 +1019,16 @@ public static class Liquid3D
     // Draw in the caller's active screen-space AlphaBlend batch, before the HUD.
     public static void DrawUnderwaterOverlay(SpriteBatch spriteBatch, Player3D player, Vector3 eye)
     {
-        if (!IsPointSubmerged(eye, out int type))
+        // FirstPerson3D watches the eye: hysteresis and a short fade instead of a cut at the surface.
+        float wet = FirstPerson3D.Wet;
+        if (wet <= 0f)
             return;
+        int type = FirstPerson3D.LiquidType;
 
         Texture2D pixel = TextureAssets.MagicPixel.Value;
         int w = Main.screenWidth, h = Main.screenHeight;
         float time = Main.GlobalTimeWrappedHourly;
-        Color tint = type == LiquidID.Lava ? new Color(255, 74, 16) : Tint(type, WaterColor(Main.LocalPlayer));
+        Color tint = (type == LiquidID.Lava ? new Color(255, 74, 16) : Tint(type, FirstPerson3D.WaterColor())) * wet;
         spriteBatch.Draw(pixel, new Rectangle(0, 0, w, h), tint * 0.14f);
         int border = Math.Min(w, h) / 7;
         for (int i = 0; i < 8; i++)
@@ -1042,7 +1045,7 @@ public static class Liquid3D
         }
 
         int unit = Math.Max(1, h / 480);
-        Color highlight = Color.Lerp(tint, Color.White, 0.72f);
+        Color highlight = Color.Lerp(tint, Color.White * wet, 0.72f);
         for (int i = 0; i < 12; i++)
         {
             float phase = i * 2.4f;

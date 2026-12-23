@@ -47,6 +47,7 @@ install: `-p:tML=<folder>\`.
 | liquid-flow | gravity liquid flow off HomeZ: bottom and side breaks, platforms, sky-lake drain, settled = 0 work, save/load |
 | liquid-range | water at dx 120 / dy 80, 8-tile walk cached == full, pools 128 apart do not alias, cache tables are powers of two with headroom |
 | breath-3d | breath/wet follow 3D position: HomeZ water does not drain breath at HomeZ + 20, off-HomeZ bowl water does |
+| first-person | danger arrows point the right way, stay off the HUD and obey their switch; field-of-view and jolt limits, aim kept; the liquid at the 3D eye without surface flicker; rain blocked by a roof; event light; storm cost and allocations |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 

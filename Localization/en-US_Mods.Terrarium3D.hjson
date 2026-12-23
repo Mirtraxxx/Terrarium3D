@@ -107,6 +107,21 @@ Configs: {
 			Tooltip: ""
 		}
 
+		DynamicFieldOfView: {
+			Label: Speed Widens View
+			Tooltip: In first person, the field of view opens a little when running fast, flying or dashing.
+		}
+
+		CameraJolts: {
+			Label: Camera Jolts
+			Tooltip: In first person, a light jolt on hard landings and when hit. The aim does not move.
+		}
+
+		DangerArrows: {
+			Label: Danger Arrows
+			Tooltip: In first person, arrows at the screen edge point to threats outside the view and to the last hit.
+		}
+
 		ShowControlsHint: {
 			Label: Show Controls Hint
 			Tooltip: ""

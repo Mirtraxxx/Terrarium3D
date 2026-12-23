@@ -92,6 +92,10 @@ public static class Crafting3D
         return World3D.GetPropZ(tx, ty, t.TileType);
     }
 
+    /// <summary>The station recorded with its top-left cell at exactly this voxel.</summary>
+    public static bool TryGetPlaced(int tx, int ty, int z, out Station station)
+        => Placed.TryGetValue((tx, ty, z), out station) && IsAlive(station);
+
     /// <summary>The station occupying a voxel, at the depth where it is drawn.</summary>
     public static bool TryFindAt(int tx, int ty, int z, out Station station)
     {

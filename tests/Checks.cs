@@ -22,6 +22,10 @@ public static class Checks
         ("packaging", Packaging),
         ("bench-fill", BenchFill),
         ("bench-crater", BenchCrater),
+        ("mesh-faces", RendererChecks.MeshFaces),
+        ("mesh-bomb", RendererChecks.MeshBomb),
+        ("mesh-stations", RendererChecks.MeshStations),
+        ("bench-walk", RendererChecks.BenchWalk),
         ("liquid", LiquidChecks.Incremental),
         ("bench-liquid", LiquidChecks.Bench),
         ("craft-stations", CraftingChecks.Stations),
@@ -36,9 +40,6 @@ public static class Checks
         ("mount-vanilla", MountChecks.MatchesVanilla),
         ("mount-drill", MountChecks.Drill),
         ("mount-lifecycle", MountChecks.Lifecycle),
-        ("mesh-faces", RendererChecks.MeshFaces),
-        ("mesh-bomb", RendererChecks.MeshBomb),
-        ("bench-walk", RendererChecks.BenchWalk),
     };
 
     private const int ChunkW = 18, ChunkH = 34;

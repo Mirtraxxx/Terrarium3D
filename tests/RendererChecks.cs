@@ -177,6 +177,91 @@ public static class RendererChecks
         }
     }
 
+    // A station off HomeZ is one override plus a Crafting3D record. It is drawn as the
+    // whole object, cell for cell with the frames vanilla writes for the same station at HomeZ.
+    public static void MeshStations()
+    {
+        Fresh();
+        Crafting3D.Reset();
+        const int floor = 70;
+        int home = World3D.HomeZ, z = home + 20;
+        var (xs, ys, zs, vals) = (new List<int>(), new List<int>(), new List<int>(), new List<ushort>());
+        for (int x = 100; x <= 160; x++)
+        {
+            for (int y = 40; y <= floor; y++)
+                if (y < floor) SyntheticWorld.Clear(x, y);
+                else SyntheticWorld.Set(x, y, TileID.Stone);
+            for (int layer = 0; layer < World3D.Depth; layer++)
+                for (int y = floor - 6; y <= floor; y++)
+                    if (layer != home)
+                    {
+                        xs.Add(x); ys.Add(y); zs.Add(layer);
+                        vals.Add((ushort)(y == floor ? TileID.Stone + 1 : 0));
+                    }
+        }
+        // An old save: a loom without a record stays one cell.
+        xs.Add(150); ys.Add(floor - 1); zs.Add(z); vals.Add(TileID.Loom + 1);
+        World3D.ImportOverrides(xs.ToArray(), ys.ToArray(), zs.ToArray(), vals.ToArray());
+
+        var renderer = NewRenderer();
+        var view = View(130, floor - 2, false);
+        Settle(renderer, view);
+
+        // Lower left corner and texture corner of every quad of a tile type on layer z.
+        List<(Vector3 Corner, Vector2 Uv)> Quads(int type)
+        {
+            var quads = new List<(Vector3, Vector2)>();
+            foreach (var chunk in renderer.Chunks)
+                foreach (var range in chunk.Ranges)
+                    for (int i = range.Start; range.Layer == Layer.Prop && range.Type == type && i < range.Start + range.Count; i += 6)
+                    {
+                        Vector3 corner = new(float.MaxValue);
+                        Vector2 uv = new(float.MaxValue);
+                        for (int k = i; k < i + 6; k++)
+                        {
+                            corner = Vector3.Min(corner, chunk.CpuVertices[k].Position);
+                            uv = Vector2.Min(uv, chunk.CpuVertices[k].TextureCoordinate);
+                        }
+                        if (corner.Z == z + 0.5f)
+                            quads.Add((corner, uv));
+                    }
+            return quads;
+        }
+
+        Checks.Assert(Quads(TileID.Loom).Count == 1, $"loom without a record: {Quads(TileID.Loom).Count} cells, not 1");
+
+        // 125 crosses a chunk border.
+        foreach (var (left, type, style) in new[] {
+            (102, TileID.Hellforge, 0), (107, TileID.Sawmill, 0), (112, TileID.Loom, 0),
+            (117, TileID.MythrilAnvil, 1), (125, TileID.AdamantiteForge, 1), (130, TileID.Bookcases, 4) })
+        {
+            string name = $"{TileID.Search.GetName(type)} style {style}";
+            int already = Quads(type).Count;
+            var data = Terraria.ObjectData.TileObjectData.GetTileData(type, style);
+            int top = floor - data.Height;
+            foreach (int layer in new[] { home, z })
+                Checks.Assert(Crafting3D.Place(left + data.Origin.X, top + data.Origin.Y, layer, type, style), $"{name}: not placed at {layer}");
+            Settle(renderer, view);
+            var quads = Quads(type);
+            Checks.Assert(quads.Count - already == data.Width * data.Height,
+                $"{name}: {quads.Count - already} cells drawn, not {data.Width}x{data.Height}");
+            for (int x = left; x < left + data.Width; x++)
+                for (int y = top; y < floor; y++)
+                {
+                    Tile vanilla = Main.tile[x, y];
+                    Checks.Assert(vanilla.TileType == type, $"{name}: vanilla did not place {x},{y}");
+                    var uv = new Vector2((vanilla.TileFrameX + 0.5f) / 288, (vanilla.TileFrameY + 0.5f) / 270);
+                    Checks.Assert(quads.Any(q => q.Corner == new Vector3(x, -y - 1, z + 0.5f) && Vector2.Distance(q.Uv, uv) < 1e-5f),
+                        $"{name}: cell {x},{y} is not drawn with vanilla's frame {vanilla.TileFrameX},{vanilla.TileFrameY}");
+                }
+            Checks.Assert(Crafting3D.TryFindAt(left, top, z, out var station), $"{name}: station lost");
+            Crafting3D.Break(station);
+            Settle(renderer, view);
+            Checks.Assert(Quads(type).Count == already, $"{name}: still drawn after it was broken");
+        }
+        Crafting3D.Reset();
+    }
+
     // Main-thread time per frame of the chunk cache. 30 tiles per second at 60 fps.
     public static void BenchWalk()
     {

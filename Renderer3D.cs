@@ -1661,29 +1661,44 @@ namespace Terrarium3D
                     continue; // platform, drawn with the voxels
                 if (oz == World3D.HomeZ && t.HasTile && t.TileType == propType)
                     continue;
-                Color overrideLight = Warm(World3D.GetTileLight(tx, ty, PropFloor), tx, ty, oz + 0.5f);
                 if (EmitModelAt(chunk, models, propType, 0, 0, tx, ty, oz + 0.5f, 0))
                     continue;
                 if (!TryGetTileTextureCached(propType, out Texture2D overrideTex))
                     continue;
                 int frameSize = propType is TileID.Torches or TileID.Trees ? 20 : 16;
-                if (!Fits(overrideTex, new Rectangle(0, 0, frameSize, frameSize)))
-                    continue;
                 var overrideBucket = chunk.PropBucket(propType);
-                UVRect overrideRect = FrameUv(overrideTex, new Rectangle(0, 0, frameSize, frameSize));
-                if (IsFurniture(propType))
+                // A recorded station is one override for its whole footprint.
+                Point size = new(1, 1), frame = Point.Zero;
+                Terraria.ObjectData.TileObjectData layout = null;
+                if (Crafting3D.TryGetPlaced(tx, ty, oz, out var station) && station.Type == propType)
                 {
-                    float fz = oz + 0.5f;
-                    EmitQuad(overrideBucket,
-                        new Vector3(tx, -(ty + 1), fz), new Vector3(tx + 1f, -(ty + 1), fz),
-                        new Vector3(tx + 1f, -ty, fz), new Vector3(tx, -ty, fz),
-                        new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f), new Vector2(0f, 0f),
-                        overrideLight, overrideRect);
+                    size = new(station.Width, station.Height);
+                    layout = Terraria.ObjectData.TileObjectData.GetTileData(propType, station.Style);
+                    frame = StyleFrame(layout, station.Style);
                 }
-                else
-                {
-                    EmitCrossedProp(overrideBucket, tx, ty, oz + 0.5f, overrideRect, overrideLight, propType == TileID.Trees);
-                }
+                for (int row = 0, frameY = frame.Y; row < size.Y; frameY += RowHeight(layout, row), row++)
+                    for (int column = 0; column < size.X; column++)
+                    {
+                        int cx = tx + column, cy = ty + row;
+                        Rectangle source = new(frame.X + column * ColumnWidth(layout), frameY, frameSize, frameSize);
+                        if (!Fits(overrideTex, source))
+                            continue;
+                        UVRect overrideRect = FrameUv(overrideTex, source);
+                        Color overrideLight = Warm(World3D.GetTileLight(cx, cy, PropFloor), cx, cy, oz + 0.5f);
+                        if (IsFurniture(propType))
+                        {
+                            float fz = oz + 0.5f;
+                            EmitQuad(overrideBucket,
+                                new Vector3(cx, -(cy + 1), fz), new Vector3(cx + 1f, -(cy + 1), fz),
+                                new Vector3(cx + 1f, -cy, fz), new Vector3(cx, -cy, fz),
+                                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f), new Vector2(0f, 0f),
+                                overrideLight, overrideRect);
+                        }
+                        else
+                        {
+                            EmitCrossedProp(overrideBucket, cx, cy, oz + 0.5f, overrideRect, overrideLight, propType == TileID.Trees);
+                        }
+                    }
             }
 
             if (t.HasTile && t.TileType is TileID.ClosedDoor or TileID.OpenDoor)
@@ -2638,6 +2653,28 @@ namespace Terrarium3D
                 && Terraria.ObjectData.TileObjectData.GetTileData(type, 0) is { } data
                 && (data.Width > 1 || data.Height > 1))
         };
+
+        // Top-left texture pixel of a placed object, as vanilla TileObject.Place computes it.
+        private static Point StyleFrame(Terraria.ObjectData.TileObjectData data, int style)
+        {
+            if (data == null)
+                return Point.Zero;
+            int index = data.CalculatePlacementStyle(style, 0, -1), line = 0;
+            if (data.StyleWrapLimit > 0)
+            {
+                line = index / data.StyleWrapLimit * data.StyleLineSkip;
+                index %= data.StyleWrapLimit;
+            }
+            return data.StyleHorizontal
+                ? new(data.CoordinateFullWidth * index, data.CoordinateFullHeight * line)
+                : new(data.CoordinateFullWidth * line, data.CoordinateFullHeight * index);
+        }
+
+        private static int ColumnWidth(Terraria.ObjectData.TileObjectData data)
+            => data == null ? 18 : data.CoordinateWidth + data.CoordinatePadding;
+
+        private static int RowHeight(Terraria.ObjectData.TileObjectData data, int row)
+            => data == null || row >= data.CoordinateHeights.Length ? 18 : data.CoordinateHeights[row] + data.CoordinatePadding;
 
         private static bool Fits(Texture2D tex, Rectangle r) =>
             r.Width > 0 && r.Height > 0 && r.X >= 0 && r.Y >= 0

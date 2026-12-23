@@ -14,7 +14,45 @@ public static class World3D
     private const long TyStride = 256L;
     private const long TxStride = 65536L * 256L;
 
+    // Every write goes through SetOverride, which keeps the two indexes current.
     private static readonly Dictionary<long, ushort> Overrides = new();
+    private static readonly HashSet<long> OverrideColumns = new(); // key >> 8
+    private static readonly HashSet<long> LightProps = new();      // torch/campfire keys
+
+    private static void SetOverride(long key, ushort stored)
+    {
+        Overrides[key] = stored;
+        OverrideColumns.Add(key >> 8);
+        if (stored == TileID.Torches + 1 || stored == TileID.Campfire + 1)
+            LightProps.Add(key);
+        else if (LightProps.Count > 0)
+            LightProps.Remove(key);
+    }
+
+    private static void ClearOverrides()
+    {
+        Overrides.Clear();
+        OverrideColumns.Clear();
+        LightProps.Clear();
+    }
+
+    // How far one changed Main.tile cell (tile, wall or liquid) can change what
+    // TryGetTileType / FillVoxels return, in tiles, on every z layer. An
+    // EditRegion lists only the edited tiles: consumers widen it by these.
+    // "Up" = affected voxels with a smaller ty than the changed cell,
+    // "Down" = larger ty. Overrides only ever affect their own voxel.
+    //   X 4:    TryBiomeCaveRock's cross scan
+    //   Up 10:  a valley rim hill takes the ground up to 10 rows below it
+    //   Down 4: IsNearCaveOpening / TryBiomeCaveRock read 4 rows up
+    public const int InfluenceX = 4;
+    public const int InfluenceUp = 10;
+    public const int InfluenceDown = 4;
+    // Voxels in the sky zone (IsSkyZone) scan the whole island/cloud span, so
+    // use these whenever the widened region reaches a row
+    // ty < max(40, spawnTileY - 55, worldSurface - 25).
+    public const int SkyInfluenceX = 45;    // ComputeSkySpan
+    public const int SkyInfluenceUp = 10;   // SkyColumnHasSolid reads ty +/- 10
+    public const int SkyInfluenceDown = 10;
 
     public static int Depth
     {
@@ -55,9 +93,9 @@ public static class World3D
     private static bool IsSkyMaterial(ushort type)
         => type is TileID.Cloud or TileID.RainCloud or TileID.SnowCloud or TileID.Sunplate;
 
-    private static bool IsSkyZone(int tx, int ty)
+    private static bool IsSkyZone(int depth, int tx, int ty)
     {
-        if (Depth >= 60 && ty < Math.Max(40, Main.spawnTileY - 55))
+        if (depth >= 60 && ty < Math.Max(40, Main.spawnTileY - 55))
             return true;
         if (tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
             && ty < (int)Main.worldSurface - 25 && Main.tile[tx, ty].HasTile
@@ -66,8 +104,8 @@ public static class World3D
         return false;
     }
 
-    // One-slot (tx, ty) cache for the sky-island horizontal span. BuildChunk
-    // iterates tx outer / z inner, so ~96 of 97 calls hit this cache.
+    // One-slot (tx, ty) cache for the sky-island horizontal span, so repeated
+    // single-voxel calls on one column scan it once.
     private static int lastSkyTx = int.MinValue;
     private static int lastSkyTy = int.MinValue;
     private static float lastSkyMidX;
@@ -75,7 +113,23 @@ public static class World3D
     private static bool lastSkyIsSmallCloud;
     private static bool lastSkyHasFeature;
 
+    // While FillVoxels runs, neighbouring columns share these answers:
+    // 0 unknown, 1 no, 2 yes, for x in [_skyMemoX, _skyMemoX + _skyMemoW).
+    private static byte[] _skyMemo = Array.Empty<byte>();
+    private static int _skyMemoX, _skyMemoY, _skyMemoW, _skyMemoH;
+
     private static bool SkyColumnHasSolid(int x, int ty)
+    {
+        int mx = x - _skyMemoX, my = ty - _skyMemoY;
+        if ((uint)mx >= (uint)_skyMemoW || (uint)my >= (uint)_skyMemoH)
+            return ScanSkyColumn(x, ty);
+        ref byte memo = ref _skyMemo[my * _skyMemoW + mx];
+        if (memo == 0)
+            memo = ScanSkyColumn(x, ty) ? (byte)2 : (byte)1;
+        return memo == 2;
+    }
+
+    private static bool ScanSkyColumn(int x, int ty)
     {
         for (int y = ty - 10; y <= ty + 10; y++)
             if (IsSolidPlane(x, y))
@@ -163,10 +217,13 @@ public static class World3D
     // Surface valley rim: smooth hill rising toward the z edges when Depth >= 60.
     // 0 at edgeDist >= 10, rising to ~5..9 blocks at edgeDist = 0.
     public static int GetValleyRimRaise(int tx, int z)
+        => ValleyRimRaise(Depth, tx, z);
+
+    private static int ValleyRimRaise(int depth, int tx, int z)
     {
-        if (Depth < 60)
+        if (depth < 60)
             return 0;
-        int edgeDist = Math.Min(z, Depth - 1 - z);
+        int edgeDist = Math.Min(z, depth - 1 - z);
         if (edgeDist >= 10)
             return 0;
         float t = (10f - edgeDist) / 10f;
@@ -406,7 +463,8 @@ public static class World3D
 
     public static void NotifyExternalTileEdit(int tx, int ty) => RecordSingleEdit(tx, ty);
 
-    // Inclusive tile rectangle touched by one edit, across all z layers.
+    // Inclusive rectangle of the tiles one edit changed (any z layer). Voxels
+    // around it can change too: widen it by the Influence constants above.
     public readonly record struct EditRegion(int MinTx, int MinTy, int MaxTx, int MaxTy);
 
     private const int MaxEditLog = 4096;
@@ -465,18 +523,110 @@ public static class World3D
     // falling back to TryGetPlatformType. Out-of-world cells are 0.
     public static void FillVoxels(int minTx, int minTy, int width, int height, ushort[] cells)
     {
-        int depth = Depth;
-        int i = 0;
-        for (int ty = minTy; ty < minTy + height; ty++)
-            for (int tx = minTx; tx < minTx + width; tx++)
-                for (int z = 0; z < depth; z++)
-                    cells[i++] = TryGetTileType(tx, ty, z, out ushort type)
-                        || TryGetPlatformType(tx, ty, z, out type) ? (ushort)(type + 1) : (ushort)0;
+        if (width <= 0 || height <= 0)
+            return;
+        Env e = ReadEnv();
+        int depth = e.Depth;
+        Array.Clear(cells, 0, width * height * depth);
+        int x0 = Math.Max(minTx, 0), x1 = Math.Min(minTx + width, Main.maxTilesX);
+        int y0 = Math.Max(minTy, 0), y1 = Math.Min(minTy + height, Main.maxTilesY);
+        if (x0 >= x1 || y0 >= y1)
+            return;
+
+        // Values that depend only on (tx, z), shared by every row.
+        int slots = width * depth;
+        if (_raise.Length < slots)
+        {
+            _raise = new int[slots];
+            _mound = new float[slots];
+        }
+        for (int tx = x0; tx < x1; tx++)
+        {
+            int rowBase = (tx - minTx) * depth;
+            for (int z = 0; z < depth; z++)
+            {
+                _raise[rowBase + z] = ValleyRimRaise(depth, tx, z);
+                _mound[rowBase + z] = float.NaN;
+            }
+        }
+
+        int memoW = x1 - x0 + 2 * SkyInfluenceX, memoH = y1 - y0;
+        if (_skyMemo.Length < memoW * memoH)
+            _skyMemo = new byte[memoW * memoH];
+        Array.Clear(_skyMemo, 0, memoW * memoH);
+        _skyMemoX = x0 - SkyInfluenceX;
+        _skyMemoY = y0;
+        _skyMemoW = memoW;
+        _skyMemoH = memoH;
+        // A span cached before this call may predate an unreported tile change.
+        lastSkyTx = int.MinValue;
+        try
+        {
+            for (int ty = y0; ty < y1; ty++)
+            {
+                for (int tx = x0; tx < x1; tx++)
+                {
+                    int i = ((ty - minTy) * width + (tx - minTx)) * depth;
+                    bool edited = OverrideColumns.Contains(Key(tx, ty, 0) >> 8);
+                    var column = new Column(tx, ty) { Shared = true, SharedBase = (tx - minTx) * depth };
+                    for (int z = 0; z < depth; z++)
+                    {
+                        cells[i + z] = edited && Overrides.TryGetValue(Key(tx, ty, z), out ushort stored)
+                            ? OverrideVoxel(stored)
+                            : column.Voxel(e, z);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            _skyMemoW = 0; // tiles may change before the next call
+        }
     }
+
+    private static int[] _raise = Array.Empty<int>();
+    private static float[] _mound = Array.Empty<float>();
+
+    // What a stored override looks like as a voxel: a solid or a platform
+    // (type + 1); air and non-solid props are 0.
+    private static ushort OverrideVoxel(ushort stored)
+    {
+        if (stored == 0)
+            return 0;
+        int type = stored - 1;
+        if (type >= Main.tileSolidTop.Length)
+            return 0;
+        return Main.tileSolidTop[type] || (type < Main.tileSolid.Length && Main.tileSolid[type])
+            ? stored : (ushort)0;
+    }
+
+    // Config- and world-derived values, read once per public call so a config
+    // change takes effect on the next call.
+    private readonly struct Env
+    {
+        public readonly int Depth, HomeZ, RoomZMin, RoomZMax, Surface;
+        public readonly bool Organic;
+
+        public Env(int depth, int roomDepth, bool organic)
+        {
+            Depth = depth;
+            HomeZ = depth / 2;
+            RoomZMin = Math.Max(1, HomeZ - roomDepth / 2);
+            RoomZMax = Math.Min(depth - 2, RoomZMin + roomDepth - 1);
+            Surface = (int)Main.worldSurface;
+            Organic = organic;
+        }
+
+        public int UndergroundZMin => Math.Max(1, HomeZ - UndergroundHalfSpan);
+        public int UndergroundZMax => Math.Min(Depth - 2, HomeZ + UndergroundHalfSpan);
+    }
+
+    private static Env ReadEnv()
+        => new(Depth, RoomDepth, TerrariumConfig.Instance?.OrganicDepth ?? true);
 
     public static void Reset()
     {
-        Overrides.Clear();
+        ClearOverrides();
         RecordWorldChange();
     }
 
@@ -504,12 +654,12 @@ public static class World3D
     // Repopulates Overrides from saved arrays, skipping out-of-bounds entries.
     public static void ImportOverrides(int[] xs, int[] ys, int[] zs, ushort[] vals)
     {
-        Overrides.Clear();
+        ClearOverrides();
         int n = Math.Min(Math.Min(xs.Length, ys.Length), Math.Min(zs.Length, vals.Length));
         for (int i = 0; i < n; i++)
         {
             if (InBounds(xs[i], ys[i], zs[i]))
-                Overrides[Key(xs[i], ys[i], zs[i])] = vals[i];
+                SetOverride(Key(xs[i], ys[i], zs[i]), vals[i]);
         }
         RecordWorldChange();
     }
@@ -564,7 +714,7 @@ public static class World3D
             }
             // Floating-sky-island trees: scatter only within HomeZ ± 10
             // (the round island's depth), still requiring solid ground.
-            if (IsSkyZone(tx, ty))
+            if (IsSkyZone(Depth, tx, ty))
             {
                 int skyZ = HomeZ + (int)(th % 21u) - 10;
                 if (groundY >= 0 && skyZ >= 0 && skyZ < Depth && IsSolid(rootTx, groundY, skyZ))
@@ -662,7 +812,7 @@ public static class World3D
             or TileID.MatureHerbs or TileID.ImmatureHerbs)
         {
             int tz;
-            if (IsSkyZone(tx, ty))
+            if (IsSkyZone(Depth, tx, ty))
                 tz = HomeZ + (int)(h % 21u) - 10;
             else
             {
@@ -747,11 +897,18 @@ public static class World3D
     public static bool TryGetTileType(int tx, int ty, int z, out ushort tileType)
     {
         tileType = 0;
-        if (!InBounds(tx, ty, z))
+        if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY || z < 0)
             return false;
+        Env e = ReadEnv();
+        return z < e.Depth && TryGetTileType(e, tx, ty, z, out tileType);
+    }
 
+    // In-bounds voxel only.
+    private static bool TryGetTileType(in Env e, int tx, int ty, int z, out ushort tileType)
+    {
         if (Overrides.TryGetValue(Key(tx, ty, z), out ushort stored))
         {
+            tileType = 0;
             if (stored == 0)
                 return false;
             ushort ovType = (ushort)(stored - 1);
@@ -761,330 +918,522 @@ public static class World3D
             tileType = ovType;
             return true;
         }
+        var column = new Column(tx, ty);
+        return column.Solid(e, z, out tileType);
+    }
 
-        // Organic relief only touches outer layers; HomeZ +/- 1 stays 100%
-        // faithful to the vanilla 2D slice so the floor near home never breaks.
-        bool organic = (TerrariumConfig.Instance?.OrganicDepth ?? true)
-            && Math.Abs(z - HomeZ) >= 2;
+    // Value noise along z at fixed (x, y): the same result as SmoothNoise, but
+    // the x/y work and each z lattice layer are computed once per column.
+    private struct NoiseColumn
+    {
+        private readonly int _x0, _y0;
+        private readonly float _wx, _wy;
+        private int _z0;
+        private float _lo, _hi;
+        public readonly bool Ready;
 
-        Tile t = Main.tile[tx, ty];
-        // Replaceable surface clutter (wild grass etc. at groundTy - 1) must
-        // run through the air fill below, or rim hills / mounds leave a
-        // hollow air gap under every terrace. Non-solid clutter that fills
-        // nothing still returns false below, as before.
-        bool inRimHill = ty < (int)Main.worldSurface + 2 && !IsSkyZone(tx, ty) && GetValleyRimRaise(tx, z) > 0;
-        if (!t.HasTile || (inRimHill && IsNonSolidForRimHill(t)) || (Math.Abs(z - HomeZ) >= 2 && IsReplaceableSurfaceClutter(t)))
+        public NoiseColumn(float fx, float fy)
         {
-            // Sky zone: no valley rim / mounds / cavern envelope / organic
-            // fill. Skyware (DiscWall) air seals only the house's own
-            // front/back walls at HomeZ ± 6, leaving |z - HomeZ| > 6 open
-            // sky so the pavilion can be walked all around.
-            if (IsSkyZone(tx, ty))
+            _x0 = (int)MathF.Floor(fx);
+            _y0 = (int)MathF.Floor(fy);
+            float tx = fx - _x0;
+            float ty = fy - _y0;
+            _wx = tx * tx * (3f - 2f * tx);
+            _wy = ty * ty * (3f - 2f * ty);
+            _z0 = int.MinValue;
+            _lo = _hi = 0f;
+            Ready = true;
+        }
+
+        public float At(float fz)
+        {
+            int z0 = (int)MathF.Floor(fz);
+            float tz = fz - z0;
+            tz = tz * tz * (3f - 2f * tz);
+            if (z0 != _z0)
             {
-                if (t.WallType == WallID.DiscWall && Math.Abs(z - HomeZ) == 6)
-                {
-                    if (TryRoomFlankType(tx, ty, out ushort skyFlank))
-                    {
-                        tileType = skyFlank;
-                        return true;
-                    }
-                    tileType = TileID.Sunplate;
-                    return true;
-                }
+                _lo = _z0 != int.MinValue && z0 == _z0 + 1 ? _hi : Layer(z0);
+                _hi = Layer(z0 + 1);
+                _z0 = z0;
+            }
+            return _lo + (_hi - _lo) * tz;
+        }
+
+        private readonly float Layer(int z)
+        {
+            float a = HashNoise(_x0, _y0, z);
+            float b = HashNoise(_x0 + 1, _y0, z);
+            float c = HashNoise(_x0, _y0 + 1, z);
+            float d = HashNoise(_x0 + 1, _y0 + 1, z);
+            float ab = a + (b - a) * _wx;
+            float cd = c + (d - c) * _wx;
+            return ab + (cd - ab) * _wy;
+        }
+    }
+
+    // The voxel rules for one (tx, ty) column. Everything that does not depend
+    // on z is computed on first use and kept for the following layers, so the
+    // tiles must not change during the column's lifetime.
+    private struct Column
+    {
+        private readonly int tx, ty;
+        public bool Shared;     // _raise/_mound hold this tx (FillVoxels)
+        public int SharedBase;
+        private bool? _sky, _roomWall, _wet, _vault, _caveOpening, _airNeighbor, _nonHouseWall, _flankOk, _rockOk, _edgeOk;
+        private ushort _flank, _rock, _edge, _groundType;
+        private int _groundScanned, _groundDy;
+        private NoiseColumn _broad, _trunk, _canopy, _cloud, _island, _relief, _detail;
+
+        public Column(int tx, int ty) : this()
+        {
+            this.tx = tx;
+            this.ty = ty;
+        }
+
+        // FillVoxels value: solid or platform as type + 1, else 0. Ignores overrides.
+        public ushort Voxel(in Env e, int z)
+        {
+            if (Solid(e, z, out ushort type))
+                return (ushort)(type + 1);
+            Tile t = Main.tile[tx, ty];
+            return t.HasTile && t.TileType < Main.tileSolidTop.Length && Main.tileSolidTop[t.TileType]
+                ? (ushort)(t.TileType + 1) : (ushort)0;
+        }
+
+        private bool Sky(in Env e) => _sky ??= IsSkyZone(e.Depth, tx, ty);
+        private bool RoomWall() => _roomWall ??= IsRoomWallTile(tx, ty);
+        private bool Wet() => _wet ??= HasLiquidNeighbor(tx, ty);
+        private bool VaultCorner() => _vault ??= IsVaultCorner(tx, ty);
+        private bool CaveOpening() => _caveOpening ??= IsNearCaveOpening(tx, ty);
+        private bool AirNeighbor() => _airNeighbor ??= HasAirNeighborInPlane(tx, ty);
+        private bool NonHouseWall() => _nonHouseWall ??= HasNonHouseWallAround(tx, ty);
+
+        private bool Flank(out ushort type)
+        {
+            _flankOk ??= TryRoomFlankType(tx, ty, out _flank);
+            type = _flank;
+            return _flankOk.Value;
+        }
+
+        private bool CaveRock(out ushort type)
+        {
+            _rockOk ??= TryBiomeCaveRock(tx, ty, out _rock);
+            type = _rock;
+            return _rockOk.Value;
+        }
+
+        private bool EdgeNeighbor(out ushort type)
+        {
+            _edgeOk ??= TryEdgeSolidNeighbor(tx, ty, out _edge);
+            type = _edge;
+            return _edgeOk.Value;
+        }
+
+        private readonly int Raise(in Env e, int z)
+            => Shared ? _raise[SharedBase + z] : ValleyRimRaise(e.Depth, tx, z);
+
+        private readonly float Mound(int z)
+        {
+            if (!Shared)
+                return SmoothNoise(tx * 0.05f, 0f, z * 0.05f);
+            float mound = _mound[SharedBase + z];
+            if (float.IsNaN(mound))
+                _mound[SharedBase + z] = mound = SmoothNoise(tx * 0.05f, 0f, z * 0.05f);
+            return mound;
+        }
+
+        private float Broad(int z)
+        {
+            if (!_broad.Ready)
+                _broad = new NoiseColumn(tx * 0.08f, ty * 0.08f);
+            return _broad.At(z * 0.08f);
+        }
+
+        // Two octaves of smooth value noise over (tx, ty, z): a broad shape plus
+        // a finer detail whose z frequency is high enough that relief curves into
+        // arches, terraced shelves and stalactites instead of straight Z lines.
+        private float Relief(int z)
+        {
+            if (!_relief.Ready)
+            {
+                _relief = new NoiseColumn(tx * 0.17f, ty * 0.17f);
+                _detail = new NoiseColumn(tx * 0.43f + 37.3f, ty * 0.43f + 11.7f);
+            }
+            float broad = _relief.At(z * 0.23f);
+            float detail = _detail.At(z * 0.55f + 5.1f);
+            return 0.62f * broad + 0.38f * detail;
+        }
+
+        // First tile within `raise` rows below that a rim hill can grow from.
+        private bool RimGround(int raise, out int groundDy, out ushort groundType)
+        {
+            while (_groundDy == 0 && _groundScanned < raise)
+            {
+                int dy = ++_groundScanned;
+                if (ty + dy >= Main.maxTilesY)
+                    break;
+                Tile ground = Main.tile[tx, ty + dy];
+                if (!ground.HasTile)
+                    continue;
+                ushort type = ground.TileType;
+                if (type >= Main.tileSolid.Length || type >= Main.tileSolidTop.Length
+                    || !Main.tileSolid[type] || Main.tileSolidTop[type]
+                    || IsSkyMaterial(type)
+                    || IsStructuralTile(type)
+                    || type is TileID.LivingWood or TileID.LivingMahogany
+                    or TileID.LeafBlock or TileID.LivingMahoganyLeaves)
+                    continue;
+                _groundDy = dy;
+                _groundType = type;
+            }
+            groundDy = _groundDy;
+            groundType = _groundType;
+            return _groundDy != 0 && _groundDy <= raise;
+        }
+
+        // Organic fill: an air voxel on an outer layer touching a solid edge tile
+        // occasionally grows a 1-block grass/dirt/stone ledge or mound, so caves
+        // narrow and widen organically and the meadow gains gentle 3D undulation.
+        private bool OrganicFill(in Env e, int z, out ushort tileType)
+        {
+            tileType = 0;
+            // Never fill inside a cozy room interior (flanks seal the outside).
+            if (RoomWall() && z >= e.RoomZMin && z <= e.RoomZMax)
                 return false;
-            }
-            // Cozy room envelope: air tiles with a natural/underground wall
-            // are sealed solid outside [RoomZMin, RoomZMax]; the interior
-            // stays open. Vault the top inner corners under a ceiling.
-            if (IsRoomWallTile(tx, ty))
+            if (NonHouseWall())
+                return false;
+            if (!EdgeNeighbor(out ushort neighborType))
+                return false;
+            float strength = Math.Clamp((Math.Abs(z - e.HomeZ) - 2f) / 6f, 0f, 1f);
+            if (Relief(z) > 0.12f + 0.10f * strength)
+                return false;
+            float mat = SmoothNoise(tx * 0.11f + 91.7f, ty * 0.11f + 47.3f, z * 0.17f + 13.1f);
+            // Biome-matched: mirror the adjacent solid neighbour's material.
+            // Grass only on exposed surface; below the surface use Dirt/Stone.
+            if (neighborType is TileID.Grass or TileID.JungleGrass or TileID.HallowedGrass
+                or TileID.CorruptGrass or TileID.CrimsonGrass or TileID.MushroomGrass)
+                tileType = ty >= e.Surface ? neighborType
+                    : (mat < 0.5f ? TileID.Dirt : TileID.Stone);
+            else if (neighborType is TileID.Dirt or TileID.Stone or TileID.SnowBlock
+                or TileID.IceBlock or TileID.Sand or TileID.HardenedSand or TileID.Sandstone
+                or TileID.Mud or TileID.Ebonstone or TileID.Crimstone or TileID.Pearlstone
+                or TileID.Granite or TileID.Marble or TileID.Ash or TileID.Cloud
+                or TileID.RainCloud)
+                tileType = neighborType;
+            else
+                tileType = mat < 0.5f ? TileID.Dirt : TileID.Stone;
+            return true;
+        }
+
+        public bool Solid(in Env e, int z, out ushort tileType)
+        {
+            tileType = 0;
+            // Organic relief only touches outer layers; HomeZ +/- 1 stays 100%
+            // faithful to the vanilla 2D slice so the floor near home never breaks.
+            int fromHome = Math.Abs(z - e.HomeZ);
+            bool organic = e.Organic && fromHome >= 2;
+
+            Tile t = Main.tile[tx, ty];
+            // Replaceable surface clutter (wild grass etc. at groundTy - 1) must
+            // run through the air fill below, or rim hills / mounds leave a
+            // hollow air gap under every terrace. Non-solid clutter that fills
+            // nothing still returns false below, as before.
+            bool inRimHill = ty < e.Surface + 2 && !Sky(e) && Raise(e, z) > 0;
+            if (!t.HasTile || (inRimHill && IsNonSolidForRimHill(t)) || (fromHome >= 2 && IsReplaceableSurfaceClutter(t)))
             {
-                if (z < RoomZMin || z > RoomZMax)
+                // Sky zone: no valley rim / mounds / cavern envelope / organic
+                // fill. Skyware (DiscWall) air seals only the house's own
+                // front/back walls at HomeZ ± 6, leaving |z - HomeZ| > 6 open
+                // sky so the pavilion can be walked all around.
+                if (Sky(e))
                 {
-                    if (TryRoomFlankType(tx, ty, out ushort flank))
+                    if (t.WallType == WallID.DiscWall && Math.Abs(z - HomeZ) == 6)
                     {
-                        tileType = flank;
+                        if (Flank(out ushort skyFlank))
+                        {
+                            tileType = skyFlank;
+                            return true;
+                        }
+                        tileType = TileID.Sunplate;
                         return true;
                     }
+                    return false;
                 }
-                if ((z == RoomZMin || z == RoomZMax) && IsVaultCorner(tx, ty)
-                    && TryRoomFlankType(tx, ty, out ushort vault))
+                // Cozy room envelope: air tiles with a natural/underground wall
+                // are sealed solid outside [RoomZMin, RoomZMax]; the interior
+                // stays open. Vault the top inner corners under a ceiling.
+                if (RoomWall())
                 {
-                    tileType = vault;
-                    return true;
-                }
-            }
-            // Grow rocky ledges and overhangs into air voxels touching terrain.
-            // Underground cavern envelope: seal air outside the cozy 32-block
-            // cavern zone (Depth > 40, below the surface) with solid rock.
-            if (Depth > 40 && ty >= (int)Main.worldSurface + 2)
-            {
-                int wobble = (int)MathF.Round((SmoothNoise(tx * 0.08f, ty * 0.08f, z * 0.08f) - 0.5f) * 6f);
-                int funnel = Math.Max(0, ((int)Main.worldSurface + 20 - ty) / 3);
-                if (z < UndergroundZMin - funnel + wobble || z > UndergroundZMax + funnel + wobble)
-                {
-                    if (IsRoomWallTile(tx, ty))
+                    if (z < e.RoomZMin || z > e.RoomZMax)
                     {
-                        if (TryRoomFlankType(tx, ty, out ushort flank))
+                        if (Flank(out ushort flank))
                         {
                             tileType = flank;
                             return true;
                         }
                     }
-                    else if (TryBiomeCaveRock(tx, ty, out ushort rock))
+                    if ((z == e.RoomZMin || z == e.RoomZMax) && VaultCorner()
+                        && Flank(out ushort vault))
                     {
-                        tileType = rock;
-                        return true;
-                    }
-                    else
-                    {
-                        tileType = TileID.Stone;
+                        tileType = vault;
                         return true;
                     }
                 }
-            }
-            // Surface natural valley rim hills (Depth >= 60): raise the surface
-            // smoothly toward the z edges instead of a floating plank cut-off.
-            if (ty < (int)Main.worldSurface + 2 && !IsSkyZone(tx, ty))
-            {
-                int raise = GetValleyRimRaise(tx, z);
-                if (raise > 0 && !HasLiquidNeighbor(tx, ty) && !IsRoomWallTile(tx, ty) && !IsNearCaveOpening(tx, ty))
+                // Grow rocky ledges and overhangs into air voxels touching terrain.
+                // Underground cavern envelope: seal air outside the cozy 32-block
+                // cavern zone (Depth > 40, below the surface) with solid rock.
+                if (e.Depth > 40 && ty >= e.Surface + 2)
                 {
-                    for (int dy = 1; dy <= raise && ty + dy < Main.maxTilesY; dy++)
+                    int wobble = (int)MathF.Round((Broad(z) - 0.5f) * 6f);
+                    int funnel = Math.Max(0, (e.Surface + 20 - ty) / 3);
+                    if (z < e.UndergroundZMin - funnel + wobble || z > e.UndergroundZMax + funnel + wobble)
                     {
-                        Tile groundTile = Main.tile[tx, ty + dy];
-                        if (!groundTile.HasTile)
-                            continue;
-                        ushort groundType = groundTile.TileType;
-                        if (groundType >= Main.tileSolid.Length || groundType >= Main.tileSolidTop.Length
-                            || !Main.tileSolid[groundType] || Main.tileSolidTop[groundType]
-                            || IsSkyMaterial(groundType)
-                            || IsStructuralTile(groundType)
-                            || groundType is TileID.LivingWood or TileID.LivingMahogany
-                            or TileID.LeafBlock or TileID.LivingMahoganyLeaves)
-                            continue;
-                        if (dy == raise)
+                        if (RoomWall())
                         {
-                            tileType = groundType;
+                            if (Flank(out ushort flank))
+                            {
+                                tileType = flank;
+                                return true;
+                            }
                         }
-                        else if (groundType == TileID.Grass)
+                        else if (CaveRock(out ushort rock))
                         {
-                            tileType = TileID.Dirt;
-                        }
-                        else if (groundType == TileID.JungleGrass)
-                        {
-                            tileType = TileID.Mud;
-                        }
-                        else if (groundType is TileID.CorruptGrass or TileID.CrimsonGrass or TileID.HallowedGrass)
-                        {
-                            tileType = TileID.Dirt;
+                            tileType = rock;
+                            return true;
                         }
                         else
                         {
-                            tileType = groundType;
+                            tileType = TileID.Stone;
+                            return true;
                         }
-                        return true;
                     }
                 }
-            }
-            if (t.HasTile && inRimHill)
-                return false; // rim hill only: don't trigger mounds / organic fill over Sunflowers/Trees
-            // Gentle valley floor undulation (Depth >= 60, surface air only):
-            // broad +1 block meadow mounds, never noisy 1-block spikes.
-            if (organic && Math.Abs(z - HomeZ) >= 6 && GetValleyRimRaise(tx, z) == 0
-                && !IsSkyZone(tx, ty) && !HasLiquidNeighbor(tx, ty) && !IsRoomWallTile(tx, ty) && !IsNearCaveOpening(tx, ty)
-                && ty + 1 < Main.maxTilesY)
-            {
-                Tile below = Main.tile[tx, ty + 1];
-                if (below.HasTile && below.TileType < Main.tileSolid.Length
-                    && below.TileType < Main.tileSolidTop.Length
-                    && Main.tileSolid[below.TileType] && !Main.tileSolidTop[below.TileType]
-                    && !IsSkyMaterial(below.TileType) && !IsStructuralTile(below.TileType))
+                // Surface natural valley rim hills (Depth >= 60): raise the surface
+                // smoothly toward the z edges instead of a floating plank cut-off.
+                if (ty < e.Surface + 2 && !Sky(e))
                 {
-                    float mound = SmoothNoise(tx * 0.05f, 0f, z * 0.05f);
-                    if (mound > 0.70f)
+                    int raise = Raise(e, z);
+                    if (raise > 0 && !Wet() && !RoomWall() && !CaveOpening()
+                        && RimGround(raise, out int dy, out ushort groundType))
                     {
-                        tileType = below.TileType;
+                        if (dy == raise)
+                            tileType = groundType;
+                        else if (groundType == TileID.JungleGrass)
+                            tileType = TileID.Mud;
+                        else if (groundType is TileID.Grass or TileID.CorruptGrass or TileID.CrimsonGrass or TileID.HallowedGrass)
+                            tileType = TileID.Dirt;
+                        else
+                            tileType = groundType;
                         return true;
                     }
                 }
-            }
-            if (organic && TryOrganicFill(tx, ty, z, out tileType))
-                return true;
-            return false;
-        }
-
-        ushort type = t.TileType;
-
-        // ClosedDoor: solid only at the doorway (HomeZ +/- 1). Flanks get
-        // solid jambs inside rooms; on the surface they stay open so the
-        // visible door model lines up with the collision.
-        if (type == TileID.ClosedDoor)
-        {
-            if (Math.Abs(z - HomeZ) <= 1)
-            {
-                tileType = type;
-                return true;
-            }
-            if (ty >= (int)Main.worldSurface || (t.WallType != WallID.None && !Main.wallHouse[t.WallType]))
-            {
-                if (TryRoomFlankType(tx, ty, out ushort jamb))
+                if (t.HasTile && inRimHill)
+                    return false; // rim hill only: don't trigger mounds / organic fill over Sunflowers/Trees
+                // Gentle valley floor undulation (Depth >= 60, surface air only):
+                // broad +1 block meadow mounds, never noisy 1-block spikes.
+                if (organic && fromHome >= 6 && Raise(e, z) == 0
+                    && !Sky(e) && !Wet() && !RoomWall() && !CaveOpening()
+                    && ty + 1 < Main.maxTilesY)
                 {
-                    tileType = jamb;
+                    Tile below = Main.tile[tx, ty + 1];
+                    if (below.HasTile && below.TileType < Main.tileSolid.Length
+                        && below.TileType < Main.tileSolidTop.Length
+                        && Main.tileSolid[below.TileType] && !Main.tileSolidTop[below.TileType]
+                        && !IsSkyMaterial(below.TileType) && !IsStructuralTile(below.TileType))
+                    {
+                        float mound = Mound(z);
+                        if (mound > 0.70f)
+                        {
+                            tileType = below.TileType;
+                            return true;
+                        }
+                    }
+                }
+                if (organic && OrganicFill(e, z, out tileType))
+                    return true;
+                return false;
+            }
+
+            ushort type = t.TileType;
+
+            // ClosedDoor: solid only at the doorway (HomeZ +/- 1). Flanks get
+            // solid jambs inside rooms; on the surface they stay open so the
+            // visible door model lines up with the collision.
+            if (type == TileID.ClosedDoor)
+            {
+                if (fromHome <= 1)
+                {
+                    tileType = type;
                     return true;
                 }
+                if (ty >= e.Surface || (t.WallType != WallID.None && !Main.wallHouse[t.WallType]))
+                {
+                    if (Flank(out ushort jamb))
+                    {
+                        tileType = jamb;
+                        return true;
+                    }
+                }
+                return false;
             }
-            return false;
-        }
 
-        bool isTrunk = type == TileID.LivingWood || type == TileID.LivingMahogany;
-        bool isCanopy = type == TileID.LeafBlock || type == TileID.LivingMahoganyLeaves;
-        if (isTrunk && Depth >= 60 && ty < (int)Main.worldSurface)
-        {
-            // Majestic rounded 3D trunk centered on HomeZ (~10-block radius);
-            // underground (ty >= worldSurface) trunks stay sealed by rooms.
-            int radius = 10 + (int)MathF.Floor(SmoothNoise(tx * 0.12f, ty * 0.08f, z * 0.12f) * 3f);
-            if (Math.Abs(z - HomeZ) > radius)
-                return false;
-        }
-        if (isCanopy)
-        {
-            // Rounded 3D leaf dome centered on HomeZ: 12-block allowance at
-            // Depth >= 60 (was 6), tapering with low-frequency noise at tips.
-            int allowance = Depth >= 60
-                ? 12 - (int)MathF.Floor(SmoothNoise(tx * 0.08f, ty * 0.08f, z * 0.08f) * 4f)
-                : 6 - (int)MathF.Floor(SmoothNoise(tx * 0.09f, ty * 0.09f, z * 0.09f) * 3f);
-            if (Math.Abs(z - HomeZ) > allowance)
-                return false;
-            if (Math.Abs(z - HomeZ) >= 4 && ReliefNoise(tx, ty, z) > 0.72f)
-                return false;
-        }
-
-        if (type >= Main.tileSolid.Length || type >= Main.tileSolidTop.Length)
-            return false;
-
-        // Only solid, non-top tiles become 3D cubes on any layer, including
-        // HomeZ; decorations (trees, grass, flowers, furniture) stay 2D.
-        if (!Main.tileSolid[type] || Main.tileSolidTop[type])
-            return false;
-        // Sky shapes (cached span, ~1 scan per (tx, ty), not per z):
-        // Shape B: Sunplate only within HomeZ ± 6 (13 deep pavilion).
-        // Shape A: pure small clouds scattered off HomeZ, fluffy ellipse.
-        // Shape C: island body as an oval centred on HomeZ.
-        if (IsSkyZone(tx, ty))
-        {
-            if (type == TileID.Sunplate)
+            bool isTrunk = type == TileID.LivingWood || type == TileID.LivingMahogany;
+            bool isCanopy = type == TileID.LeafBlock || type == TileID.LivingMahoganyLeaves;
+            if (isTrunk && e.Depth >= 60 && ty < e.Surface)
             {
-                if (Math.Abs(z - HomeZ) > 6)
+                // Majestic rounded 3D trunk centered on HomeZ (~10-block radius);
+                // underground (ty >= worldSurface) trunks stay sealed by rooms.
+                if (!_trunk.Ready)
+                    _trunk = new NoiseColumn(tx * 0.12f, ty * 0.08f);
+                int radius = 10 + (int)MathF.Floor(_trunk.At(z * 0.12f) * 3f);
+                if (fromHome > radius)
                     return false;
             }
-            else
+            if (isCanopy)
             {
-                ComputeSkySpan(tx, ty, out float midX, out float halfW,
-                    out bool isSmallCloud, out bool hasFeature);
-                if (isSmallCloud && type is TileID.Cloud or TileID.RainCloud or TileID.SnowCloud)
+                // Rounded 3D leaf dome centered on HomeZ: 12-block allowance at
+                // Depth >= 60 (was 6), tapering with low-frequency noise at tips.
+                if (e.Depth < 60 && !_canopy.Ready)
+                    _canopy = new NoiseColumn(tx * 0.09f, ty * 0.09f);
+                int allowance = e.Depth >= 60
+                    ? 12 - (int)MathF.Floor(Broad(z) * 4f)
+                    : 6 - (int)MathF.Floor(_canopy.At(z * 0.09f) * 3f);
+                if (fromHome > allowance)
+                    return false;
+                if (fromHome >= 4 && Relief(z) > 0.72f)
+                    return false;
+            }
+
+            if (type >= Main.tileSolid.Length || type >= Main.tileSolidTop.Length)
+                return false;
+
+            // Only solid, non-top tiles become 3D cubes on any layer, including
+            // HomeZ; decorations (trees, grass, flowers, furniture) stay 2D.
+            if (!Main.tileSolid[type] || Main.tileSolidTop[type])
+                return false;
+            // Sky shapes (cached span, ~1 scan per (tx, ty), not per z):
+            // Shape B: Sunplate only within HomeZ ± 6 (13 deep pavilion).
+            // Shape A: pure small clouds scattered off HomeZ, fluffy ellipse.
+            // Shape C: island body as an oval centred on HomeZ.
+            if (Sky(e))
+            {
+                if (type == TileID.Sunplate)
                 {
-                    float cloudCenterZ;
-                    if (hasFeature || Depth <= 32)
-                    {
-                        cloudCenterZ = HomeZ;
-                    }
-                    else
-                    {
-                        int cloudMargin = 16;
-                        uint ch = unchecked((uint)(int)midX * 73856093u
-                            ^ (uint)(ty / 12) * 19349663u ^ (uint)Main.worldID);
-                        cloudCenterZ = cloudMargin
-                            + (ch % (uint)Math.Max(1, Depth - 2 * cloudMargin));
-                    }
-                    float u = Math.Clamp((tx - midX) / Math.Max(2f, halfW), -1f, 1f);
-                    float zRad = MathF.Sqrt(Math.Max(0f, 1f - u * u))
-                        * Math.Clamp(halfW * 0.85f, 2.5f, 7f)
-                        + (SmoothNoise(tx * 0.2f, ty * 0.2f, z * 0.2f) - 0.5f) * 2.2f;
-                    if (MathF.Abs(z - cloudCenterZ) > zRad)
+                    if (fromHome > 6)
                         return false;
                 }
                 else
                 {
-                    float u = Math.Clamp((tx - midX) / Math.Max(6f, halfW), -1f, 1f);
-                    float baseRad = Math.Clamp(halfW * 0.68f, 9f, 20f);
-                    float zRad = MathF.Sqrt(Math.Max(0f, 1f - u * u)) * baseRad
-                        + (SmoothNoise(tx * 0.12f, ty * 0.12f, z * 0.12f) - 0.45f) * 3.0f;
-                    // Keep at least 8 deep directly under a Sunplate house.
-                    for (int dy = 1; dy <= 2 && ty - dy >= 0; dy++)
+                    ComputeSkySpan(tx, ty, out float midX, out float halfW,
+                        out bool isSmallCloud, out bool hasFeature);
+                    if (isSmallCloud && type is TileID.Cloud or TileID.RainCloud or TileID.SnowCloud)
                     {
-                        if (Main.tile[tx, ty - dy].HasTile
-                            && Main.tile[tx, ty - dy].TileType == TileID.Sunplate)
+                        float cloudCenterZ;
+                        if (hasFeature || e.Depth <= 32)
                         {
-                            zRad = Math.Max(zRad, 8f);
-                            break;
+                            cloudCenterZ = e.HomeZ;
                         }
+                        else
+                        {
+                            int cloudMargin = 16;
+                            uint ch = unchecked((uint)(int)midX * 73856093u
+                                ^ (uint)(ty / 12) * 19349663u ^ (uint)Main.worldID);
+                            cloudCenterZ = cloudMargin
+                                + (ch % (uint)Math.Max(1, e.Depth - 2 * cloudMargin));
+                        }
+                        float u = Math.Clamp((tx - midX) / Math.Max(2f, halfW), -1f, 1f);
+                        if (!_cloud.Ready)
+                            _cloud = new NoiseColumn(tx * 0.2f, ty * 0.2f);
+                        float zRad = MathF.Sqrt(Math.Max(0f, 1f - u * u))
+                            * Math.Clamp(halfW * 0.85f, 2.5f, 7f)
+                            + (_cloud.At(z * 0.2f) - 0.5f) * 2.2f;
+                        if (MathF.Abs(z - cloudCenterZ) > zRad)
+                            return false;
                     }
-                    bool hasLiquid = HasLiquidNeighbor(tx, ty);
-                    float limit = hasLiquid ? zRad + 1.5f : zRad;
-                    if (MathF.Abs(z - HomeZ) > limit)
-                        return false;
-                    // Watertight Sky Lakes: rim band stays solid (skip
-                    // later organic/rim handling, which is below-surface anyway).
-                    if (hasLiquid && MathF.Abs(z - HomeZ) > zRad - 1.5f)
+                    else
                     {
-                        tileType = type;
-                        return true;
+                        float u = Math.Clamp((tx - midX) / Math.Max(6f, halfW), -1f, 1f);
+                        float baseRad = Math.Clamp(halfW * 0.68f, 9f, 20f);
+                        if (!_island.Ready)
+                            _island = new NoiseColumn(tx * 0.12f, ty * 0.12f);
+                        float zRad = MathF.Sqrt(Math.Max(0f, 1f - u * u)) * baseRad
+                            + (_island.At(z * 0.12f) - 0.45f) * 3.0f;
+                        // Keep at least 8 deep directly under a Sunplate house.
+                        for (int dy = 1; dy <= 2 && ty - dy >= 0; dy++)
+                        {
+                            if (Main.tile[tx, ty - dy].HasTile
+                                && Main.tile[tx, ty - dy].TileType == TileID.Sunplate)
+                            {
+                                zRad = Math.Max(zRad, 8f);
+                                break;
+                            }
+                        }
+                        bool hasLiquid = Wet();
+                        float limit = hasLiquid ? zRad + 1.5f : zRad;
+                        if (fromHome > limit)
+                            return false;
+                        // Watertight Sky Lakes: rim band stays solid (skip
+                        // later organic/rim handling, which is below-surface anyway).
+                        if (hasLiquid && fromHome > zRad - 1.5f)
+                        {
+                            tileType = type;
+                            return true;
+                        }
                     }
                 }
             }
-        }
-        // Surface cave archway: a natural dirt/stone ceiling over a cave
-        // mouth is carved open (+1 across HomeZ +/- 8, +2 crown at
-        // HomeZ +/- 5) so entrances are a tall rounded arch, not a slit.
-        // Two solid blocks above are required, never punching thin roofs.
-        if (ty >= (int)Main.worldSurface - 40 && ty <= (int)Main.worldSurface + 18
-            && (type is TileID.Dirt or TileID.Stone or TileID.Mud
-            or TileID.Sandstone or TileID.SnowBlock or TileID.IceBlock
-            or TileID.Crimstone or TileID.Ebonstone or TileID.CrimsonGrass
-            or TileID.CorruptGrass or TileID.HardenedSand)
-            && !IsStructuralTile(type) && !HasLiquidNeighbor(tx, ty)
-            && !IsLivingWall(t.WallType))
-        {
-            int wobble = (int)MathF.Round((SmoothNoise(tx * 0.08f, ty * 0.08f, z * 0.08f) - 0.5f) * 4f);
-            bool below1 = ty + 1 < Main.maxTilesY
-                && !Main.tile[tx, ty + 1].HasTile && HasNaturalCaveWall(tx, ty + 1);
-            if (below1 && Math.Abs(z - HomeZ) <= 11 + wobble)
-                return false;
-            bool below2 = ty + 2 < Main.maxTilesY
-                && !Main.tile[tx, ty + 2].HasTile && HasNaturalCaveWall(tx, ty + 2);
-            if (below2 && IsSolidPlane(tx, ty + 1) && Math.Abs(z - HomeZ) <= 7 + wobble)
-                return false;
-            bool below3 = ty + 3 < Main.maxTilesY
-                && !Main.tile[tx, ty + 3].HasTile && HasNaturalCaveWall(tx, ty + 3);
-            if (below3 && IsSolidPlane(tx, ty + 1) && IsSolidPlane(tx, ty + 2)
-                && IsSolidPlane(tx, ty - 1) && IsSolidPlane(tx, ty - 2)
-                && Math.Abs(z - HomeZ) <= 4 + wobble)
-                return false;
-        }
-        // A rim hill sitting on a surface grass tile buries it: return
-        // subsurface instead of a green stripe inside the hillside.
-        if ((type is TileID.Grass or TileID.JungleGrass or TileID.CorruptGrass
-            or TileID.CrimsonGrass or TileID.HallowedGrass)
-            && !IsSkyZone(tx, ty) && ty < (int)Main.worldSurface + 2 && GetValleyRimRaise(tx, z) > 0)
-        {
-            tileType = type == TileID.JungleGrass ? TileID.Mud : TileID.Dirt;
+            // Surface cave archway: a natural dirt/stone ceiling over a cave
+            // mouth is carved open (+1 across HomeZ +/- 8, +2 crown at
+            // HomeZ +/- 5) so entrances are a tall rounded arch, not a slit.
+            // Two solid blocks above are required, never punching thin roofs.
+            if (ty >= e.Surface - 40 && ty <= e.Surface + 18
+                && (type is TileID.Dirt or TileID.Stone or TileID.Mud
+                or TileID.Sandstone or TileID.SnowBlock or TileID.IceBlock
+                or TileID.Crimstone or TileID.Ebonstone or TileID.CrimsonGrass
+                or TileID.CorruptGrass or TileID.HardenedSand)
+                && !IsStructuralTile(type) && !Wet()
+                && !IsLivingWall(t.WallType))
+            {
+                int wobble = (int)MathF.Round((Broad(z) - 0.5f) * 4f);
+                bool below1 = ty + 1 < Main.maxTilesY
+                    && !Main.tile[tx, ty + 1].HasTile && HasNaturalCaveWall(tx, ty + 1);
+                if (below1 && fromHome <= 11 + wobble)
+                    return false;
+                bool below2 = ty + 2 < Main.maxTilesY
+                    && !Main.tile[tx, ty + 2].HasTile && HasNaturalCaveWall(tx, ty + 2);
+                if (below2 && IsSolidPlane(tx, ty + 1) && fromHome <= 7 + wobble)
+                    return false;
+                bool below3 = ty + 3 < Main.maxTilesY
+                    && !Main.tile[tx, ty + 3].HasTile && HasNaturalCaveWall(tx, ty + 3);
+                if (below3 && IsSolidPlane(tx, ty + 1) && IsSolidPlane(tx, ty + 2)
+                    && IsSolidPlane(tx, ty - 1) && IsSolidPlane(tx, ty - 2)
+                    && fromHome <= 4 + wobble)
+                    return false;
+            }
+            // A rim hill sitting on a surface grass tile buries it: return
+            // subsurface instead of a green stripe inside the hillside.
+            if ((type is TileID.Grass or TileID.JungleGrass or TileID.CorruptGrass
+                or TileID.CrimsonGrass or TileID.HallowedGrass)
+                && !Sky(e) && ty < e.Surface + 2 && Raise(e, z) > 0)
+            {
+                tileType = type == TileID.JungleGrass ? TileID.Mud : TileID.Dirt;
+                return true;
+            }
+
+            // Organic relief: carve cave walls, arches and surface edges on outer
+            // layers. Structural tiles, living trees/canopies, ores and liquid
+            // basins are exempt (watertight pools).
+            if (organic && ty > e.Surface + 4 && !isTrunk && !isCanopy && !IsStructuralTile(type)
+                && !Wet() && AirNeighbor() && !NonHouseWall())
+            {
+                float strength = Math.Clamp((fromHome - 2f) / 6f, 0f, 1f);
+                if (Relief(z) > 0.65f - 0.20f * strength)
+                    return false;
+            }
+
+            tileType = type;
             return true;
         }
-
-        // Organic relief: carve cave walls, arches and surface edges on outer
-        // layers. Structural tiles, living trees/canopies, ores and liquid
-        // basins are exempt (watertight pools).
-        if (organic && ty > (int)Main.worldSurface + 4 && !isTrunk && !isCanopy && !IsStructuralTile(type)
-            && !HasLiquidNeighbor(tx, ty) && HasAirNeighborInPlane(tx, ty)
-            && !HasNonHouseWallAround(tx, ty))
-        {
-            float strength = Math.Clamp((Math.Abs(z - HomeZ) - 2f) / 6f, 0f, 1f);
-            if (ReliefNoise(tx, ty, z) > 0.65f - 0.20f * strength)
-                return false;
-        }
-
-        tileType = type;
-        return true;
     }
 
     // True when any (x, y) neighbor in the 2D plane is air: cave walls,
@@ -1122,40 +1471,6 @@ public static class World3D
                 return true;
         }
         return false;
-    }
-
-    // Organic fill: an air voxel on an outer layer touching a solid edge tile
-    // occasionally grows a 1-block grass/dirt/stone ledge or mound, so caves
-    // narrow and widen organically and the meadow gains gentle 3D undulation.
-    private static bool TryOrganicFill(int tx, int ty, int z, out ushort tileType)
-    {
-        tileType = 0;
-        // Never fill inside a cozy room interior (flanks seal the outside).
-        if (IsRoomWallTile(tx, ty) && z >= RoomZMin && z <= RoomZMax)
-            return false;
-        if (HasNonHouseWallAround(tx, ty))
-            return false;
-        if (!TryEdgeSolidNeighbor(tx, ty, out ushort neighborType))
-            return false;
-        float strength = Math.Clamp((Math.Abs(z - HomeZ) - 2f) / 6f, 0f, 1f);
-        if (ReliefNoise(tx, ty, z) > 0.12f + 0.10f * strength)
-            return false;
-        float mat = SmoothNoise(tx * 0.11f + 91.7f, ty * 0.11f + 47.3f, z * 0.17f + 13.1f);
-        // Biome-matched: mirror the adjacent solid neighbour's material.
-        // Grass only on exposed surface; below the surface use Dirt/Stone.
-        if (neighborType is TileID.Grass or TileID.JungleGrass or TileID.HallowedGrass
-            or TileID.CorruptGrass or TileID.CrimsonGrass or TileID.MushroomGrass)
-            tileType = ty >= (int)Main.worldSurface ? neighborType
-                : (mat < 0.5f ? TileID.Dirt : TileID.Stone);
-        else if (neighborType is TileID.Dirt or TileID.Stone or TileID.SnowBlock
-            or TileID.IceBlock or TileID.Sand or TileID.HardenedSand or TileID.Sandstone
-            or TileID.Mud or TileID.Ebonstone or TileID.Crimstone or TileID.Pearlstone
-            or TileID.Granite or TileID.Marble or TileID.Ash or TileID.Cloud
-            or TileID.RainCloud)
-            tileType = neighborType;
-        else
-            tileType = mat < 0.5f ? TileID.Dirt : TileID.Stone;
-        return true;
     }
 
     private static bool TryEdgeSolidNeighbor(int tx, int ty, out ushort tileType)
@@ -1223,28 +1538,17 @@ public static class World3D
         return abc + (defgh - abc) * tz;
     }
 
-    // Two octaves of smooth value noise over (tx, ty, z): a broad shape plus a
-    // finer detail whose z frequency is high enough that relief curves into
-    // arches, terraced shelves and stalactites instead of straight Z lines.
-    private static float ReliefNoise(int tx, int ty, int z)
-    {
-        float broad = SmoothNoise(tx * 0.17f, ty * 0.17f, z * 0.23f);
-        float detail = SmoothNoise(tx * 0.43f + 37.3f, ty * 0.43f + 11.7f, z * 0.55f + 5.1f);
-        return 0.62f * broad + 0.38f * detail;
-    }
-
     public static bool IsSolid(int tx, int ty, int z)
     {
-        if (z < 0 || z >= Depth || tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
+        if (z < 0 || tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
+            return true;
+        Env e = ReadEnv();
+        if (z >= e.Depth)
             return true;
 
-        if (TryGetTileType(tx, ty, z, out ushort type))
-        {
-            if (type < Main.tileSolid.Length && type < Main.tileSolidTop.Length)
-                return Main.tileSolid[type] && !Main.tileSolidTop[type];
-        }
-
-        return false;
+        return TryGetTileType(e, tx, ty, z, out ushort type)
+            && type < Main.tileSolid.Length && type < Main.tileSolidTop.Length
+            && Main.tileSolid[type] && !Main.tileSolidTop[type];
     }
 
     // Raw tile reader: override-aware, no solid/solidTop filtering.
@@ -1290,25 +1594,103 @@ public static class World3D
     // Snapshots every non-HomeZ layer's current effective tile (solid, platform,
     // or air) into Overrides before Main.tile is mutated by KillTile/PlaceTile
     // at HomeZ, so outer layers stop falling through to the changed 2D tile.
-    private static void SnapshotOtherLayers(int tx, int ty, int skipZ)
+    private static void SnapshotOtherLayers(int tx, int ty)
     {
-        int depth = Depth;
-        for (int oz = 0; oz < depth; oz++)
+        var column = new Column(tx, ty);
+        SnapshotOtherLayers(ReadEnv(), ref column, tx, ty);
+    }
+
+    private static void SnapshotOtherLayers(in Env e, ref Column column, int tx, int ty)
+    {
+        for (int z = 0; z < e.Depth; z++)
         {
-            if (oz == skipZ)
-                continue;
-            long key = Key(tx, ty, oz);
-            if (Overrides.ContainsKey(key))
-                continue;
-            if (TryGetTileType(tx, ty, oz, out ushort solidType))
-                Overrides[key] = (ushort)(solidType + 1);
-            else if (TryGetPlatformType(tx, ty, oz, out ushort platType))
-                Overrides[key] = (ushort)(platType + 1);
-            else
-                Overrides[key] = 0;
+            long key = Key(tx, ty, z);
+            if (z != e.HomeZ && !Overrides.ContainsKey(key))
+                SetOverride(key, column.Voxel(e, z));
         }
     }
 
+    // Removes one voxel (and, at HomeZ, its 2D tile) and records the edit.
+    private static void KillVoxel(int tx, int ty, int z)
+    {
+        bool killTile = z == HomeZ && Main.tile[tx, ty].HasTile;
+        if (killTile)
+            SnapshotOtherLayers(tx, ty);
+
+        SetOverride(Key(tx, ty, z), 0);
+
+        if (killTile)
+            EditVoxelTile(tx, ty, () => WorldGen.KillTile(tx, ty, noItem: false));
+        else
+            RecordSingleEdit(tx, ty);
+    }
+
+    // Main.tile changes made by vanilla calls cascade (trees, doors, multi-tile
+    // furniture, vines, falling sand), so the edit log records what actually
+    // changed: snapshot a window around the target, run the edit, compare.
+    private const int WatchSide = 8, WatchAbove = 80, WatchBelow = 60;
+    private static ulong[] _watch = Array.Empty<ulong>();
+
+    private static ulong TileSignature(int tx, int ty)
+    {
+        Tile t = Main.tile[tx, ty];
+        ulong signature = (ulong)t.WallType << 48;
+        if (!t.HasTile)
+            return signature;
+        ushort type = t.TileType;
+        signature |= 1UL | (ulong)type << 1;
+        // Autotile frames of plain blocks do not affect 3D geometry.
+        if (type < Main.tileFrameImportant.Length && Main.tileFrameImportant[type])
+            signature |= (ulong)(ushort)t.TileFrameX << 17 | (ulong)((ushort)t.TileFrameY & 0x7FFF) << 33;
+        return signature;
+    }
+
+    // Runs a vanilla tile edit aimed at (tx, ty) and records the tiles it changed.
+    public static void EditTiles(int tx, int ty, Action edit)
+        => EditTiles(new EditRegion(tx, ty, tx, ty), () => { edit(); return false; });
+
+    // Same, for an edit that also changed this voxel's override.
+    private static void EditVoxelTile(int tx, int ty, Action edit)
+        => EditTiles(new EditRegion(tx, ty, tx, ty), () => { edit(); return true; });
+
+    // `edit` returns true when the target itself must be logged even if its
+    // Main.tile cells did not change (overrides were written there).
+    private static void EditTiles(EditRegion target, Func<bool> edit)
+    {
+        int x0 = Math.Max(0, target.MinTx - WatchSide), x1 = Math.Min(Main.maxTilesX - 1, target.MaxTx + WatchSide);
+        int y0 = Math.Max(0, target.MinTy - WatchAbove), y1 = Math.Min(Main.maxTilesY - 1, target.MaxTy + WatchBelow);
+        int width = Math.Max(0, x1 - x0 + 1), height = Math.Max(0, y1 - y0 + 1);
+        if (_watch.Length < width * height)
+            _watch = new ulong[width * height];
+        ulong[] before = _watch;
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+                before[y * width + x] = TileSignature(x0 + x, y0 + y);
+
+        bool logTarget = edit();
+
+        int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
+        if (logTarget)
+            (minX, minY, maxX, maxY) = (target.MinTx, target.MinTy, target.MaxTx, target.MaxTy);
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                if (before[y * width + x] == TileSignature(x0 + x, y0 + y))
+                    continue;
+                minX = Math.Min(minX, x0 + x);
+                minY = Math.Min(minY, y0 + y);
+                maxX = Math.Max(maxX, x0 + x);
+                maxY = Math.Max(maxY, y0 + y);
+            }
+        }
+        if (minX > maxX)
+            return;
+        if (minX == maxX && minY == maxY)
+            RecordSingleEdit(minX, minY);
+        else
+            NotifyExternalTileEdits(minX, minY, maxX, maxY);
+    }
 
     // Mines a platform voxel (MineBlock skips solidTop tiles).
     public static bool MinePlatform(int tx, int ty, int z)
@@ -1316,13 +1698,7 @@ public static class World3D
         if (!TryGetPlatformType(tx, ty, z, out _))
             return false;
 
-        if (z == HomeZ && Main.tile[tx, ty].HasTile)
-            SnapshotOtherLayers(tx, ty, HomeZ);
-
-        Overrides[Key(tx, ty, z)] = 0;
-
-        if (z == HomeZ && Main.tile[tx, ty].HasTile)
-            WorldGen.KillTile(tx, ty, noItem: false);
+        KillVoxel(tx, ty, z);
 
         try
         {
@@ -1332,8 +1708,6 @@ public static class World3D
         {
             // Sound is best-effort; never break the edit.
         }
-
-        RecordSingleEdit(tx, ty);
         Item3D.RecordDropHint(tx + 0.5f, -ty - 0.5f, z + 0.5f);
         return true;
     }
@@ -1372,13 +1746,7 @@ public static class World3D
         if (!TryGetTileType(tx, ty, z, out _))
             return false;
 
-        if (z == HomeZ && Main.tile[tx, ty].HasTile)
-            SnapshotOtherLayers(tx, ty, HomeZ);
-
-        Overrides[Key(tx, ty, z)] = 0;
-
-        if (z == HomeZ && Main.tile[tx, ty].HasTile)
-            WorldGen.KillTile(tx, ty, noItem: false);
+        KillVoxel(tx, ty, z);
 
         try
         {
@@ -1405,7 +1773,6 @@ public static class World3D
             // Liquid flow is best-effort; never break the edit.
         }
 
-        RecordSingleEdit(tx, ty);
         Item3D.RecordDropHint(tx + 0.5f, -ty - 0.5f, z + 0.5f);
         return true;
     }
@@ -1433,10 +1800,12 @@ public static class World3D
         if (IsSolid(tx, ty, z) || TryGetOverride(tx, ty, z, out _))
             return false;
 
-        Overrides[Key(tx, ty, z)] = (ushort)(tileType + 1);
+        SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));
 
         if (z == HomeZ && !Main.tile[tx, ty].HasTile)
-            WorldGen.PlaceTile(tx, ty, tileType, forced: true);
+            EditVoxelTile(tx, ty, () => WorldGen.PlaceTile(tx, ty, tileType, forced: true));
+        else
+            RecordSingleEdit(tx, ty);
 
         try
         {
@@ -1446,8 +1815,6 @@ public static class World3D
         {
             // Sound is best-effort; never break the edit.
         }
-
-        RecordSingleEdit(tx, ty);
         return true;
     }
 
@@ -1461,10 +1828,12 @@ public static class World3D
         if (Main.tileSolid[type] && !Main.tileSolidTop[type])
             return false;
 
-        Overrides[Key(tx, ty, z)] = 0;
+        SetOverride(Key(tx, ty, z), 0);
 
         if (z == HomeZ && Main.tile[tx, ty].HasTile)
-            WorldGen.KillTile(tx, ty, noItem: false);
+            EditVoxelTile(tx, ty, () => WorldGen.KillTile(tx, ty, noItem: false));
+        else
+            RecordSingleEdit(tx, ty);
 
         try
         {
@@ -1474,8 +1843,6 @@ public static class World3D
         {
             // Sound is best-effort; never break the edit.
         }
-
-        RecordSingleEdit(tx, ty);
         return true;
     }
 
@@ -1486,16 +1853,10 @@ public static class World3D
     {
         if (outPositions == null)
             return;
-        foreach (var pair in Overrides)
+        foreach (long key in LightProps)
         {
-            ushort stored = pair.Value;
-            if (stored == 0)
-                continue;
-            ushort type = (ushort)(stored - 1);
-            if (type != TileID.Torches && type != TileID.Campfire)
-                continue;
-            int tx = (int)(pair.Key / TxStride);
-            long rem = pair.Key % TxStride;
+            int tx = (int)(key / TxStride);
+            long rem = key % TxStride;
             int ty = (int)(rem / TyStride);
             int z = (int)(rem % TyStride);
             int dx = tx - centerTx;
@@ -1523,62 +1884,77 @@ public static class World3D
         if (radius <= 0f)
             return 0;
         int r = (int)Math.Ceiling(radius);
-        float r2 = radius * radius;
+        int carved = 0;
+        var area = new EditRegion(cx - r, cy - r, cx + r, cy + r);
+        EditTiles(area, () => (carved = CarveColumns(cx, cy, cz, r, radius * radius)) > 0);
+        if (carved > 0)
+            Item3D.RecordDropHint(cx + 0.5f, -cy - 0.5f, cz + 0.5f);
+        return carved;
+    }
+
+    private static int CarveColumns(int cx, int cy, int cz, int r, float r2)
+    {
+        Env e = ReadEnv();
         int carved = 0;
         for (int tx = cx - r; tx <= cx + r; tx++)
         {
             for (int ty = cy - r; ty <= cy + r; ty++)
             {
-                for (int z = cz - r; z <= cz + r; z++)
+                int dx = tx - cx;
+                int dy = ty - cy;
+                if (dx * dx + dy * dy > r2 || tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
+                    continue;
+                if (Main.tile[tx, ty].HasTile)
                 {
-                    int dx = tx - cx;
-                    int dy = ty - cy;
+                    if (Main.tile[tx, ty].TileType is TileID.Containers or TileID.Containers2
+                        or TileID.DemonAltar or TileID.BlueDungeonBrick or TileID.GreenDungeonBrick
+                        or TileID.PinkDungeonBrick or TileID.LihzahrdBrick or TileID.Obsidian
+                        or TileID.Hellstone or TileID.Chlorophyte or TileID.Meteorite
+                        or TileID.ShadowOrbs)
+                        continue;
+                    if (ty - 1 >= 0 && Main.tile[tx, ty - 1].HasTile
+                        && Main.tile[tx, ty - 1].TileType is TileID.Containers or TileID.Containers2)
+                        continue;
+                }
+
+                var column = new Column(tx, ty);
+                int before = carved;
+                int zMax = Math.Min(e.Depth - 1, cz + r);
+                for (int z = Math.Max(0, cz - r); z <= zMax; z++)
+                {
                     int dz = z - cz;
                     if (dx * dx + dy * dy + dz * dz > r2)
                         continue;
-                    if (!InBounds(tx, ty, z))
+                    long key = Key(tx, ty, z);
+                    ushort voxel = Overrides.TryGetValue(key, out ushort stored)
+                        ? OverrideVoxel(stored) : column.Voxel(e, z);
+                    if (voxel == 0)
                         continue;
-                    if (Main.tile[tx, ty].HasTile)
+                    carved++;
+                    if (z == e.HomeZ && Main.tile[tx, ty].HasTile)
                     {
-                        if (Main.tile[tx, ty].TileType is TileID.Containers or TileID.Containers2
-                            or TileID.DemonAltar or TileID.BlueDungeonBrick or TileID.GreenDungeonBrick
-                            or TileID.PinkDungeonBrick or TileID.LihzahrdBrick or TileID.Obsidian
-                            or TileID.Hellstone or TileID.Chlorophyte or TileID.Meteorite
-                            or TileID.ShadowOrbs)
-                            continue;
-                        if (ty - 1 >= 0 && Main.tile[tx, ty - 1].HasTile
-                            && Main.tile[tx, ty - 1].TileType is TileID.Containers or TileID.Containers2)
-                            continue;
-                    }
-                    if (!TryGetTileType(tx, ty, z, out _) && !TryGetPlatformType(tx, ty, z, out _))
-                        continue;
-                    if (z == HomeZ && Main.tile[tx, ty].HasTile)
-                    {
-                        SnapshotOtherLayers(tx, ty, HomeZ);
-                        Overrides[Key(tx, ty, z)] = 0;
+                        // Every other layer is stored before the tile dies, so
+                        // the rest of this column reads overrides only.
+                        SnapshotOtherLayers(e, ref column, tx, ty);
+                        SetOverride(key, 0);
                         WorldGen.KillTile(tx, ty, noItem: false);
                     }
-                    else if (TryGetTileType(tx, ty, z, out _) || TryGetPlatformType(tx, ty, z, out _))
-                    {
-                        Overrides[Key(tx, ty, z)] = 0;
-                    }
-                    try
-                    {
-                        if (HasLiquidNeighbor(tx, ty))
-                            Liquid.AddWater(tx, ty);
-                    }
-                    catch
-                    {
-                        // Liquid flow is best-effort; never break the carve.
-                    }
-                    carved++;
+                    else
+                        SetOverride(key, 0);
+                }
+
+                if (carved == before)
+                    continue;
+                try
+                {
+                    if (HasLiquidNeighbor(tx, ty))
+                        Liquid.AddWater(tx, ty);
+                }
+                catch
+                {
+                    // Liquid flow is best-effort; never break the carve.
                 }
             }
-        }
-        if (carved > 0)
-        {
-            Item3D.RecordDropHint(cx + 0.5f, -cy - 0.5f, cz + 0.5f);
-            NotifyExternalTileEdits(cx - r, cy - r, cx + r, cy + r);
         }
         return carved;
     }
@@ -1590,16 +1966,20 @@ public static class World3D
         if (TryGetTileType(tx, ty, z, out _))
             return false;
 
-        if (z == HomeZ && !Main.tile[tx, ty].HasTile)
-            SnapshotOtherLayers(tx, ty, HomeZ);
+        bool placeTile = z == HomeZ && !Main.tile[tx, ty].HasTile;
+        if (placeTile)
+            SnapshotOtherLayers(tx, ty);
 
-        Overrides[Key(tx, ty, z)] = (ushort)(tileType + 1);
+        SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));
 
-        if (z == HomeZ && !Main.tile[tx, ty].HasTile)
-        {
-            WorldGen.PlaceTile(tx, ty, tileType, forced: true);
-            WorldGen.SquareTileFrame(tx, ty);
-        }
+        if (placeTile)
+            EditVoxelTile(tx, ty, () =>
+            {
+                WorldGen.PlaceTile(tx, ty, tileType, forced: true);
+                WorldGen.SquareTileFrame(tx, ty);
+            });
+        else
+            RecordSingleEdit(tx, ty);
 
         try
         {
@@ -1609,8 +1989,6 @@ public static class World3D
         {
             // Sound is best-effort; never break the edit.
         }
-
-        RecordSingleEdit(tx, ty);
         return true;
     }
 }

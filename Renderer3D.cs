@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria;
@@ -25,31 +27,51 @@ namespace Terrarium3D
         private const int ViewRadiusY = 104;
         private const int ChunkWidth = 16;
         private const int ChunkHeight = 32;
-        private const int MaxChunkBuildsPerFrame = 4;
+        // Voxel grids carry one extra tile per side for face exposure and AO.
+        private const int GridWidth = ChunkWidth + 2;
+        private const int GridHeight = ChunkHeight + 2;
+        // Main-thread time per frame for reading tiles, emitting props and uploading.
+        private const double StreamBudgetMs = 3;
+        private const double HoleBudgetMs = 12; // while terrain near the player has no mesh yet
+        private const int UrgentRange = 32;     // edits this close to the player show in the same frame
+        private static readonly int MaxJobs = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+
+        internal enum Layer : byte
+        {
+            Opaque, GrassTop, Models,           // BasicEffect
+            BiomeBack, BiomeFront,              // BasicEffect, wrapped and two-sided
+            WallBack, WallFront, Prop, Trunk, TreeTop, // AlphaTestEffect
+            Count
+        }
+
+        internal readonly record struct DrawRange(Layer Layer, ushort Type, Texture2D Texture, int Start, int Count);
 
         private enum PartKind { Lid, Trunk, Leaves, Crown }
-        private sealed class MovingPart
+        internal sealed class MovingPart
         {
-            public PartKind Kind;
-            public int X, Y, Start, Sign;
+            public Layer Layer;
+            public bool Lid;
+            public int X, Y, Start, Count, Sign; // Start is relative to the layer
             public float Angle;
             public Vector3 Pivot;
-            public VertexPositionColorTexture[] Rest;
         }
 
         private static void Capture(ChunkMesh chunk, List<VertexPositionColorTexture> mesh,
             int start, PartKind kind, int x, int y, Vector3 pivot = default, int sign = 0)
         {
             if (start == mesh.Count) return;
-            var rest = new VertexPositionColorTexture[mesh.Count - start];
-            mesh.CopyTo(start, rest, 0, rest.Length);
-            chunk.Parts.Add(new MovingPart { X = x, Y = y, Kind = kind, Start = start,
-                Rest = rest, Pivot = pivot, Sign = sign });
+            chunk.Parts.Add(new MovingPart
+            {
+                X = x, Y = y, Lid = kind == PartKind.Lid, Start = start, Count = mesh.Count - start,
+                Layer = kind switch { PartKind.Trunk => Layer.Trunk, PartKind.Crown => Layer.TreeTop, _ => Layer.Models },
+                Pivot = pivot, Sign = sign
+            });
         }
 
         // Keep lid progress across chunk replacements caused by lighting and tile edits.
         private readonly Dictionary<(int X, int Y), float> _lidAngles = new();
         private ulong _animationTick;
+        private bool _partsMoving;
         private void AnimateProps()
         {
             int index = Main.LocalPlayer.chest;
@@ -58,76 +80,191 @@ namespace Terrarium3D
             _animationTick = Main.GameUpdateCount;
             float timer = SandboxHooks.TreeShakeTimer;
             float wobble = MathF.Sin(timer * 74f) * Math.Clamp(timer * 4f, 0f, 1f) * 0.14f;
+            if (open == null && _lidAngles.Count == 0 && wobble == 0f && !_partsMoving)
+                return;
+            _partsMoving = false;
             foreach (var chunk in _chunks.Values)
-            foreach (var part in chunk.Parts)
             {
-                bool lid = part.Kind == PartKind.Lid;
-                float target = lid
-                    ? (open != null && open.x == part.X && open.y == part.Y ? 1f : 0f)
-                    : (part.X == SandboxHooks.ShakingTreeTx && part.X >= 0 ? wobble : 0f);
-                if (lid)
+                bool moving = false;
+                foreach (var part in chunk.Parts)
                 {
-                    var key = (part.X, part.Y);
-                    _lidAngles.TryGetValue(key, out float previous);
-                    target = previous + Math.Clamp(target - previous, -step, step);
-                    if (target > 0) _lidAngles[key] = target;
-                    else if (previous > 0) _lidAngles.Remove(key);
+                    float target = part.Lid
+                        ? (open != null && open.x == part.X && open.y == part.Y ? 1f : 0f)
+                        : (part.X == SandboxHooks.ShakingTreeTx && part.X >= 0 ? wobble : 0f);
+                    if (part.Lid)
+                    {
+                        var key = (part.X, part.Y);
+                        _lidAngles.TryGetValue(key, out float previous);
+                        target = previous + Math.Clamp(target - previous, -step, step);
+                        if (target > 0) _lidAngles[key] = target;
+                        else if (previous > 0) _lidAngles.Remove(key);
+                    }
+                    moving |= target != 0;
+                    if (target == part.Angle) continue;
+                    part.Angle = target;
+                    var rest = chunk.Rest[(int)part.Layer];
+                    var vertices = chunk.Live[(int)part.Layer] ??= (VertexPositionColorTexture[])rest.Clone();
+                    Matrix transform = part.Lid
+                        ? Matrix.CreateTranslation(-part.Pivot)
+                            * Matrix.CreateRotationX(-part.Sign * MathHelper.ToRadians(58f)
+                                * MathHelper.SmoothStep(0, 1, part.Angle))
+                            * Matrix.CreateTranslation(part.Pivot)
+                        : Matrix.CreateTranslation(target, 0, target * 0.35f);
+                    for (int i = part.Start; i < part.Start + part.Count; i++)
+                        vertices[i].Position = Vector3.Transform(rest[i].Position, transform);
                 }
-                if (target == part.Angle) continue;
-                part.Angle = target;
-                var vertices = part.Kind switch
-                {
-                    PartKind.Trunk => chunk.Trunks,
-                    PartKind.Crown => chunk.TreeTopVerts,
-                    _ => chunk.Models
-                };
-                Matrix transform = lid
-                    ? Matrix.CreateTranslation(-part.Pivot)
-                        * Matrix.CreateRotationX(-part.Sign * MathHelper.ToRadians(58f)
-                            * MathHelper.SmoothStep(0, 1, part.Angle))
-                        * Matrix.CreateTranslation(part.Pivot)
-                    : Matrix.CreateTranslation(target, 0, target * 0.35f);
-                for (int i = 0; i < part.Rest.Length; i++)
-                    vertices[part.Start + i].Position = Vector3.Transform(part.Rest[i].Position, transform);
+                _partsMoving |= moving;
+                if (!moving)
+                    Array.Clear(chunk.Live); // back at rest: the static buffer is right again
             }
         }
 
-        private sealed class ChunkMesh : IDisposable
+        // One cached piece of the world: its voxels, what is stale, and the mesh on screen.
+        internal sealed class Chunk
         {
-            public readonly List<MovingPart> Parts = new();
-            public readonly Dictionary<ushort, VertexBuffer> Buckets = new();
-            public readonly Dictionary<ushort, VertexBuffer> PropBuckets = new();
-            public readonly Dictionary<Texture2D, VertexBuffer> Walls = new();
-            public VertexBuffer GrassTopVerts, BiomeWallBackVerts, BiomeWallFrontVerts;
-            public VertexPositionColorTexture[] Trunks = Array.Empty<VertexPositionColorTexture>();
-            public VertexPositionColorTexture[] TreeTopVerts = Array.Empty<VertexPositionColorTexture>();
-            public VertexPositionColorTexture[] Models = Array.Empty<VertexPositionColorTexture>();
-            public bool IsDistant;
-            private readonly List<VertexBuffer> _buffers = new();
-            public bool IsEmpty => _buffers.Count == 0 && Models.Length == 0
-                && Trunks.Length == 0 && TreeTopVerts.Length == 0;
+            public int ChunkX, YBand;
+            public Rectangle Core, Padded;  // tiles
+            public ushort[] Grid;           // World3D.FillVoxels cells for Padded
+            public readonly uint[] TileMarks = new uint[GridWidth * GridHeight]; // Main.tile when Grid was read
+            public Rectangle Stale;         // part of Grid to read again
+            public Rectangle Urgent;
+            public bool NeedsMesh = true, HasMesh, Evicted;
+            public bool RelightAfterEdit;
+            public ChunkMesh Job;
 
-            public VertexBuffer Upload(GraphicsDevice gd, List<VertexPositionColorTexture> vertices)
+            // On screen. Kept until the replacement is uploaded.
+            public int MeshSerial;
+            public bool IsDistant;
+            public VertexBuffer Buffer;
+            public VertexPositionColorTexture[] CpuVertices; // only without a GraphicsDevice
+            public DrawRange[] Ranges = Array.Empty<DrawRange>();
+            public MovingPart[] Parts = Array.Empty<MovingPart>();
+            public readonly VertexPositionColorTexture[][] Rest = new VertexPositionColorTexture[(int)Layer.Count][];
+            public readonly VertexPositionColorTexture[][] Live = new VertexPositionColorTexture[(int)Layer.Count][];
+            public BoundingBox Bounds;
+            public Texture2D Crown, BiomeBg; // the UVs were computed for these
+        }
+
+        // Everything one mesh build reads and writes. The main thread fills it (tiles,
+        // light, props); a worker then adds the voxel faces without touching the game.
+        internal sealed class ChunkMesh
+        {
+            public Chunk Owner;
+            public int Serial;
+            public Task Task;
+            public bool IsDistant;
+            public Texture2D Crown, BiomeBg;
+
+            public Rectangle Core, Padded;
+            public int Depth;
+            public int SealedTy;  // rows from here down never show the outer z faces
+            public int DaylightTy; // grass above this row takes the outdoor light
+            public ushort[] Grid = Array.Empty<ushort>();
+            public byte[] Occluders = Array.Empty<byte>();
+            public readonly Color[] TileLight = new Color[GridWidth * GridHeight];
+            public readonly int[] HomeCell = new int[GridWidth * GridHeight]; // vanilla tile type + 1
+            public readonly short[] HomeFrameY = new short[GridWidth * GridHeight];
+            public Color Daylight, GrassTint;
+            public bool HoldingLight;
+            public Vector3 LightOrigin;
+            public readonly List<Vector3> PlacedLights = new();
+            public CellInfo[] Cells; // by grid value; entries in use are complete before the worker starts
+
+            public readonly List<MovingPart> Parts = new();
+            public VertexPositionColorTexture[] Vertices = Array.Empty<VertexPositionColorTexture>();
+            public int VertexCount;
+            public readonly List<DrawRange> Ranges = new();
+            public BoundingBox Bounds;
+
+            private readonly SortedDictionary<int, (Texture2D Texture, List<VertexPositionColorTexture> Faces)> _buckets = new();
+            private readonly Stack<List<VertexPositionColorTexture>> _spare = new();
+
+            public List<VertexPositionColorTexture> Bucket(Layer layer, ushort type = 0, Texture2D texture = null)
             {
-                if (vertices.Count == 0)
-                    return null;
-                var buffer = new VertexBuffer(gd, typeof(VertexPositionColorTexture), vertices.Count, BufferUsage.WriteOnly);
-                _buffers.Add(buffer);
-                buffer.SetData(vertices.ToArray());
-                return buffer;
+                int key = (int)layer << 16 | type;
+                if (!_buckets.TryGetValue(key, out var bucket))
+                    _buckets[key] = bucket = (texture, _spare.Count > 0 ? _spare.Pop() : new());
+                return bucket.Faces;
             }
 
-            public void Dispose()
+            public List<VertexPositionColorTexture> PropBucket(ushort type)
+                => Bucket(type == TileID.Trees ? Layer.Trunk : Layer.Prop, type);
+
+            public void Clear()
             {
-                foreach (var buffer in _buffers)
-                    buffer.Dispose();
-                _buffers.Clear();
+                foreach (var bucket in _buckets.Values)
+                {
+                    bucket.Faces.Clear();
+                    _spare.Push(bucket.Faces);
+                }
+                _buckets.Clear();
+                Parts.Clear();
+                PlacedLights.Clear();
+                Ranges.Clear();
+                VertexCount = 0;
+                Owner = null;
+                Task = null;
+                Crown = BiomeBg = null;
+            }
+
+            // Lays every bucket out in one array, ordered by layer.
+            public void Pack()
+            {
+                foreach (var bucket in _buckets.Values)
+                    VertexCount += bucket.Faces.Count;
+                if (Vertices.Length < VertexCount)
+                    Vertices = new VertexPositionColorTexture[VertexCount + VertexCount / 4];
+                int start = 0;
+                foreach (var (key, bucket) in _buckets)
+                {
+                    int count = bucket.Faces.Count;
+                    if (count == 0)
+                        continue;
+                    bucket.Faces.CopyTo(Vertices, start);
+                    Ranges.Add(new DrawRange((Layer)(key >> 16), (ushort)key, bucket.Texture, start, count));
+                    start += count;
+                }
+                Vector3 min = new(float.MaxValue), max = new(float.MinValue);
+                for (int i = 0; i < VertexCount; i++)
+                {
+                    Vector3 p = Vertices[i].Position;
+                    min = Vector3.Min(min, p);
+                    max = Vector3.Max(max, p);
+                }
+                // Swinging lids and shaking trees leave their rest position.
+                Vector3 slack = Parts.Count > 0 ? new Vector3(1.5f) : Vector3.Zero;
+                Bounds = new BoundingBox(min - slack, max + slack);
             }
         }
 
-        private readonly List<ChunkMesh> _visibleChunks = new();
-        private readonly Dictionary<(int ChunkX, int YBand), ChunkMesh> _chunks = new();
-        private readonly HashSet<(int ChunkX, int YBand)> _dirtyLightChunks = new();
+        [Flags]
+        internal enum CellFlags : byte
+        {
+            Occluder = 1, Solid = 2, Platform = 4, Cube = 8, Spikes = 16, Grass = 32, Cutout = 64, Clutter = 128
+        }
+
+        // What the mesher needs to know about one tile type.
+        internal struct CellInfo
+        {
+            public CellFlags Flags;
+            public bool Known, NoTexture;
+            public Texture2D Texture;
+            public int Width, Height;
+            public UVRect Rect, SideRect;
+        }
+
+        private readonly List<Chunk> _visibleChunks = new();
+        private readonly Dictionary<(int ChunkX, int YBand), Chunk> _chunks = new();
+        internal IReadOnlyCollection<Chunk> Chunks => _chunks.Values;
+        private readonly List<Chunk> _work = new();
+        private readonly List<ChunkMesh> _jobs = new();
+        private readonly Stack<ChunkMesh> _idleMeshes = new();
+        private readonly Stack<ushort[]> _idleGrids = new();
+        private ushort[] _fill = Array.Empty<ushort>();
+        private double _fillMsPerTile = 0.01;
+        private int _meshSerial;
+        private CellInfo[] _cells = Array.Empty<CellInfo>();
+        private readonly BoundingFrustum _frustum = new(Matrix.Identity);
         private readonly Dictionary<ushort, Texture2D> _tileTextures = new Dictionary<ushort, Texture2D>();
 
         private Texture2D _crown;
@@ -148,17 +285,8 @@ namespace Terrarium3D
         private VertexPositionColorTexture[] _starVerts;
 
         private int _lastVersion = -1;
-        private readonly HashSet<(int, int)> _editedColumns = new();
-
-        // Include neighbors of excavations, since their previously buried faces become visible.
-        private void MarkEditedColumn(int x, int y)
-        {
-            _editedColumns.Add((x, y));
-            _editedColumns.Add((x - 1, y));
-            _editedColumns.Add((x + 1, y));
-            _editedColumns.Add((x, y - 1));
-            _editedColumns.Add((x, y + 1));
-        }
+        private readonly List<World3D.EditRegion> _edits = new();
+        private readonly HashSet<(int, int)> _overrideColumns = new(); // may hold 3D-placed props
         private int _lastDepth;
         private int _lastRoomDepth;
         private bool _underground;
@@ -179,7 +307,7 @@ namespace Terrarium3D
             CameraMode camMode = TerrariumSystem.CurrentCameraMode;
             bool diorama = camMode == CameraMode.Diorama25D;
             bool thirdPerson = camMode == CameraMode.ThirdPersonBehind;
-            RebuildIfNeeded(gd, player, diorama);
+            RebuildIfNeeded(gd, player);
 
             Vector3 eye = player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
             Vector3 forward = new Vector3(
@@ -238,18 +366,10 @@ namespace Terrarium3D
                 Vector3 fogVec = _underground ? Vector3.Zero : fogColor.ToVector3();
 
                 _visibleChunks.Clear();
-                // Project the full depth of the chunk onto the view axis, including wide valleys.
-                float reach = (MathF.Abs(forward.X) * ChunkWidth + MathF.Abs(forward.Y) * ChunkHeight
-                    + MathF.Abs(forward.Z) * depth) * 0.5f;
-                foreach (var (key, chunk) in _chunks)
-                {
-                    if (chunk.IsEmpty)
-                        continue;
-                    Vector3 center = new((key.ChunkX + 0.5f) * ChunkWidth,
-                        -(key.YBand + 0.5f) * ChunkHeight, depth * 0.5f);
-                    if (Vector3.Dot(center - eye, forward) + reach >= -ChunkWidth * 2)
+                _frustum.Matrix = _effect.View * _effect.Projection;
+                foreach (Chunk chunk in _chunks.Values)
+                    if (chunk.Buffer != null && _frustum.Intersects(chunk.Bounds))
                         _visibleChunks.Add(chunk);
-                }
                 AnimateProps();
                 // Opaque tile buckets, per chunk.
                 gd.BlendState = BlendState.Opaque;
@@ -261,24 +381,14 @@ namespace Terrarium3D
                 _effect.FogEnd = fogEnd;
                 _effect.FogColor = fogVec;
 
-                foreach (ChunkMesh chunk in _visibleChunks)
-                {
-                    foreach (var (type, buffer) in chunk.Buckets)
-                    {
-                        if (!_tileTextures.TryGetValue(type, out Texture2D tex) || tex == null || tex.IsDisposed)
-                            continue;
-                        _effect.Texture = tex;
-                        DrawBuffer(gd, _effect, buffer);
-                    }
-                    if (chunk.GrassTopVerts != null && _grassTopTex is { IsDisposed: false })
-                    {
-                        _effect.Texture = _grassTopTex;
-                        DrawBuffer(gd, _effect, chunk.GrassTopVerts);
-                    }
-                    _effect.Texture = _whiteTexture;
-                    DrawBoxes(gd, chunk.Models, chunk.Models.Length);
-                }
-                DrawBiomeWalls(gd, diorama);
+                DrawLayers(gd, _effect, Layer.Opaque, Layer.Models);
+                // Biome picture walls: wrapped UVs, visible from both sides.
+                gd.SamplerStates[0] = SamplerState.PointWrap;
+                gd.RasterizerState = RasterizerState.CullNone;
+                DrawLayers(gd, _effect, Layer.BiomeBack, Layer.BiomeFront, diorama ? Layer.BiomeFront : null);
+                gd.SamplerStates[0] = SamplerState.PointClamp;
+                gd.RasterizerState = RasterizerState.CullCounterClockwise;
+                _effect.Texture = _whiteTexture;
                 if (thirdPerson || diorama)
                     DrawAvatar(gd, player);
                 if (Minecart3D.IsRiding)
@@ -298,43 +408,7 @@ namespace Terrarium3D
                     gd.DepthStencilState = DepthStencilState.Default;
                     gd.RasterizerState = RasterizerState.CullNone;
                     gd.SamplerStates[0] = SamplerState.PointClamp;
-                    foreach (ChunkMesh chunk in _visibleChunks)
-                    {
-                        foreach (var (texture, buffer) in chunk.Walls)
-                        {
-                            if (texture.IsDisposed)
-                                continue;
-                            _propEffect.Texture = texture;
-                            DrawBuffer(gd, _propEffect, buffer);
-                        }
-                        foreach (var (type, buffer) in chunk.PropBuckets)
-                        {
-                            if (!_tileTextures.TryGetValue(type, out Texture2D tex) || tex == null || tex.IsDisposed)
-                                continue;
-                            _propEffect.Texture = tex;
-                            DrawBuffer(gd, _propEffect, buffer);
-                        }
-                        if (chunk.Trunks.Length > 0 && _tileTextures.TryGetValue(TileID.Trees, out var trunk)
-                            && trunk is { IsDisposed: false })
-                        {
-                            _propEffect.Texture = trunk;
-                            foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
-                            {
-                                pass.Apply();
-                                gd.DrawUserPrimitives(PrimitiveType.TriangleList, chunk.Trunks, 0, chunk.Trunks.Length / 3);
-                            }
-                        }
-                        // Real Terraria treetops (crossed cutout pair).
-                        if (chunk.TreeTopVerts.Length > 0 && _crown is { IsDisposed: false })
-                        {
-                            _propEffect.Texture = _crown;
-                            foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
-                            {
-                                pass.Apply();
-                                gd.DrawUserPrimitives(PrimitiveType.TriangleList, chunk.TreeTopVerts, 0, chunk.TreeTopVerts.Length / 3);
-                            }
-                        }
-                    }
+                    DrawLayers(gd, _propEffect, Layer.WallBack, Layer.TreeTop, diorama ? Layer.WallFront : null);
                 }
 
                 DrawMiningCracks(gd);
@@ -843,6 +917,7 @@ namespace Terrarium3D
             ClearChunks();
             _crown = null;
             _tileTextures.Clear();
+            _cells = Array.Empty<CellInfo>();
         }
 
         private void EnsureEffect(GraphicsDevice gd)
@@ -948,544 +1023,842 @@ namespace Terrarium3D
             return q;
         }
 
-        private void InvalidateNearChunks(int px, int py)
+        // The part of the frame the chunk cache depends on.
+        internal readonly record struct ChunkView(int Px, int Py, Vector3 LightOrigin, bool HoldingLight,
+            bool Underground, Texture2D Crown, Texture2D BiomeBg);
+
+        private void RebuildIfNeeded(GraphicsDevice gd, Player3D player)
         {
-            // Mark chunks within ~14 tiles for in-place light refresh WITHOUT
-            // removing them from _chunks — prevents any 1-frame terrain/tree flicker.
-            int minChunkX = FloorDiv(px - 14, ChunkWidth);
-            int maxChunkX = FloorDiv(px + 14, ChunkWidth);
-            int minBand = FloorDiv(py - 14, ChunkHeight);
-            int maxBand = FloorDiv(py + 14, ChunkHeight);
-            foreach (var key in _chunks.Keys)
-            {
-                if (key.ChunkX >= minChunkX && key.ChunkX <= maxChunkX
-                    && key.YBand >= minBand && key.YBand <= maxBand)
-                    _dirtyLightChunks.Add(key);
-            }
+            UpdateChunks(gd, new ChunkView(
+                (int)MathF.Floor(player.Position.X), (int)MathF.Floor(-player.Position.Y),
+                player.Position + Vector3.Up * Player3D.EyeHeight, TerrariumSystem.IsHoldingLightSource(),
+                IsUnderground(Main.LocalPlayer), GetCrown(),
+                TerrariumSystem.GetUndergroundBiomeTexture(Main.LocalPlayer)));
         }
 
         private void ClearChunks()
         {
+            foreach (ChunkMesh job in _jobs)
+            {
+                // Workers run mod code, so none may outlive the renderer.
+                try { job.Task.Wait(); }
+                catch (AggregateException) { } // the result is being thrown away
+            }
+            _jobs.Clear();
             _visibleChunks.Clear();
             foreach (var chunk in _chunks.Values)
-                chunk.Dispose();
+            {
+                chunk.Evicted = true;
+                chunk.Buffer?.Dispose();
+            }
             _chunks.Clear();
-            _dirtyLightChunks.Clear();
+            _idleMeshes.Clear();
+            _idleGrids.Clear();
         }
 
-        private void RebuildIfNeeded(GraphicsDevice gd, Player3D player, bool diorama)
+        private void Evict(Chunk chunk)
         {
-            int px = (int)MathF.Floor(player.Position.X);
-            int py = (int)MathF.Floor(-player.Position.Y);
+            _chunks.Remove((chunk.ChunkX, chunk.YBand));
+            chunk.Evicted = true;
+            chunk.Buffer?.Dispose();
+            chunk.Buffer = null;
+            if (chunk.Grid != null)
+                _idleGrids.Push(chunk.Grid);
+            chunk.Grid = null;
+        }
+
+        // Without a GraphicsDevice the vertices stay in Chunk.CpuVertices, for headless checks.
+        internal void UpdateChunks(GraphicsDevice gd, in ChunkView view)
+        {
             int depth = World3D.Depth;
             if (depth <= 0 || Main.maxTilesX <= 0 || Main.maxTilesY <= 0)
             {
                 ClearChunks();
                 return;
             }
-
-            bool underground = IsUnderground(Main.LocalPlayer);
-            Texture2D crown = GetCrown();
-            Texture2D biomeBg = TerrariumSystem.GetUndergroundBiomeTexture(Main.LocalPlayer);
-            bool holding = TerrariumSystem.IsHoldingLightSource();
-            Vector3 lightOrigin = player.Position + Vector3.Up * Player3D.EyeHeight;
-            int roomDepth = World3D.RoomDepth;
-            bool versionChanged = World3D.Version != _lastVersion;
-            bool incremental = World3D.LastEditSingleTile && World3D.Version == _lastVersion + 1;
-            if (versionChanged)
-            {
-                if (incremental)
-                    MarkEditedColumn(World3D.LastEditTx, World3D.LastEditTy);
-                else
-                {
-                    _editedColumns.Clear();
-                    World3D.ExportOverrides(out var xs, out var ys, out _, out _);
-                    for (int i = 0; i < xs.Length; i++)
-                        MarkEditedColumn(xs[i], ys[i]);
-                }
-            }
-            bool globalChanged = depth != _lastDepth || roomDepth != _lastRoomDepth
-                || underground != _underground || crown != _crown || biomeBg != _biomeBg
-                || (versionChanged && !incremental);
-            bool singleEdit = versionChanged && World3D.LastEditSingleTile && _chunks.Count > 0;
+            var clock = Stopwatch.StartNew();
+            if (depth != _lastDepth)
+                ClearChunks(); // grids have another size
+            int px = view.Px, py = view.Py;
+            bool relit = view.Underground != _underground || view.Crown != _crown || view.BiomeBg != _biomeBg;
+            bool reshaped = depth != _lastDepth || World3D.RoomDepth != _lastRoomDepth;
+            bool edited = World3D.Version != _lastVersion;
             // Terraria propagates light several ticks after a torch edit.
-            if (globalChanged || singleEdit)
+            if (relit || reshaped || edited)
                 _refreshLightAt = Main.GameUpdateCount + 12;
             else if (_refreshLightAt != ulong.MaxValue && Main.GameUpdateCount >= _refreshLightAt)
             {
                 _refreshLightAt = ulong.MaxValue;
-                InvalidateNearChunks(px, py);
+                RelightNear(px, py, true);
             }
-            else if ((underground || !Main.dayTime) && (holding != _holdingLight
-                || (holding && Vector3.DistanceSquared(lightOrigin, _lightOrigin) >= 12.25f)))
+            else if ((view.Underground || !Main.dayTime) && (view.HoldingLight != _holdingLight
+                || (view.HoldingLight && Vector3.DistanceSquared(view.LightOrigin, _lightOrigin) >= 12.25f)))
             {
-                InvalidateNearChunks(px, py);
+                RelightNear(px, py, false);
             }
 
-            _underground = underground;
-            _crown = crown;
-            _biomeBg = biomeBg;
-            _holdingLight = holding;
-            _lightOrigin = lightOrigin;
-            _lastVersion = World3D.Version;
+            _underground = view.Underground;
+            _crown = view.Crown;
+            _biomeBg = view.BiomeBg;
+            _holdingLight = view.HoldingLight;
+            _lightOrigin = view.LightOrigin;
             _lastDepth = depth;
-            _lastRoomDepth = roomDepth;
+            _lastRoomDepth = World3D.RoomDepth;
             _placedTorchLights.Clear();
             World3D.CollectNearbyLightProps(px, py, 12, _placedTorchLights);
-            if (globalChanged)
-            {
-                ClearChunks();
-            }
 
             int minChunkX = FloorDiv(px - ViewRadiusX, ChunkWidth);
             int maxChunkX = FloorDiv(px + ViewRadiusX, ChunkWidth);
             int minBand = FloorDiv(py - ViewRadiusY, ChunkHeight);
             int maxBand = FloorDiv(py + ViewRadiusY, ChunkHeight);
-            foreach (var (chunkX, yBand) in _chunks.Keys.ToArray())
+            _work.Clear();
+            foreach (var chunk in _chunks.Values)
             {
-                if (chunkX < minChunkX - 1 || chunkX > maxChunkX + 1
-                    || yBand < minBand || yBand > maxBand)
+                if (chunk.ChunkX < minChunkX - 1 || chunk.ChunkX > maxChunkX + 1
+                    || chunk.YBand < minBand || chunk.YBand > maxBand)
+                    _work.Add(chunk);
+                else if (relit || reshaped)
                 {
-                    if (_chunks.Remove((chunkX, yBand), out var evicted))
-                        evicted.Dispose();
-                    _dirtyLightChunks.Remove((chunkX, yBand));
+                    chunk.NeedsMesh = true;
+                    if (reshaped)
+                        chunk.Stale = chunk.Padded;
                 }
             }
+            foreach (var chunk in _work)
+                Evict(chunk);
+            for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++)
+                for (int yBand = minBand; yBand <= maxBand; yBand++)
+                    if (!_chunks.ContainsKey((chunkX, yBand)))
+                        _chunks[(chunkX, yBand)] = NewChunk(chunkX, yBand);
 
-            int DistanceSquared((int ChunkX, int YBand) key)
+            if (edited)
+                ApplyEdits(gd, px, py);
+            Stream(gd, px, py, clock);
+        }
+
+        private static Chunk NewChunk(int chunkX, int yBand)
+        {
+            Rectangle tiles = new(chunkX * ChunkWidth, yBand * ChunkHeight, ChunkWidth, ChunkHeight);
+            var chunk = new Chunk
             {
-                int dx = key.ChunkX * ChunkWidth + ChunkWidth / 2 - px;
-                int dy = key.YBand * ChunkHeight + ChunkHeight / 2 - py;
+                ChunkX = chunkX, YBand = yBand,
+                Core = Rectangle.Intersect(tiles, new Rectangle(0, 0, Main.maxTilesX, Main.maxTilesY)),
+                Padded = new Rectangle(tiles.X - 1, tiles.Y - 1, GridWidth, GridHeight)
+            };
+            if (chunk.Core.IsEmpty)
+                chunk.NeedsMesh = false; // outside the world
+            else
+                chunk.Stale = chunk.Padded;
+            return chunk;
+        }
+
+        // Marks chunks within ~14 tiles for a light refresh. Their mesh stays on
+        // screen until the new one is ready, so nothing flickers.
+        private void RelightNear(int px, int py, bool afterEdit)
+        {
+            foreach (var chunk in _chunks.Values)
+            {
+                if (TilesBetween(chunk.Core, px, py) <= 14 || (afterEdit && chunk.RelightAfterEdit))
+                    chunk.NeedsMesh = !chunk.Core.IsEmpty;
+                if (afterEdit)
+                    chunk.RelightAfterEdit = false;
+            }
+        }
+
+        private static int TilesBetween(Rectangle r, int x, int y) => Math.Max(
+            Math.Max(r.Left - x, x - (r.Right - 1)), Math.Max(r.Top - y, y - (r.Bottom - 1)));
+
+        private static Rectangle Join(Rectangle a, Rectangle b)
+            => a.IsEmpty ? b : b.IsEmpty ? a : Rectangle.Union(a, b);
+
+        // The voxels an edit can change: World3D's Influence margins around it.
+        private static Rectangle Inflate(World3D.EditRegion r, int side, int up, int down)
+            => new(r.MinTx - side, r.MinTy - up, r.MaxTx - r.MinTx + 1 + 2 * side, r.MaxTy - r.MinTy + 1 + up + down);
+
+        private static Rectangle Influence(World3D.EditRegion region)
+        {
+            Rectangle near = Inflate(region, World3D.InfluenceX, World3D.InfluenceUp, World3D.InfluenceDown);
+            Rectangle sky = Inflate(region, World3D.SkyInfluenceX, World3D.SkyInfluenceUp, World3D.SkyInfluenceDown);
+            int skyRows = Math.Max(Math.Max(40, Main.spawnTileY - 55), (int)Main.worldSurface - 25);
+            return sky.Top < skyRows ? Join(near, sky) : near;
+        }
+
+        private void MarkEdited(World3D.EditRegion region, bool urgent)
+        {
+            Rectangle near = Inflate(region, World3D.InfluenceX, World3D.InfluenceUp, World3D.InfluenceDown);
+            Rectangle all = Influence(region);
+            Rectangle touching = Inflate(region, 2, 2, 2); // props, doors and tracks look at their neighbours
+            foreach (var chunk in _chunks.Values)
+            {
+                if (chunk.Core.IsEmpty || !chunk.Padded.Intersects(all))
+                    continue;
+                chunk.Stale = Join(chunk.Stale, Rectangle.Intersect(chunk.Padded, all));
+                if (urgent)
+                    chunk.Urgent = Join(chunk.Urgent, Rectangle.Intersect(chunk.Padded, near));
+                if (chunk.Core.Intersects(touching))
+                    chunk.NeedsMesh = chunk.RelightAfterEdit = true;
+            }
+        }
+
+        private void ApplyEdits(GraphicsDevice gd, int px, int py)
+        {
+            _edits.Clear();
+            bool known = World3D.TryGetEditsSince(_lastVersion, _edits);
+            _lastVersion = World3D.Version;
+            if (!known)
+            {
+                _overrideColumns.Clear();
+                World3D.ExportOverrides(out var xs, out var ys, out _, out _);
+                for (int i = 0; i < xs.Length; i++)
+                    _overrideColumns.Add((xs[i], ys[i]));
+                foreach (var chunk in _chunks.Values)
+                    if (!chunk.Core.IsEmpty)
+                    {
+                        chunk.Stale = chunk.Padded;
+                        chunk.NeedsMesh = true;
+                    }
+                return;
+            }
+            foreach (var edit in _edits)
+            {
+                MarkEdited(edit, true);
+                for (int ty = edit.MinTy; ty <= edit.MaxTy; ty++)
+                    for (int tx = edit.MinTx; tx <= edit.MaxTx; tx++)
+                        _overrideColumns.Add((tx, ty));
+            }
+
+            // Edits near the player are read and meshed now, together, so no frame
+            // shows a seam. Everything else goes through the frame budget.
+            _work.Clear();
+            foreach (var chunk in _chunks.Values)
+            {
+                Rectangle urgent = chunk.Urgent;
+                chunk.Urgent = Rectangle.Empty;
+                if (urgent.IsEmpty || !chunk.HasMesh || TilesBetween(chunk.Core, px, py) > UrgentRange)
+                    continue;
+                ReadVoxels(chunk, urgent);
+                if (urgent.Contains(chunk.Stale))
+                    chunk.Stale = Rectangle.Empty;
+                if (chunk.NeedsMesh)
+                    _work.Add(chunk);
+            }
+            if (_work.Count == 0)
+                return;
+            var meshes = new ChunkMesh[_work.Count];
+            for (int i = 0; i < meshes.Length; i++)
+                meshes[i] = BeginMesh(_work[i], px, py);
+            if (meshes.Length == 1)
+                BuildVoxels(meshes[0]);
+            else
+                Parallel.ForEach(meshes, BuildVoxels);
+            foreach (var mesh in meshes)
+                Install(gd, mesh);
+        }
+
+        internal int PendingChunks
+        {
+            get
+            {
+                int pending = _jobs.Count;
+                foreach (var chunk in _chunks.Values)
+                    if (chunk.NeedsMesh || !chunk.Stale.IsEmpty)
+                        pending++;
+                return pending;
+            }
+        }
+
+        // Advances the cache within the frame budget, nearest chunk first:
+        // upload finished meshes, read stale voxels, hand meshes to the workers.
+        private void Stream(GraphicsDevice gd, int px, int py, Stopwatch clock)
+        {
+            int DistanceSquared(Chunk chunk)
+            {
+                int dx = chunk.ChunkX * ChunkWidth + ChunkWidth / 2 - px;
+                int dy = chunk.YBand * ChunkHeight + ChunkHeight / 2 - py;
                 return dx * dx + dy * dy;
             }
 
-            void Refresh((int ChunkX, int YBand) key)
+            double budget = StreamBudgetMs;
+            _work.Clear();
+            foreach (var chunk in _chunks.Values)
             {
-                var replacement = BuildChunk(gd, key.ChunkX, key.YBand, DistanceSquared(key) > 88 * 88,
-                    underground, crown, biomeBg, diorama);
-                _chunks.TryGetValue(key, out var old);
-                _chunks[key] = replacement;
-                old?.Dispose();
-                _dirtyLightChunks.Remove(key);
+                if (chunk.HasMesh && chunk.IsDistant && chunk.Job == null && DistanceSquared(chunk) <= 72 * 72)
+                    chunk.NeedsMesh = true;
+                if (!chunk.NeedsMesh && chunk.Stale.IsEmpty)
+                    continue;
+                _work.Add(chunk);
+                if (!chunk.HasMesh && DistanceSquared(chunk) <= 48 * 48)
+                    budget = HoleBudgetMs;
             }
 
-            // Rebuild the edit and its face/AO neighbours before budgeting streaming work.
-            if (singleEdit && !globalChanged)
+            for (int i = 0; i < _jobs.Count;)
             {
-                int tx = World3D.LastEditTx, ty = World3D.LastEditTy;
-                int lastX = FloorDiv(tx + 1, ChunkWidth), lastY = FloorDiv(ty + 1, ChunkHeight);
-                for (int cx = FloorDiv(tx - 1, ChunkWidth); cx <= lastX; cx++)
+                ChunkMesh job = _jobs[i];
+                if (!job.Task.IsCompleted)
                 {
-                    for (int yb = FloorDiv(ty - 1, ChunkHeight); yb <= lastY; yb++)
-                    {
-                        bool cached = _chunks.ContainsKey((cx, yb));
-                        if (cached || (cx >= minChunkX && cx <= maxChunkX && yb >= minBand && yb <= maxBand))
-                            Refresh((cx, yb));
-                    }
+                    i++;
+                    continue;
                 }
+                _jobs.RemoveAt(i);
+                if (job.Owner.Job == job)
+                    job.Owner.Job = null;
+                job.Task.GetAwaiter().GetResult(); // a failed build surfaces here
+                Install(gd, job);
+                if (clock.Elapsed.TotalMilliseconds >= budget)
+                    return;
             }
 
-            var missing = new List<(int ChunkX, int YBand)>();
-            for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++)
-                for (int yBand = minBand; yBand <= maxBand; yBand++)
-                    if (!_chunks.TryGetValue((chunkX, yBand), out var existing)
-                        || (existing.IsDistant && DistanceSquared((chunkX, yBand)) <= 72 * 72))
-                        missing.Add((chunkX, yBand));
-            missing.Sort((a, b) => DistanceSquared(a).CompareTo(DistanceSquared(b)));
-            for (int i = 0; i < missing.Count && i < MaxChunkBuildsPerFrame; i++)
-                Refresh(missing[i]);
-
-            // Refresh up to 2 light-dirty chunks in-place so old geometry never disappears.
-            if (_dirtyLightChunks.Count > 0)
+            _work.Sort((a, b) => DistanceSquared(a).CompareTo(DistanceSquared(b)));
+            foreach (var chunk in _work)
             {
-                int refreshed = 0;
-                foreach (var key in _dirtyLightChunks.ToArray())
+                while (true)
                 {
-                    if (!_chunks.ContainsKey(key))
+                    while (!chunk.Stale.IsEmpty)
                     {
-                        _dirtyLightChunks.Remove(key);
+                        double left = budget - clock.Elapsed.TotalMilliseconds;
+                        if (left <= 0)
+                            return;
+                        Rectangle strip = chunk.Stale;
+                        strip.Height = (int)Math.Clamp(left / (_fillMsPerTile * strip.Width), 1, strip.Height);
+                        double start = clock.Elapsed.TotalMilliseconds;
+                        ReadVoxels(chunk, strip);
+                        double perTile = (clock.Elapsed.TotalMilliseconds - start) / (strip.Width * strip.Height);
+                        _fillMsPerTile = MathHelper.Lerp((float)_fillMsPerTile, (float)perTile, 0.25f);
+                        chunk.Stale = strip.Height == chunk.Stale.Height ? Rectangle.Empty
+                            : new Rectangle(strip.X, strip.Bottom, strip.Width, chunk.Stale.Bottom - strip.Bottom);
+                    }
+                    if (!chunk.NeedsMesh || chunk.Job != null || _jobs.Count >= MaxJobs)
+                        break;
+                    if (clock.Elapsed.TotalMilliseconds >= budget)
+                        return;
+                    // Grass, falling sand and liquids change tiles without telling World3D.
+                    if (FindUnreportedEdit(chunk, out var region))
+                    {
+                        MarkEdited(region, false);
                         continue;
                     }
-                    Refresh(key);
-                    if (++refreshed >= 2)
-                        break;
+                    ChunkMesh job = BeginMesh(chunk, px, py);
+                    chunk.Job = job;
+                    job.Task = Task.Run(() => BuildVoxels(job));
+                    _jobs.Add(job);
+                    break;
                 }
             }
+        }
+
+        private static uint TileMark(int tx, int ty)
+        {
+            if ((uint)tx >= Main.maxTilesX || (uint)ty >= Main.maxTilesY)
+                return 0;
+            Tile t = Main.tile[tx, ty];
+            return (t.HasTile ? t.TileType + 1u : 0u) | (uint)(t.WallType & 0x7FFF) << 16 | (t.LiquidAmount > 0 ? 1u << 31 : 0u);
+        }
+
+        private static bool FindUnreportedEdit(Chunk chunk, out World3D.EditRegion region)
+        {
+            int minTx = int.MaxValue, minTy = int.MaxValue, maxTx = int.MinValue, maxTy = int.MinValue, i = 0;
+            for (int ty = chunk.Padded.Top; ty < chunk.Padded.Bottom; ty++)
+                for (int tx = chunk.Padded.Left; tx < chunk.Padded.Right; tx++)
+                    if (TileMark(tx, ty) != chunk.TileMarks[i++])
+                    {
+                        minTx = Math.Min(minTx, tx);
+                        maxTx = Math.Max(maxTx, tx);
+                        minTy = Math.Min(minTy, ty);
+                        maxTy = Math.Max(maxTy, ty);
+                    }
+            region = new(minTx, minTy, maxTx, maxTy);
+            return maxTx != int.MinValue;
+        }
+
+        // Reads part of a chunk's voxels again. Unchanged voxels need no new mesh.
+        private void ReadVoxels(Chunk chunk, Rectangle tiles)
+        {
+            int depth = World3D.Depth, size = tiles.Width * tiles.Height * depth;
+            chunk.Grid ??= _idleGrids.Count > 0 ? _idleGrids.Pop() : new ushort[GridWidth * GridHeight * depth];
+            if (_fill.Length < size)
+                _fill = new ushort[Math.Max(size, GridWidth * GridHeight * depth)];
+            World3D.FillVoxels(tiles.X, tiles.Y, tiles.Width, tiles.Height, _fill);
+            for (int y = 0; y < tiles.Height; y++)
+            {
+                int row = (tiles.Y + y - chunk.Padded.Y) * GridWidth + tiles.X - chunk.Padded.X;
+                var fresh = _fill.AsSpan(y * tiles.Width * depth, tiles.Width * depth);
+                var cached = chunk.Grid.AsSpan(row * depth, tiles.Width * depth);
+                if (!fresh.SequenceEqual(cached))
+                {
+                    fresh.CopyTo(cached);
+                    chunk.NeedsMesh = true;
+                }
+                for (int x = 0; x < tiles.Width; x++)
+                    chunk.TileMarks[row + x] = TileMark(tiles.X + x, tiles.Y + y);
+            }
+        }
+
+        // Puts a finished mesh on screen in place of the previous one.
+        private void Install(GraphicsDevice gd, ChunkMesh mesh)
+        {
+            Chunk chunk = mesh.Owner;
+            // An edit may have shown a newer mesh while this one was building.
+            if (!chunk.Evicted && mesh.Serial > chunk.MeshSerial)
+            {
+                VertexBuffer buffer = null;
+                if (gd == null)
+                    chunk.CpuVertices = mesh.Vertices.AsSpan(0, mesh.VertexCount).ToArray();
+                else if (mesh.VertexCount > 0)
+                {
+                    buffer = new VertexBuffer(gd, typeof(VertexPositionColorTexture), mesh.VertexCount, BufferUsage.WriteOnly);
+                    buffer.SetData(mesh.Vertices, 0, mesh.VertexCount);
+                }
+                chunk.Buffer?.Dispose();
+                chunk.Buffer = buffer;
+                chunk.HasMesh = true;
+                chunk.MeshSerial = mesh.Serial;
+                chunk.IsDistant = mesh.IsDistant;
+                chunk.Ranges = mesh.Ranges.ToArray();
+                chunk.Parts = mesh.Parts.ToArray();
+                chunk.Bounds = mesh.Bounds;
+                chunk.Crown = mesh.Crown;
+                chunk.BiomeBg = mesh.BiomeBg;
+                Array.Clear(chunk.Live);
+                Array.Clear(chunk.Rest);
+                foreach (var part in chunk.Parts)
+                    if (chunk.Rest[(int)part.Layer] == null)
+                        foreach (var range in chunk.Ranges)
+                            if (range.Layer == part.Layer)
+                                chunk.Rest[(int)part.Layer] = mesh.Vertices.AsSpan(range.Start, range.Count).ToArray();
+            }
+            mesh.Clear();
+            _idleMeshes.Push(mesh);
         }
 
         private static bool IsDistantClutter(ushort type) => type is TileID.Plants or TileID.Plants2
             or TileID.JunglePlants or TileID.JunglePlants2 or TileID.CorruptPlants or TileID.CrimsonPlants
             or TileID.HallowedPlants or TileID.HallowedPlants2 or TileID.DyePlants or TileID.Cobweb or TileID.Pots;
 
-        private ChunkMesh BuildChunk(GraphicsDevice gd, int chunkX, int yBand, bool distant, bool underground, Texture2D crown, Texture2D biomeBg, bool diorama)
+        // Resolves a grid value's texture and drawing rules once, on the main thread.
+        private void LearnCell(ushort cell)
         {
-            var chunk = new ChunkMesh { IsDistant = distant };
-            int minTx = Math.Max(0, chunkX * ChunkWidth);
-            int maxTx = Math.Min(Main.maxTilesX - 1, chunkX * ChunkWidth + ChunkWidth - 1);
-            int minTy = Math.Max(0, yBand * ChunkHeight);
-            int maxTy = Math.Min(Main.maxTilesY - 1, yBand * ChunkHeight + ChunkHeight - 1);
-            int depth = World3D.Depth;
-            if (minTx > maxTx || minTy > maxTy || depth <= 0)
-                return chunk;
+            CellInfo known = _cells[cell];
+            if (known.Known && !known.NoTexture && known.Texture is not { IsDisposed: true })
+                return;
+            ushort type = (ushort)(cell - 1);
+            CellInfo learned = new() { Known = true };
+            bool furniture = IsFurniture(type), platform = TileID.Sets.Platforms[type];
+            if (!furniture && !Main.tileSolidTop[type]) learned.Flags |= CellFlags.Occluder;
+            if (Main.tileSolid[type] && !Main.tileSolidTop[type]) learned.Flags |= CellFlags.Solid;
+            if (IsGrassTopTile(type)) learned.Flags |= CellFlags.Grass;
+            if (IsDistantClutter(type)) learned.Flags |= CellFlags.Clutter;
+            if (type is TileID.Cobweb or TileID.Grate or TileID.GrateClosed) learned.Flags |= CellFlags.Cutout;
+            bool drawn = type != TileID.MinecartTrack && (platform || !Main.tileSolidTop[type] && !furniture);
+            if (drawn && type is TileID.Spikes or TileID.WoodenSpikes)
+                learned.Flags |= CellFlags.Spikes;
+            else if (drawn && !TryGetTileTextureCached(type, out Texture2D tex))
+            {
+                learned.NoTexture = true; // try again next build
+                if (known.NoTexture)
+                    return;
+            }
+            else if (drawn)
+            {
+                tex = _tileTextures[type];
+                learned.Texture = tex;
+                learned.Width = tex.Width;
+                learned.Height = tex.Height;
+                learned.Rect = learned.SideRect = ComputeTileRect(tex);
+                if (IsGrassTopTile(type) && tex.Width >= 34 && tex.Height >= 16)
+                    learned.SideRect = FrameUv(tex, new Rectangle(18, 2, 16, 14));
+                learned.Flags |= platform ? CellFlags.Platform : CellFlags.Cube;
+            }
+            if (known.Known)
+                _cells = (CellInfo[])_cells.Clone(); // workers may be reading the old entry
+            _cells[cell] = learned;
+        }
 
-            var walls = new Dictionary<Texture2D, List<VertexPositionColorTexture>>();
-            var wallTextures = new Dictionary<ushort, Texture2D>();
-            var rectCache = new Dictionary<ushort, UVRect>();
-            var localBuckets = new Dictionary<ushort, List<VertexPositionColorTexture>>();
-            var localPropBuckets = new Dictionary<ushort, List<VertexPositionColorTexture>>();
-            var models = new List<VertexPositionColorTexture>();
-            var treeTopVerts = new List<VertexPositionColorTexture>();
-            var grassTopVerts = new List<VertexPositionColorTexture>();
-            var biomeBackVerts = new List<VertexPositionColorTexture>();
-            var biomeFrontVerts = new List<VertexPositionColorTexture>();
-            Color grassTint = GrassTint();
+        // Main-thread half of a build: copies what the worker reads and emits
+        // everything that needs the game (walls, props, doors, trees).
+        private ChunkMesh BeginMesh(Chunk chunk, int px, int py)
+        {
+            ChunkMesh mesh = _idleMeshes.Count > 0 ? _idleMeshes.Pop() : new ChunkMesh();
+            chunk.NeedsMesh = false;
+            int depth = World3D.Depth;
+            int fromX = chunk.ChunkX * ChunkWidth + ChunkWidth / 2 - px, fromY = chunk.YBand * ChunkHeight + ChunkHeight / 2 - py;
+            bool distant = fromX * fromX + fromY * fromY > 88 * 88;
+            bool underground = _underground;
+            Texture2D crown = _crown, biomeBg = _biomeBg;
+            mesh.Owner = chunk;
+            mesh.Serial = ++_meshSerial;
+            mesh.IsDistant = distant;
+            mesh.Crown = crown;
+            mesh.BiomeBg = biomeBg;
+            mesh.Core = chunk.Core;
+            mesh.Padded = chunk.Padded;
+            mesh.Depth = depth;
+            mesh.SealedTy = depth > 40 ? (int)Main.worldSurface + 4 : int.MaxValue;
+            mesh.DaylightTy = underground ? int.MinValue : (int)Math.Floor(Main.worldSurface);
+            mesh.GrassTint = GrassTint();
             Color sky = Main.ColorOfTheSkies;
             float brightness = Math.Max(sky.R, Math.Max(sky.G, sky.B)) / 255f;
-            Color daylight = Color.Lerp(new Color(44, 51, 76), Color.White, Main.dayTime ? Math.Max(0.85f, brightness) : brightness);
+            // The vanilla light cache covers only the 2D viewport. Use a common
+            // outdoor skylight across every depth and chunk, retaining local torches.
+            mesh.Daylight = Color.Lerp(new Color(44, 51, 76), Color.White, Main.dayTime ? Math.Max(0.85f, brightness) : brightness);
 
-            for (int ty = minTy; ty <= maxTy; ty++)
-            {
-                for (int tx = minTx; tx <= maxTx; tx++)
+            BoundingBox box = new(new Vector3(chunk.Core.Left - 10, -chunk.Core.Bottom - 10, -10),
+                new Vector3(chunk.Core.Right + 10, -chunk.Core.Top + 10, depth + 10));
+            mesh.LightOrigin = _lightOrigin;
+            mesh.HoldingLight = _holdingLight && box.Contains(_lightOrigin) != ContainmentType.Disjoint;
+            foreach (Vector3 light in _placedTorchLights)
+                if (box.Contains(light) != ContainmentType.Disjoint)
+                    mesh.PlacedLights.Add(light);
+
+            if (mesh.Grid.Length != chunk.Grid.Length)
+                mesh.Grid = new ushort[chunk.Grid.Length];
+            chunk.Grid.CopyTo(mesh.Grid, 0);
+            if (_cells.Length == 0)
+                _cells = new CellInfo[Main.tileSolid.Length + 1];
+            ushort last = 0;
+            foreach (ushort cell in mesh.Grid)
+                if (cell != last)
                 {
-                    Tile t = Main.tile[tx, ty];
-                    bool edited = _editedColumns.Contains((tx, ty));
-                    if (!edited && ty < (int)Main.worldSurface - 2 && !t.HasTile && t.WallType == WallID.None)
+                    last = cell;
+                    if (cell != 0)
+                        LearnCell(cell);
+                }
+            mesh.Cells = _cells;
+
+            for (int ty = chunk.Core.Top; ty < chunk.Core.Bottom; ty++)
+                for (int tx = chunk.Core.Left; tx < chunk.Core.Right; tx++)
+                    EmitColumn(mesh, tx, ty, distant, underground, crown, biomeBg);
+            return mesh;
+        }
+
+        // Everything in one tile column except its voxels.
+        private void EmitColumn(ChunkMesh chunk, int tx, int ty, bool distant, bool underground, Texture2D crown, Texture2D biomeBg)
+        {
+            int depth = chunk.Depth;
+            int tile = (ty - chunk.Padded.Y) * GridWidth + tx - chunk.Padded.X;
+            CellInfo[] cells = chunk.Cells;
+            ushort[] grid = chunk.Grid;
+            bool IsSolid(int z) => (cells[grid[tile * depth + z]].Flags & CellFlags.Solid) != 0;
+            // Out-of-world rows are empty cells and count as exposed.
+            bool IsExposedBelow(int z) => (cells[grid[(tile + GridWidth) * depth + z]].Flags & CellFlags.Occluder) == 0;
+
+            Tile t = Main.tile[tx, ty];
+            bool overridden = _overrideColumns.Contains((tx, ty));
+            bool biome = biomeBg is { IsDisposed: false, Width: > 0, Height: > 0 } && ty >= (int)Main.worldSurface;
+            chunk.HomeCell[tile] = t.HasTile ? t.TileType + 1 : 0;
+            chunk.HomeFrameY[tile] = t.TileFrameY;
+            if (!t.HasTile && t.WallType == WallID.None && !overridden && !biome
+                && grid.AsSpan(tile * depth, depth).IndexOfAnyExcept((ushort)0) < 0)
+                return; // open sky
+
+            Color tileLight = World3D.GetTileLight(tx, ty, underground ? 0.03f : 0.35f);
+            chunk.TileLight[tile] = tileLight;
+            if (biome)
+            {
+                // World-locked 16px-per-tile UVs; PointWrap tiles seamlessly.
+                UVRect biomeUv = new(
+                    tx * 16f / biomeBg.Width, ty * 16f / biomeBg.Height,
+                    (tx + 1) * 16f / biomeBg.Width, (ty + 1) * 16f / biomeBg.Height);
+                int bBackZ = depth > 40 ? World3D.HomeZ + 16 : depth;
+                float zBackBiome = bBackZ + 0.03f;
+                if (!IsSolid(bBackZ - 1))
+                {
+                    Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * 0.48f;
+                    shade = Warm(shade, tx, ty, zBackBiome);
+                    shade.A = 255;
+                    EmitQuad(chunk.Bucket(Layer.BiomeBack), new(tx, -ty - 1, zBackBiome), new(tx + 1, -ty - 1, zBackBiome),
+                        new(tx + 1, -ty, zBackBiome), new(tx, -ty, zBackBiome),
+                        Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, biomeUv);
+                }
+                int bFrontZ = depth > 40 ? World3D.HomeZ - 16 : 0;
+                float zFrontBiome = bFrontZ - 0.03f;
+                if (!IsSolid(bFrontZ))
+                {
+                    Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * 0.48f;
+                    shade = Warm(shade, tx, ty, zFrontBiome);
+                    shade.A = 255;
+                    EmitQuad(chunk.Bucket(Layer.BiomeFront), new(tx + 1, -ty - 1, zFrontBiome), new(tx, -ty - 1, zFrontBiome),
+                        new(tx, -ty, zFrontBiome), new(tx + 1, -ty, zFrontBiome),
+                        Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, shade, biomeUv);
+                }
+            }
+            if (t.WallType != WallID.None)
+            {
+                // Suppress floating sky ribbons: Living walls above the
+                // surface with no solid LivingWood enclosure on >=2 sides.
+                bool skyRibbon = ty < (int)Main.worldSurface
+                    && t.WallType is WallID.LivingLeaf or WallID.LivingWood or WallID.LivingWoodUnsafe
+                    && CountSolidLivingNeighbors(tx, ty) < 2;
+                Texture2D wall = skyRibbon ? null : LoadWallTexture(t.WallType);
+                if (wall != null)
+                {
+                    Rectangle crop = new(t.WallFrameX + 8, t.WallFrameY + 8, 16, 16);
+                    if (!Fits(wall, crop))
+                        crop = new Rectangle(0, 0, 16, 16);
+                    UVRect wallUv = FrameUv(wall, crop);
+                    bool isRoom = World3D.IsRoomWallTile(tx, ty);
+                    float zFront, zBack;
+                    int frontVoxel, backVoxel;
+                    if (isRoom)
                     {
-                        bool nearGround = false;
-                        for (int y = ty + 1; y <= Math.Min(ty + 11, Main.maxTilesY - 1); y++)
-                        {
-                            Tile below = Main.tile[tx, y];
-                            if (below.HasTile && Main.tileSolid[below.TileType])
-                            {
-                                nearGround = true;
-                                break;
-                            }
-                        }
-                        if (!nearGround)
-                            continue;
+                        // Flush inside the cozy room, not 18 apart.
+                        zFront = World3D.RoomZMin + 0.04f;
+                        zBack = World3D.RoomZMax + 0.96f;
+                        frontVoxel = World3D.RoomZMin - 1;
+                        backVoxel = World3D.RoomZMax + 1;
                     }
-                    Color tileLight = World3D.GetTileLight(tx, ty, underground ? 0.03f : 0.35f);
-                    if (biomeBg is { IsDisposed: false, Width: > 0, Height: > 0 }
-                        && ty >= (int)Main.worldSurface)
+                    else
                     {
-                        // World-locked 16px-per-tile UVs; PointWrap tiles seamlessly.
-                        UVRect biomeUv = new(
-                            tx * 16f / biomeBg.Width, ty * 16f / biomeBg.Height,
-                            (tx + 1) * 16f / biomeBg.Width, (ty + 1) * 16f / biomeBg.Height);
-                        int bBackZ = depth > 40 ? World3D.HomeZ + 16 : depth;
-                        float zBackBiome = bBackZ + 0.03f;
-                        if (!World3D.IsSolid(tx, ty, bBackZ - 1))
-                        {
-                            Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * 0.48f;
-                            shade = Warm(shade, tx, ty, zBackBiome);
-                            shade.A = 255;
-                            EmitQuad(biomeBackVerts, new(tx, -ty - 1, zBackBiome), new(tx + 1, -ty - 1, zBackBiome),
-                                new(tx + 1, -ty, zBackBiome), new(tx, -ty, zBackBiome),
-                                Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, biomeUv);
-                        }
-                        int bFrontZ = depth > 40 ? World3D.HomeZ - 16 : 0;
-                        float zFrontBiome = bFrontZ - 0.03f;
-                        if (!World3D.IsSolid(tx, ty, bFrontZ))
-                        {
-                            Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * 0.48f;
-                            shade = Warm(shade, tx, ty, zFrontBiome);
-                            shade.A = 255;
-                            EmitQuad(biomeFrontVerts, new(tx + 1, -ty - 1, zFrontBiome), new(tx, -ty - 1, zFrontBiome),
-                                new(tx, -ty, zFrontBiome), new(tx + 1, -ty, zFrontBiome),
-                                Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, shade, biomeUv);
-                        }
+                        zFront = 0.04f;
+                        zBack = WallZ;
+                        frontVoxel = 0;
+                        backVoxel = depth - 1;
                     }
-                    if (t.WallType != WallID.None)
+                    if (!IsSolid(backVoxel))
                     {
-                        // Suppress floating sky ribbons: Living walls above the
-                        // surface with no solid LivingWood enclosure on >=2 sides.
-                        bool skyRibbon = ty < (int)Main.worldSurface
-                            && t.WallType is WallID.LivingLeaf or WallID.LivingWood or WallID.LivingWoodUnsafe
-                            && CountSolidLivingNeighbors(tx, ty) < 2;
-                        if (!skyRibbon)
-                        {
-                            if (!wallTextures.TryGetValue(t.WallType, out Texture2D wall))
-                                wallTextures[t.WallType] = wall = LoadWallTexture(t.WallType);
-                            if (wall != null)
-                            {
-                                if (!walls.TryGetValue(wall, out var faces))
-                                    walls[wall] = faces = new();
-                                Rectangle crop = new(t.WallFrameX + 8, t.WallFrameY + 8, 16, 16);
-                                if (!Fits(wall, crop))
-                                    crop = new Rectangle(0, 0, 16, 16);
-                                UVRect wallUv = FrameUv(wall, crop);
-                                bool isRoom = World3D.IsRoomWallTile(tx, ty);
-                                float zFront, zBack;
-                                int frontVoxel, backVoxel;
-                                if (isRoom)
-                                {
-                                    // Flush inside the cozy room, not 18 apart.
-                                    zFront = World3D.RoomZMin + 0.04f;
-                                    zBack = World3D.RoomZMax + 0.96f;
-                                    frontVoxel = World3D.RoomZMin - 1;
-                                    backVoxel = World3D.RoomZMax + 1;
-                                }
-                                else
-                                {
-                                    zFront = 0.04f;
-                                    zBack = WallZ;
-                                    frontVoxel = 0;
-                                    backVoxel = depth - 1;
-                                }
-                                if (!World3D.IsSolid(tx, ty, backVoxel))
-                                {
-                                    Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.35f) * 0.72f;
-                                    shade = Warm(shade, tx, ty, zBack);
-                                    shade.A = 255;
-                                    bool contactBack = !IsExposed(tx, ty + 1, backVoxel);
-                                    EmitQuad(faces, new(tx, -ty - 1, zBack), new(tx + 1, -ty - 1, zBack),
-                                        new(tx + 1, -ty, zBack), new(tx, -ty, zBack),
-                                        Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, wallUv, contactBack);
-                                }
-                                if (!diorama && !World3D.IsSolid(tx, ty, frontVoxel))
-                                {
-                                    Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.35f) * 0.72f;
-                                    shade = Warm(shade, tx, ty, zFront);
-                                    shade.A = 255;
-                                    bool contactFront = !IsExposed(tx, ty + 1, frontVoxel);
-                                    EmitQuad(faces, new(tx + 1, -ty - 1, zFront), new(tx, -ty - 1, zFront),
-                                        new(tx, -ty, zFront), new(tx + 1, -ty, zFront),
-                                        Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, shade, wallUv, contactFront);
-                                }
-                            }
-                        }
+                        Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.35f) * 0.72f;
+                        shade = Warm(shade, tx, ty, zBack);
+                        shade.A = 255;
+                        bool contactBack = !IsExposedBelow(backVoxel);
+                        EmitQuad(chunk.Bucket(Layer.WallBack, t.WallType, wall), new(tx, -ty - 1, zBack), new(tx + 1, -ty - 1, zBack),
+                            new(tx + 1, -ty, zBack), new(tx, -ty, zBack),
+                            Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, wallUv, contactBack);
                     }
-                    bool sealedSides = !edited && depth > 40 && ty >= (int)Main.worldSurface + 4;
-                    int zMin = sealedSides ? Math.Max(0, World3D.HomeZ - 18) : 0;
-                    int zMax = sealedSides ? Math.Min(depth - 1, World3D.HomeZ + 18) : depth - 1;
-                    for (int z = zMin; z <= zMax; z++)
+                    if (!IsSolid(frontVoxel))
                     {
-                        // Platforms are excluded by the normal solid reader. Overrides
-                        // can also return a platform directly from that reader.
-                        if (!World3D.TryGetTileType(tx, ty, z, out ushort tileType)
-                            && !World3D.TryGetPlatformType(tx, ty, z, out tileType))
-                            continue;
-                        if (tileType == TileID.MinecartTrack || (distant && IsDistantClutter(tileType)))
-                            continue;
-                        bool platform = TileID.Sets.Platforms[tileType];
-                        if (!platform && (Main.tileSolidTop[tileType] || IsFurniture(tileType)))
-                            continue;
-                        // The vanilla light cache covers only the 2D viewport. Use a common
-                        // outdoor skylight across every depth and chunk, retaining local torches.
-                        Color sunlight = !underground && IsGrassTopTile(tileType) && ty <= Main.worldSurface
-                            && !World3D.IsSolid(tx, ty - 1, z)
-                            ? daylight
-                            : tileLight;
-                        Color lit = Warm(sunlight, tx, ty, z + 0.5f);
-                        if (tileType is TileID.Spikes or TileID.WoodenSpikes)
-                        {
-                            EmitSpikes(models, tx, ty, z, tileType == TileID.WoodenSpikes, lit);
-                            continue;
-                        }
-                        if (!TryGetTileTextureCached(tileType, out Texture2D tex))
-                            continue;
-                        if (platform)
-                        {
-                            int row = t.HasTile && t.TileType == tileType ? t.TileFrameY : 0;
-                            if (row < 0 || row + 8 > tex.Height)
-                                row = 0;
-                            if (tex.Width >= 16 && tex.Height >= 8)
-                            {
-                                if (!localPropBuckets.TryGetValue(tileType, out var slabs))
-                                    localPropBuckets[tileType] = slabs = new List<VertexPositionColorTexture>();
-                                EmitPlatformSlab(slabs, tx, ty, z, FrameUv(tex, new Rectangle(0, row, 16, 8)), lit);
-                            }
-                            continue;
-                        }
-
-                        if (!rectCache.TryGetValue(tileType, out UVRect rect))
-                        {
-                            rect = ComputeTileRect(tex);
-                            rectCache[tileType] = rect;
-                        }
-
-                        var buckets = tileType is TileID.Cobweb or TileID.Grate or TileID.GrateClosed ? localPropBuckets : localBuckets;
-                        if (!buckets.TryGetValue(tileType, out List<VertexPositionColorTexture> bucket))
-                        {
-                            bucket = new List<VertexPositionColorTexture>();
-                            buckets[tileType] = bucket;
-                        }
-
-                        EmitVoxelFaces(bucket, tx, ty, z, rect, tileType, tex, lit, grassTopVerts, grassTint);
-                    }
-
-                    // 3D placed props on any Z layer (PlaceProp overrides).
-                    // HomeZ vanilla tiles are drawn above; skip only the exact
-                    // duplicate when the vanilla tile is the same prop.
-                    for (int oz = 0; edited && oz < depth; oz++)
-                    {
-                        if (!World3D.TryGetOverride(tx, ty, oz, out ushort propType))
-                            continue;
-                        if (propType == TileID.MinecartTrack || (distant && IsDistantClutter(propType)))
-                            continue;
-                        if (propType is TileID.ClosedDoor or TileID.OpenDoor)
-                        {
-                            if (oz != World3D.HomeZ || !t.HasTile || t.TileType is not (TileID.ClosedDoor or TileID.OpenDoor))
-                                EmitDoor(models, tx, ty, oz, propType == TileID.OpenDoor, 0, 0, tileLight);
-                            continue;
-                        }
-                        if (propType < Main.tileSolid.Length && propType < Main.tileSolidTop.Length
-                            && Main.tileSolid[propType] && !Main.tileSolidTop[propType])
-                            continue; // solid cube already drawn in the z loop
-                        if (propType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[propType])
-                            continue; // platform already drawn in the z loop
-                        if (oz == World3D.HomeZ && t.HasTile && t.TileType == propType)
-                            continue;
-                        Color overrideLight = Warm(World3D.GetTileLight(tx, ty, PropFloor), tx, ty, oz + 0.5f);
-                        if (EmitModelAt(chunk, models, propType, 0, 0, tx, ty, oz + 0.5f, 0))
-                            continue;
-                        if (!TryGetTileTextureCached(propType, out Texture2D overrideTex))
-                            continue;
-                        int frameSize = propType is TileID.Torches or TileID.Trees ? 20 : 16;
-                        if (!Fits(overrideTex, new Rectangle(0, 0, frameSize, frameSize)))
-                            continue;
-                        if (!localPropBuckets.TryGetValue(propType, out List<VertexPositionColorTexture> overrideBucket))
-                        {
-                            overrideBucket = new List<VertexPositionColorTexture>();
-                            localPropBuckets[propType] = overrideBucket;
-                        }
-                        UVRect overrideRect = FrameUv(overrideTex, new Rectangle(0, 0, frameSize, frameSize));
-                        if (IsFurniture(propType))
-                        {
-                            float fz = oz + 0.5f;
-                            EmitQuad(overrideBucket,
-                                new Vector3(tx, -(ty + 1), fz), new Vector3(tx + 1f, -(ty + 1), fz),
-                                new Vector3(tx + 1f, -ty, fz), new Vector3(tx, -ty, fz),
-                                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f), new Vector2(0f, 0f),
-                                overrideLight, overrideRect);
-                        }
-                        else
-                        {
-                            EmitCrossedProp(overrideBucket, tx, ty, oz + 0.5f, overrideRect, overrideLight, propType == TileID.Trees);
-                        }
-                    }
-
-                    if (t.HasTile && t.TileType is TileID.ClosedDoor or TileID.OpenDoor)
-                    {
-                        bool open = t.TileType == TileID.OpenDoor;
-                        bool below = ty + 1 < Main.maxTilesY && Main.tile[tx, ty + 1].HasTile
-                            && Main.tile[tx, ty + 1].TileType == t.TileType;
-                        bool left = open && tx > 0 && Main.tile[tx - 1, ty].HasTile
-                            && Main.tile[tx - 1, ty].TileType == TileID.OpenDoor;
-                        if (!below && !left)
-                            EmitDoor(models, tx, ty, World3D.HomeZ, open, t.TileFrameX, t.TileFrameY / 54, tileLight);
-                        continue;
-                    }
-
-                    if (t.HasTile && t.TileType == TileID.MinecartTrack)
-                    {
-                        EmitTrack(models, tx, ty, tileLight);
-                        continue;
-                    }
-
-                    if (!t.HasTile || TileID.Sets.Platforms[t.TileType] || (distant && IsDistantClutter(t.TileType)))
-                        continue;
-                    bool furniture = IsFurniture(t.TileType)
-                        || (t.TileType != TileID.Trees && Main.tileFrameImportant[t.TileType]
-                            && Terraria.ObjectData.TileObjectData.GetTileData(t) is { } data
-                            && (data.Width > 1 || data.Height > 1));
-                    if (Main.tileSolid[t.TileType] && !Main.tileSolidTop[t.TileType] && !furniture)
-                        continue;
-
-                    float zCenter = World3D.GetPropZ(tx, ty, t.TileType, out int facingSign);
-                    if (EmitModelAt(chunk, models, t.TileType, t.TileFrameX, t.TileFrameY, tx, ty, zCenter, facingSign))
-                        continue;
-
-                    if (TryGetTileTextureCached(t.TileType, out Texture2D propTex)
-                        && ComputeFrameRect(propTex, t, out UVRect propRect))
-                    {
-                        if (!localPropBuckets.TryGetValue(t.TileType, out List<VertexPositionColorTexture> propBucket))
-                        {
-                            propBucket = new List<VertexPositionColorTexture>();
-                            localPropBuckets[t.TileType] = propBucket;
-                        }
-                        Color propLight = Warm(World3D.GetTileLight(tx, ty, PropFloor), tx, ty, zCenter);
-                        if (t.TileType == TileID.MushroomPlants)
-                            propLight = new Color(140, 195, 255);
-                        else if (t.TileType == TileID.ManaCrystal)
-                            propLight = Color.White;
-                        if (furniture)
-                        {
-                            float fz = zCenter;
-                            EmitQuad(propBucket,
-                                new Vector3(tx, -(ty + 1), fz), new Vector3(tx + 1f, -(ty + 1), fz),
-                                new Vector3(tx + 1f, -ty, fz), new Vector3(tx, -ty, fz),
-                                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f), new Vector2(0f, 0f),
-                                propLight, propRect);
-                        }
-                        else
-                        {
-                            int start = propBucket.Count;
-                            EmitCrossedProp(propBucket, tx, ty, zCenter, propRect, propLight, t.TileType == TileID.Trees);
-                            if (t.TileType == TileID.Trees)
-                                Capture(chunk, propBucket, start, PartKind.Trunk, tx, ty);
-                        }
-
-                        // Real treetop canopy above the topmost trunk tile.
-                        if (t.TileType == TileID.Trees
-                            && ty > 0 && (!Main.tile[tx, ty - 1].HasTile || Main.tile[tx, ty - 1].TileType != TileID.Trees)
-                            && ty + 1 < Main.maxTilesY && Main.tile[tx, ty + 1].HasTile && Main.tile[tx, ty + 1].TileType == TileID.Trees)
-                        {
-                            // Chunky voxel canopy always; the real treetop
-                            // sprite only when its asset is loaded.
-                            int start = models.Count;
-                            EmitTreeCanopy(models, tx, ty, propLight, zCenter);
-                            Capture(chunk, models, start, PartKind.Leaves, tx, ty);
-                            if (crown != null)
-                            {
-                                start = treeTopVerts.Count;
-                                EmitTreeTop(treeTopVerts, tx, ty, crown, propLight, zCenter);
-                                Capture(chunk, treeTopVerts, start, PartKind.Crown, tx, ty);
-                            }
-                        }
+                        Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.35f) * 0.72f;
+                        shade = Warm(shade, tx, ty, zFront);
+                        shade.A = 255;
+                        bool contactFront = !IsExposedBelow(frontVoxel);
+                        EmitQuad(chunk.Bucket(Layer.WallFront, t.WallType, wall), new(tx + 1, -ty - 1, zFront), new(tx, -ty - 1, zFront),
+                            new(tx, -ty, zFront), new(tx + 1, -ty, zFront),
+                            Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, shade, wallUv, contactFront);
                     }
                 }
             }
 
-            try
+            var models = chunk.Bucket(Layer.Models);
+            // 3D placed props on any Z layer (PlaceProp overrides).
+            // HomeZ vanilla tiles are drawn below; skip only the exact
+            // duplicate when the vanilla tile is the same prop.
+            for (int oz = 0; overridden && oz < depth; oz++)
             {
-                foreach (var (type, faces) in localBuckets)
-                    if (faces.Count > 0)
-                        chunk.Buckets[type] = chunk.Upload(gd, faces);
-
-                foreach (var (type, faces) in localPropBuckets)
+                if (!World3D.TryGetOverride(tx, ty, oz, out ushort propType))
+                    continue;
+                if (propType == TileID.MinecartTrack || (distant && IsDistantClutter(propType)))
+                    continue;
+                if (propType is TileID.ClosedDoor or TileID.OpenDoor)
                 {
-                    if (type == TileID.Trees)
-                        chunk.Trunks = faces.ToArray();
-                    else if (faces.Count > 0)
-                        chunk.PropBuckets[type] = chunk.Upload(gd, faces);
+                    if (oz != World3D.HomeZ || !t.HasTile || t.TileType is not (TileID.ClosedDoor or TileID.OpenDoor))
+                        EmitDoor(models, tx, ty, oz, propType == TileID.OpenDoor, 0, 0, tileLight);
+                    continue;
+                }
+                if (propType < Main.tileSolid.Length && propType < Main.tileSolidTop.Length
+                    && Main.tileSolid[propType] && !Main.tileSolidTop[propType])
+                    continue; // solid cube, drawn with the voxels
+                if (propType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[propType])
+                    continue; // platform, drawn with the voxels
+                if (oz == World3D.HomeZ && t.HasTile && t.TileType == propType)
+                    continue;
+                Color overrideLight = Warm(World3D.GetTileLight(tx, ty, PropFloor), tx, ty, oz + 0.5f);
+                if (EmitModelAt(chunk, models, propType, 0, 0, tx, ty, oz + 0.5f, 0))
+                    continue;
+                if (!TryGetTileTextureCached(propType, out Texture2D overrideTex))
+                    continue;
+                int frameSize = propType is TileID.Torches or TileID.Trees ? 20 : 16;
+                if (!Fits(overrideTex, new Rectangle(0, 0, frameSize, frameSize)))
+                    continue;
+                var overrideBucket = chunk.PropBucket(propType);
+                UVRect overrideRect = FrameUv(overrideTex, new Rectangle(0, 0, frameSize, frameSize));
+                if (IsFurniture(propType))
+                {
+                    float fz = oz + 0.5f;
+                    EmitQuad(overrideBucket,
+                        new Vector3(tx, -(ty + 1), fz), new Vector3(tx + 1f, -(ty + 1), fz),
+                        new Vector3(tx + 1f, -ty, fz), new Vector3(tx, -ty, fz),
+                        new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f), new Vector2(0f, 0f),
+                        overrideLight, overrideRect);
+                }
+                else
+                {
+                    EmitCrossedProp(overrideBucket, tx, ty, oz + 0.5f, overrideRect, overrideLight, propType == TileID.Trees);
+                }
+            }
+
+            if (t.HasTile && t.TileType is TileID.ClosedDoor or TileID.OpenDoor)
+            {
+                bool open = t.TileType == TileID.OpenDoor;
+                bool below = ty + 1 < Main.maxTilesY && Main.tile[tx, ty + 1].HasTile
+                    && Main.tile[tx, ty + 1].TileType == t.TileType;
+                bool left = open && tx > 0 && Main.tile[tx - 1, ty].HasTile
+                    && Main.tile[tx - 1, ty].TileType == TileID.OpenDoor;
+                if (!below && !left)
+                    EmitDoor(models, tx, ty, World3D.HomeZ, open, t.TileFrameX, t.TileFrameY / 54, tileLight);
+                return;
+            }
+
+            if (t.HasTile && t.TileType == TileID.MinecartTrack)
+            {
+                EmitTrack(models, tx, ty, tileLight);
+                return;
+            }
+
+            if (!t.HasTile || TileID.Sets.Platforms[t.TileType] || (distant && IsDistantClutter(t.TileType)))
+                return;
+            bool furniture = IsFurniture(t.TileType)
+                || (t.TileType != TileID.Trees && Main.tileFrameImportant[t.TileType]
+                    && Terraria.ObjectData.TileObjectData.GetTileData(t) is { } data
+                    && (data.Width > 1 || data.Height > 1));
+            if (Main.tileSolid[t.TileType] && !Main.tileSolidTop[t.TileType] && !furniture)
+                return;
+
+            float zCenter = World3D.GetPropZ(tx, ty, t.TileType, out int facingSign);
+            if (EmitModelAt(chunk, models, t.TileType, t.TileFrameX, t.TileFrameY, tx, ty, zCenter, facingSign))
+                return;
+
+            if (TryGetTileTextureCached(t.TileType, out Texture2D propTex)
+                && ComputeFrameRect(propTex, t, out UVRect propRect))
+            {
+                var propBucket = chunk.PropBucket(t.TileType);
+                Color propLight = Warm(World3D.GetTileLight(tx, ty, PropFloor), tx, ty, zCenter);
+                if (t.TileType == TileID.MushroomPlants)
+                    propLight = new Color(140, 195, 255);
+                else if (t.TileType == TileID.ManaCrystal)
+                    propLight = Color.White;
+                if (furniture)
+                {
+                    float fz = zCenter;
+                    EmitQuad(propBucket,
+                        new Vector3(tx, -(ty + 1), fz), new Vector3(tx + 1f, -(ty + 1), fz),
+                        new Vector3(tx + 1f, -ty, fz), new Vector3(tx, -ty, fz),
+                        new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f), new Vector2(0f, 0f),
+                        propLight, propRect);
+                }
+                else
+                {
+                    int start = propBucket.Count;
+                    EmitCrossedProp(propBucket, tx, ty, zCenter, propRect, propLight, t.TileType == TileID.Trees);
+                    if (t.TileType == TileID.Trees)
+                        Capture(chunk, propBucket, start, PartKind.Trunk, tx, ty);
                 }
 
-                foreach (var (texture, faces) in walls)
-                    if (faces.Count > 0)
-                        chunk.Walls[texture] = chunk.Upload(gd, faces);
-
-                chunk.Models = models.ToArray();
-                chunk.TreeTopVerts = treeTopVerts.ToArray();
-                chunk.GrassTopVerts = chunk.Upload(gd, grassTopVerts);
-                chunk.BiomeWallBackVerts = chunk.Upload(gd, biomeBackVerts);
-                chunk.BiomeWallFrontVerts = chunk.Upload(gd, biomeFrontVerts);
-                return chunk;
-            }
-            catch
-            {
-                chunk.Dispose();
-                throw;
+                // Real treetop canopy above the topmost trunk tile.
+                if (t.TileType == TileID.Trees
+                    && ty > 0 && (!Main.tile[tx, ty - 1].HasTile || Main.tile[tx, ty - 1].TileType != TileID.Trees)
+                    && ty + 1 < Main.maxTilesY && Main.tile[tx, ty + 1].HasTile && Main.tile[tx, ty + 1].TileType == TileID.Trees)
+                {
+                    // Chunky voxel canopy always; the real treetop
+                    // sprite only when its asset is loaded.
+                    int start = models.Count;
+                    EmitTreeCanopy(models, tx, ty, propLight, zCenter);
+                    Capture(chunk, models, start, PartKind.Leaves, tx, ty);
+                    if (crown != null)
+                    {
+                        var treeTops = chunk.Bucket(Layer.TreeTop);
+                        start = treeTops.Count;
+                        EmitTreeTop(treeTops, tx, ty, crown, propLight, zCenter);
+                        Capture(chunk, treeTops, start, PartKind.Crown, tx, ty);
+                    }
+                }
             }
         }
 
+        // Worker half of a build: the faces of every visible voxel, then the final
+        // vertex array. Reads only `mesh`; never Main, World3D or a GraphicsDevice.
+        private static void BuildVoxels(ChunkMesh mesh)
+        {
+            // Occluders has one empty layer on each side in z, so neighbours are
+            // plain index steps: 1 in z, stepX in tx, stepY in ty.
+            int depth = mesh.Depth, stepX = depth + 2, stepY = GridWidth * stepX;
+            CellInfo[] cells = mesh.Cells;
+            ushort[] grid = mesh.Grid;
+            if (mesh.Occluders.Length != GridHeight * stepY)
+                mesh.Occluders = new byte[GridHeight * stepY];
+            byte[] occ = mesh.Occluders;
+            for (int tile = 0; tile < GridWidth * GridHeight; tile++)
+                for (int z = 0, from = tile * depth, to = tile * stepX + 1; z < depth; z++)
+                    occ[to + z] = (byte)(cells[grid[from + z]].Flags & CellFlags.Occluder);
+
+            bool lights = mesh.HoldingLight || mesh.PlacedLights.Count > 0;
+            var grassTops = mesh.Bucket(Layer.GrassTop);
+            List<VertexPositionColorTexture> bucket = null;
+            ushort bucketCell = 0;
+            for (int ty = mesh.Core.Top; ty < mesh.Core.Bottom; ty++)
+            {
+                for (int tx = mesh.Core.Left; tx < mesh.Core.Right; tx++)
+                {
+                    int tile = (ty - mesh.Padded.Y) * GridWidth + tx - mesh.Padded.X;
+                    var column = grid.AsSpan(tile * depth, depth);
+                    int first = column.IndexOfAnyExcept((ushort)0);
+                    if (first < 0)
+                        continue;
+                    Color tileLight = mesh.TileLight[tile];
+                    Color plainLight = Warm(tileLight, tx, ty, 0, false, default, null);
+                    Color plainDaylight = Warm(mesh.Daylight, tx, ty, 0, false, default, null);
+                    bool isSealed = ty >= mesh.SealedTy;
+                    for (int z = first; z < depth; z++)
+                    {
+                        ushort cell = column[z];
+                        if (cell == 0)
+                            continue;
+                        ref readonly CellInfo info = ref cells[cell];
+                        CellFlags flags = info.Flags;
+                        if ((flags & (CellFlags.Cube | CellFlags.Platform | CellFlags.Spikes)) == 0
+                            || (mesh.IsDistant && (flags & CellFlags.Clutter) != 0))
+                            continue;
+                        int i = tile * stepX + z + 1;
+                        if ((flags & CellFlags.Platform) == 0
+                            && (occ[i - 1] & occ[i + 1] & occ[i - stepX] & occ[i + stepX] & occ[i - stepY] & occ[i + stepY]) != 0)
+                            continue; // buried
+                        bool skylit = (flags & CellFlags.Grass) != 0 && ty <= mesh.DaylightTy && ty > 0
+                            && (cells[grid[(tile - GridWidth) * depth + z]].Flags & CellFlags.Solid) == 0;
+                        Color lit = lights
+                            ? Warm(skylit ? mesh.Daylight : tileLight, tx, ty, z + 0.5f,
+                                mesh.HoldingLight, mesh.LightOrigin, mesh.PlacedLights)
+                            : skylit ? plainDaylight : plainLight;
+                        ushort type = (ushort)(cell - 1);
+                        if ((flags & CellFlags.Spikes) != 0)
+                        {
+                            EmitSpikes(mesh.Bucket(Layer.Models), tx, ty, z, type == TileID.WoodenSpikes, lit,
+                                occ[i - stepY] == 0, occ[i + stepY] == 0, occ[i - stepX] == 0, occ[i + stepX] == 0,
+                                occ[i + 1] == 0, occ[i - 1] == 0);
+                            continue;
+                        }
+                        if (cell != bucketCell)
+                        {
+                            bucketCell = cell;
+                            bucket = (flags & (CellFlags.Platform | CellFlags.Cutout)) != 0
+                                ? mesh.PropBucket(type) : mesh.Bucket(Layer.Opaque, type);
+                        }
+                        if ((flags & CellFlags.Platform) != 0)
+                        {
+                            int row = mesh.HomeCell[tile] == cell ? mesh.HomeFrameY[tile] : 0;
+                            if (row < 0 || row + 8 > info.Height)
+                                row = 0;
+                            if (info.Width >= 16 && info.Height >= 8)
+                                EmitPlatformSlab(bucket, tx, ty, z, FrameUv(info.Width, info.Height, new Rectangle(0, row, 16, 8)), lit);
+                            continue;
+                        }
+                        // Sealed rock is solid out to the glass. Nothing inside can see
+                        // its outermost faces, and they would block the diorama camera.
+                        EmitVoxelFaces(bucket, tx, ty, z, info, lit, grassTops, mesh.GrassTint, occ, i, stepX, stepY,
+                            isSealed && z == 0, isSealed && z == depth - 1);
+                    }
+                }
+            }
+            mesh.Pack();
+        }
+
         private Color Warm(Color shade, int x, int y, float z)
+            => Warm(shade, x, y, z, _holdingLight, _lightOrigin, _placedTorchLights);
+
+        private static Color Warm(Color shade, int x, int y, float z,
+            bool holdingLight, Vector3 lightOrigin, List<Vector3> placedLights)
         {
             Vector3 point = new(x + 0.5f, -y - 0.5f, z);
             Vector3 total = shade.ToVector3();
-            if (_holdingLight)
+            if (holdingLight)
             {
-                float d2 = Vector3.DistanceSquared(_lightOrigin, point);
+                float d2 = Vector3.DistanceSquared(lightOrigin, point);
                 if (d2 < 100f)
                 {
                     float weight = 1f - MathF.Sqrt(d2) / 10f;
@@ -1493,9 +1866,9 @@ namespace Terrarium3D
                 }
             }
             // Placed 3D torches/campfires on any Z layer: warm orange falloff.
-            foreach (Vector3 lightPos in _placedTorchLights)
+            for (int i = 0; placedLights != null && i < placedLights.Count; i++)
             {
-                float d2 = Vector3.DistanceSquared(lightPos, point);
+                float d2 = Vector3.DistanceSquared(placedLights[i], point);
                 if (d2 >= 100f)
                     continue;
                 float weight = 1f - MathF.Sqrt(d2) / 10f;
@@ -1504,42 +1877,50 @@ namespace Terrarium3D
             return new Color(total);
         }
 
-        // Opaque models share one white texture and one static batch. Coordinates
-        // are relative to the center of the footprint, measured from the floor.
-        private void DrawBiomeWalls(GraphicsDevice gd, bool diorama)
+        private Texture2D TextureOf(Chunk chunk, in DrawRange range)
         {
-            if (_effect == null || _biomeBg is not { IsDisposed: false })
-                return;
-            // Fog settings from Draw() are already set on _effect.
-            gd.SamplerStates[0] = SamplerState.PointWrap;
-            gd.RasterizerState = RasterizerState.CullNone;
-            _effect.Texture = _biomeBg;
-            foreach (ChunkMesh chunk in _visibleChunks)
+            switch (range.Layer)
             {
-                if (chunk.BiomeWallBackVerts != null)
-                    DrawBuffer(gd, _effect, chunk.BiomeWallBackVerts);
-                if (!diorama && chunk.BiomeWallFrontVerts != null)
-                    DrawBuffer(gd, _effect, chunk.BiomeWallFrontVerts);
+                case Layer.GrassTop: return _grassTopTex;
+                case Layer.Models: return _whiteTexture;
+                case Layer.BiomeBack or Layer.BiomeFront: return chunk.BiomeBg;
+                case Layer.WallBack or Layer.WallFront: return range.Texture;
+                case Layer.TreeTop: return chunk.Crown;
+                default: return _tileTextures.TryGetValue(range.Type, out Texture2D tex) ? tex : null;
             }
-            gd.SamplerStates[0] = SamplerState.PointClamp;
-            gd.RasterizerState = RasterizerState.CullCounterClockwise;
         }
 
-        private static void DrawBuffer(GraphicsDevice gd, Effect effect, VertexBuffer buffer)
+        // Draws layers first..last of every visible chunk with the current device state.
+        private void DrawLayers(GraphicsDevice gd, Effect effect, Layer first, Layer last, Layer? skip = null)
         {
-            try
+            foreach (Chunk chunk in _visibleChunks)
             {
-                gd.SetVertexBuffer(buffer);
-                foreach (EffectPass pass in effect.CurrentTechnique.Passes)
+                bool bound = false;
+                foreach (ref readonly DrawRange range in chunk.Ranges.AsSpan())
                 {
-                    pass.Apply();
-                    gd.DrawPrimitives(PrimitiveType.TriangleList, 0, buffer.VertexCount / 3);
+                    if (range.Layer < first || range.Layer > last || range.Layer == skip
+                        || TextureOf(chunk, range) is not { IsDisposed: false } texture)
+                        continue;
+                    if (effect == _effect) _effect.Texture = texture;
+                    else _propEffect.Texture = texture;
+                    var live = chunk.Live[(int)range.Layer];
+                    if (live != null)
+                        gd.SetVertexBuffer(null);
+                    else if (!bound)
+                        gd.SetVertexBuffer(chunk.Buffer);
+                    bound = live == null;
+                    foreach (EffectPass pass in effect.CurrentTechnique.Passes)
+                    {
+                        pass.Apply();
+                        if (live != null)
+                            gd.DrawUserPrimitives(PrimitiveType.TriangleList, live, 0, live.Length / 3);
+                        else
+                            gd.DrawPrimitives(PrimitiveType.TriangleList, range.Start, range.Count / 3);
+                    }
                 }
             }
-            finally
-            {
-                gd.SetVertexBuffer(null);
-            }
+            // A buffer left bound breaks the next DrawUserPrimitives (D3D11 input layout).
+            gd.SetVertexBuffer(null);
         }
 
         private void DrawBoxes(GraphicsDevice gd, VertexPositionColorTexture[] vertices, int count)
@@ -1575,11 +1956,9 @@ namespace Terrarium3D
             Face(b, c, c + up, b + up, 0.74f);
         }
 
-        private static void EmitSpikes(List<VertexPositionColorTexture> mesh, int tx, int ty, int z, bool wooden, Color lit)
+        private static void EmitSpikes(List<VertexPositionColorTexture> mesh, int tx, int ty, int z, bool wooden, Color lit,
+            bool up, bool down, bool left, bool right, bool front, bool back)
         {
-            bool up = IsExposed(tx, ty - 1, z), down = IsExposed(tx, ty + 1, z);
-            bool left = IsExposed(tx - 1, ty, z), right = IsExposed(tx + 1, ty, z);
-            bool front = IsExposed(tx, ty, z + 1), back = IsExposed(tx, ty, z - 1);
             if (!(up || down || left || right || front || back))
                 return;
 
@@ -2082,14 +2461,6 @@ namespace Terrarium3D
             catch { return null; }
         }
 
-        private static bool IsExposed(int tx, int ty, int z)
-        {
-            if (!World3D.InBounds(tx, ty, z))
-                return true;
-            return !World3D.TryGetTileType(tx, ty, z, out ushort type)
-                || IsFurniture(type) || Main.tileSolidTop[type];
-        }
-
         // Solid LivingWood/LivingMahogany among the 4 cardinal 2D neighbours.
         private static int CountSolidLivingNeighbors(int tx, int ty)
         {
@@ -2106,9 +2477,9 @@ namespace Terrarium3D
         }
 
         private static void EmitVoxelFaces(
-            List<VertexPositionColorTexture> bucket, int tx, int ty, int z, UVRect rect,
-            ushort tileType, Texture2D tex, Color tileLight,
-            List<VertexPositionColorTexture> grassTopVerts, Color grassTint)
+            List<VertexPositionColorTexture> bucket, int tx, int ty, int z, in CellInfo info, Color tileLight,
+            List<VertexPositionColorTexture> grassTopVerts, Color grassTint,
+            byte[] occ, int i, int stepX, int stepY, bool hideFront, bool hideBack)
         {
             float x0 = tx;
             float x1 = tx + 1f;
@@ -2127,96 +2498,68 @@ namespace Terrarium3D
             Vector3 g = new Vector3(x1, yTop, z1);
             Vector3 h = new Vector3(x0, yTop, z1);
 
-            bool grass = IsGrassTopTile(tileType);
+            bool grass = (info.Flags & CellFlags.Grass) != 0;
             Color top = grass ? new Color(tileLight.ToVector3() * grassTint.ToVector3()) : tileLight;
             Color xSide = tileLight * 0.85f;
             Color zSide = tileLight * 0.66f;
             Color bottom = tileLight * 0.57f;
+            UVRect rect = info.Rect, sideRect = info.SideRect;
 
-            UVRect sideRect = grass && tex.Width >= 34 && tex.Height >= 16
-                ? FrameUv(tex, new Rectangle(18, 2, 16, 14)) : rect;
-
-            // Top (+Y): E,F,G,H. Outward step (0,-1,0); AO tangents along X/Z.
-            if (IsExposed(tx, ty - 1, z))
-            {
-                float aoE = CornerAo(tx, ty, z, 0, -1, 0, -1, 0, 0, 0, 0, -1);
-                float aoF = CornerAo(tx, ty, z, 0, -1, 0, 1, 0, 0, 0, 0, -1);
-                float aoG = CornerAo(tx, ty, z, 0, -1, 0, 1, 0, 0, 0, 0, 1);
-                float aoH = CornerAo(tx, ty, z, 0, -1, 0, -1, 0, 0, 0, 0, 1);
-                if (grass)
-                    EmitQuad(grassTopVerts, e, f, g, h,
-                        new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f),
-                        top, GrassTopUv, false, aoE, aoF, aoG, aoH);
-                else
-                    EmitQuad(bucket, e, f, g, h,
-                        new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f),
-                        top, rect, false, aoE, aoF, aoG, aoH);
-            }
-            // Bottom (-Y): D,C,B,A. Outward step (0,1,0).
-            if (IsExposed(tx, ty + 1, z))
+            // The cell outside each face; its in-plane neighbours give the corner AO.
+            // Terraria +ty is DOWN, so stepY leads to yBot.
+            int up = i - stepY, down = i + stepY, front = i - 1, back = i + 1, west = i - stepX, east = i + stepX;
+            // Top (+Y): E,F,G,H.
+            if (occ[up] == 0)
+                EmitQuad(grass ? grassTopVerts : bucket, e, f, g, h,
+                    new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f),
+                    top, grass ? GrassTopUv : rect, false,
+                    CornerAo(occ, up, -stepX, -1), CornerAo(occ, up, stepX, -1),
+                    CornerAo(occ, up, stepX, 1), CornerAo(occ, up, -stepX, 1));
+            // Bottom (-Y): D,C,B,A.
+            if (occ[down] == 0)
                 EmitQuad(bucket, d, c, b, a,
                     Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY,
                     bottom, rect, false,
-                    CornerAo(tx, ty, z, 0, 1, 0, -1, 0, 0, 0, 0, 1),
-                    CornerAo(tx, ty, z, 0, 1, 0, 1, 0, 0, 0, 0, 1),
-                    CornerAo(tx, ty, z, 0, 1, 0, 1, 0, 0, 0, 0, -1),
-                    CornerAo(tx, ty, z, 0, 1, 0, -1, 0, 0, 0, 0, -1));
-            // z = z0 (-Z): A,B,F,E. Outward step (0,0,-1). Note: Terraria +ty is DOWN (yBot -> +1, yTop -> -1).
-            if (IsExposed(tx, ty, z - 1))
+                    CornerAo(occ, down, -stepX, 1), CornerAo(occ, down, stepX, 1),
+                    CornerAo(occ, down, stepX, -1), CornerAo(occ, down, -stepX, -1));
+            // z = z0 (-Z): A,B,F,E.
+            if (occ[front] == 0 && !hideFront)
                 EmitQuad(bucket, a, b, f, e,
                     Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX,
-                    zSide, sideRect, !IsExposed(tx, ty + 1, z - 1),
-                    CornerAo(tx, ty, z, 0, 0, -1, -1, 0, 0, 0, 1, 0),
-                    CornerAo(tx, ty, z, 0, 0, -1, 1, 0, 0, 0, 1, 0),
-                    CornerAo(tx, ty, z, 0, 0, -1, 1, 0, 0, 0, -1, 0),
-                    CornerAo(tx, ty, z, 0, 0, -1, -1, 0, 0, 0, -1, 0));
-            // z = z1 (+Z): D,H,G,C. Outward step (0,0,1).
-            if (IsExposed(tx, ty, z + 1))
+                    zSide, sideRect, occ[front + stepY] != 0,
+                    CornerAo(occ, front, -stepX, stepY), CornerAo(occ, front, stepX, stepY),
+                    CornerAo(occ, front, stepX, -stepY), CornerAo(occ, front, -stepX, -stepY));
+            // z = z1 (+Z): D,H,G,C.
+            if (occ[back] == 0 && !hideBack)
                 EmitQuad(bucket, d, h, g, c,
                     new Vector2(0f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f),
-                    zSide, sideRect, !IsExposed(tx, ty + 1, z + 1),
-                    CornerAo(tx, ty, z, 0, 0, 1, -1, 0, 0, 0, 1, 0),
-                    CornerAo(tx, ty, z, 0, 0, 1, -1, 0, 0, 0, -1, 0),
-                    CornerAo(tx, ty, z, 0, 0, 1, 1, 0, 0, 0, -1, 0),
-                    CornerAo(tx, ty, z, 0, 0, 1, 1, 0, 0, 0, 1, 0));
-            // West (-X): A,E,H,D. Outward step (-1,0,0).
-            if (IsExposed(tx - 1, ty, z))
+                    zSide, sideRect, occ[back + stepY] != 0,
+                    CornerAo(occ, back, -stepX, stepY), CornerAo(occ, back, -stepX, -stepY),
+                    CornerAo(occ, back, stepX, -stepY), CornerAo(occ, back, stepX, stepY));
+            // West (-X): A,E,H,D.
+            if (occ[west] == 0)
                 EmitQuad(bucket, a, e, h, d,
                     new Vector2(0f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f),
-                    xSide, sideRect, !IsExposed(tx - 1, ty + 1, z),
-                    CornerAo(tx, ty, z, -1, 0, 0, 0, 1, 0, 0, 0, -1),
-                    CornerAo(tx, ty, z, -1, 0, 0, 0, -1, 0, 0, 0, -1),
-                    CornerAo(tx, ty, z, -1, 0, 0, 0, -1, 0, 0, 0, 1),
-                    CornerAo(tx, ty, z, -1, 0, 0, 0, 1, 0, 0, 0, 1));
-            // East (+X): B,C,G,F. Outward step (1,0,0).
-            if (IsExposed(tx + 1, ty, z))
+                    xSide, sideRect, occ[west + stepY] != 0,
+                    CornerAo(occ, west, stepY, -1), CornerAo(occ, west, -stepY, -1),
+                    CornerAo(occ, west, -stepY, 1), CornerAo(occ, west, stepY, 1));
+            // East (+X): B,C,G,F.
+            if (occ[east] == 0)
                 EmitQuad(bucket, b, c, g, f,
                     Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX,
-                    xSide, sideRect, !IsExposed(tx + 1, ty + 1, z),
-                    CornerAo(tx, ty, z, 1, 0, 0, 0, 1, 0, 0, 0, -1),
-                    CornerAo(tx, ty, z, 1, 0, 0, 0, 1, 0, 0, 0, 1),
-                    CornerAo(tx, ty, z, 1, 0, 0, 0, -1, 0, 0, 0, 1),
-                    CornerAo(tx, ty, z, 1, 0, 0, 0, -1, 0, 0, 0, -1));
+                    xSide, sideRect, occ[east + stepY] != 0,
+                    CornerAo(occ, east, stepY, -1), CornerAo(occ, east, stepY, 1),
+                    CornerAo(occ, east, -stepY, 1), CornerAo(occ, east, -stepY, -1));
         }
 
         // Classic voxel corner AO: side1/side2/corner occluders in the plane one
         // step outside the face. Both sides solid -> darkest; two of three ->
         // dark; one -> slight; none -> full light.
-        private static float CornerAo(int tx, int ty, int z, int nx, int ny, int nz,
-            int ux, int uy, int uz, int vx, int vy, int vz)
+        private static float CornerAo(byte[] occ, int outside, int u, int v)
         {
-            bool s1 = Occludes(tx + nx + ux, ty + ny + uy, z + nz + uz);
-            bool s2 = Occludes(tx + nx + vx, ty + ny + vy, z + nz + vz);
-            bool c = Occludes(tx + nx + ux + vx, ty + ny + uy + vy, z + nz + uz + vz);
-            int sum = (s1 ? 1 : 0) + (s2 ? 1 : 0) + (c ? 1 : 0);
-            return s1 && s2 ? 0.68f : sum >= 2 ? 0.80f : sum == 1 ? 0.90f : 1f;
-        }
-
-        private static bool Occludes(int tx, int ty, int z)
-        {
-            if (!World3D.InBounds(tx, ty, z))
-                return false;
-            return World3D.TryGetTileType(tx, ty, z, out ushort type) && !IsFurniture(type);
+            int s1 = occ[outside + u], s2 = occ[outside + v], c = occ[outside + u + v];
+            int sum = s1 + s2 + c;
+            return (s1 & s2) != 0 ? 0.68f : sum >= 2 ? 0.80f : sum == 1 ? 0.90f : 1f;
         }
 
         private static void EmitQuad(
@@ -2295,9 +2638,11 @@ namespace Terrarium3D
             r.Width > 0 && r.Height > 0 && r.X >= 0 && r.Y >= 0
             && r.X <= tex.Width - r.Width && r.Y <= tex.Height - r.Height;
 
-        private static UVRect FrameUv(Texture2D tex, Rectangle r) => new UVRect(
-            (r.X + 0.5f) / tex.Width, (r.Y + 0.5f) / tex.Height,
-            (r.Right - 0.5f) / tex.Width, (r.Bottom - 0.5f) / tex.Height);
+        private static UVRect FrameUv(Texture2D tex, Rectangle r) => FrameUv(tex.Width, tex.Height, r);
+
+        private static UVRect FrameUv(int width, int height, Rectangle r) => new UVRect(
+            (r.X + 0.5f) / width, (r.Y + 0.5f) / height,
+            (r.Right - 0.5f) / width, (r.Bottom - 0.5f) / height);
 
         private static bool ComputeFrameRect(Texture2D tex, Tile tile, out UVRect rect)
         {
@@ -2987,7 +3332,7 @@ namespace Terrarium3D
             }
         }
 
-        private readonly struct UVRect
+        internal readonly struct UVRect
         {
             public readonly float U0;
             public readonly float V0;

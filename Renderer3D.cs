@@ -30,6 +30,12 @@ namespace Terrarium3D
         // Voxel grids carry one extra tile per side for face exposure and AO.
         private const int GridWidth = ChunkWidth + 2;
         private const int GridHeight = ChunkHeight + 2;
+        // Outdoor daylight goes this many tiles into blocks from open air. Its grid
+        // carries that many extra tiles per side.
+        private const int SunReach = 4;
+        private const int SunWidth = ChunkWidth + 2 * SunReach;
+        private const int SunHeight = ChunkHeight + 2 * SunReach;
+        private const byte Unlit = SunReach + 1, Closed = byte.MaxValue;
         // Main-thread time per frame for reading tiles, emitting props and uploading.
         private const double StreamBudgetMs = 3;
         private const double HoleBudgetMs = 12; // while terrain near the player has no mesh yet
@@ -159,7 +165,7 @@ namespace Terrarium3D
             public Rectangle Core, Padded;
             public int Depth;
             public int SealedTy;  // rows from here down never show the outer z faces
-            public readonly int[] SkyFloor = new int[GridWidth];
+            public readonly byte[] SunSteps = new byte[SunWidth * SunHeight]; // see ReadSunSteps
             public ushort[] Grid = Array.Empty<ushort>();
             public byte[] Occluders = Array.Empty<byte>();
             public readonly Color[] TileLight = new Color[GridWidth * GridHeight];
@@ -1138,7 +1144,7 @@ namespace Terrarium3D
                 if (chunk.ChunkX < minChunkX - 1 || chunk.ChunkX > maxChunkX + 1
                     || chunk.YBand < minBand || chunk.YBand > maxBand)
                     _work.Add(chunk);
-                else if (relit || reshaped || sunChanged && !chunk.Core.IsEmpty && chunk.Core.Top <= Main.worldSurface + 4)
+                else if (relit || reshaped || sunChanged && !chunk.Core.IsEmpty && chunk.Core.Top <= Main.worldSurface + SunReach)
                 {
                     chunk.NeedsMesh = true;
                     if (reshaped)
@@ -1251,13 +1257,11 @@ namespace Terrarium3D
             Rectangle near = Inflate(region, World3D.InfluenceX, World3D.InfluenceUp, World3D.InfluenceDown);
             Rectangle all = Influence(region);
             Rectangle touching = Inflate(region, 2, 2, 2); // props, doors and tracks look at their neighbours
+            // Opening or closing a tile also changes the daylight this far around it.
+            Rectangle sunlit = !_underground && region.MinTy <= Main.worldSurface + 2 * SunReach
+                ? Inflate(region, SunReach, SunReach, SunReach) : Rectangle.Empty;
             foreach (var chunk in _chunks.Values)
             {
-                // A roof edit can change the sky exposure of a lower band
-                // without changing any of its voxels.
-                if (!_underground && chunk.Core.Top > region.MaxTy && chunk.Core.Top <= Main.worldSurface + 4
-                    && chunk.Core.Left <= region.MaxTx && chunk.Core.Right > region.MinTx && !chunk.Core.IsEmpty)
-                    chunk.NeedsMesh = true;
                 if (chunk.Core.IsEmpty || !chunk.Padded.Intersects(all))
                     continue;
                 chunk.Stale = Join(chunk.Stale, Rectangle.Intersect(chunk.Padded, all));
@@ -1265,6 +1269,13 @@ namespace Terrarium3D
                     chunk.Urgent = Join(chunk.Urgent, Rectangle.Intersect(chunk.Padded, near));
                 if (chunk.Core.Intersects(touching))
                     chunk.NeedsMesh = chunk.RelightAfterEdit = true;
+                else if (chunk.Core.Intersects(sunlit))
+                {
+                    // Only its light changed: the relight a few ticks from now does it.
+                    // Unreported edits schedule none, so those rebuild now.
+                    if (urgent) chunk.RelightAfterEdit = true;
+                    else chunk.NeedsMesh = true;
+                }
             }
         }
 
@@ -1554,30 +1565,43 @@ namespace Terrarium3D
                 Main.dayTime ? Math.Max(.85f, brightness) : Math.Min(.32f, brightness));
         }
 
-        // Start above the padded band so a ceiling in another chunk still
-        // shadows this one. Only a few rows of sun penetrate the first solid.
-        internal static int SkyFloorAt(int tx, int bottom)
+        // 0 for the air that vanilla treats as a source of sunlight whatever is above
+        // it (TileLightScanner.ApplySurfaceLight, except that water lets it through:
+        // the mesh has no light falloff in water). Closed for walled air.
+        private static byte SunStep(int tx, int ty)
         {
-            int limit = Math.Min(bottom, (int)Main.worldSurface + 5);
-            for (int y = 0; y < limit; y++)
-            {
-                Tile t = Main.tile[tx,y];
-                if (t.HasTile && !t.IsActuated && Main.tileSolid[t.TileType] && !Main.tileSolidTop[t.TileType]
-                    && !World3D.IsTree(t.TileType) && t.TileType is not (TileID.Glass or TileID.LeafBlock or TileID.LivingMahoganyLeaves))
-                    return y;
-            }
-            return limit;
+            if ((uint)tx >= Main.maxTilesX || (uint)ty >= Main.maxTilesY)
+                return Closed;
+            Tile t = Main.tile[tx, ty];
+            if (!Main.wallLight[t.WallType] && t.WallType is not (73 or 227))
+                return t.HasTile && Main.tileSolid[t.TileType] && !Main.tileSolidTop[t.TileType] ? Unlit : Closed;
+            return ty <= (int)Main.worldSurface
+                && (!t.HasTile || !Main.tileNoSunLight[t.TileType] || t.IsHalfBlock || t.Slope != 0) ? (byte)0 : Unlit;
         }
 
-        internal static Color SurfaceLight(Color local, Color daylight, int tx, int ty, int floor)
+        // For the chunk and SunReach tiles around it: the steps from each tile to the
+        // nearest open air, in any direction, never through walled air.
+        private static void ReadSunSteps(Rectangle core, byte[] steps)
         {
-            if (ty > Main.worldSurface + 4 || ty >= floor + 4 || Main.tile[tx,ty].WallType != WallID.None) return local;
-            for (int y = floor + 1; y <= ty; y++)
-            {
-                Tile t = Main.tile[tx,y];
-                if (!t.HasTile || t.IsActuated || !Main.tileSolid[t.TileType]) return local;
-            }
-            float exposure = 1f - Math.Max(0, ty-floor) * .25f;
+            for (int y = 0; y < SunHeight; y++)
+                for (int x = 0; x < SunWidth; x++)
+                    steps[y * SunWidth + x] = SunStep(core.X - SunReach + x, core.Y - SunReach + y);
+            for (int step = 1; step <= SunReach; step++)
+                for (int y = 1; y < SunHeight - 1; y++)
+                    for (int x = 1; x < SunWidth - 1; x++)
+                    {
+                        int i = y * SunWidth + x, from = step - 1;
+                        if (steps[i] == Unlit && (steps[i - 1] == from || steps[i + 1] == from
+                            || steps[i - SunWidth] == from || steps[i + SunWidth] == from))
+                            steps[i] = (byte)step;
+                    }
+        }
+
+        // Full daylight on open air and the first block, fading to the fourth.
+        private static Color SurfaceLight(Color local, Color daylight, int steps)
+        {
+            if (steps > SunReach) return local;
+            float exposure = 1f - Math.Max(0, steps - 1) / (float)SunReach;
             return new Color(Vector3.Max(local.ToVector3(), daylight.ToVector3() * exposure));
         }
 
@@ -1603,9 +1627,8 @@ namespace Terrarium3D
             mesh.SealedTy = depth > 40 ? (int)Main.worldSurface + 4 : int.MaxValue;
             mesh.GrassTint = GrassTint();
             mesh.Daylight = SurfaceDaylight();
-            if (!underground && chunk.Core.Top <= Main.worldSurface + 4)
-                for (int tx = chunk.Core.Left; tx < chunk.Core.Right; tx++)
-                    mesh.SkyFloor[tx - chunk.Padded.X] = SkyFloorAt(tx, chunk.Core.Bottom);
+            if (!underground && chunk.Core.Top <= Main.worldSurface + SunReach)
+                ReadSunSteps(chunk.Core, mesh.SunSteps);
 
             BoundingBox box = new(new Vector3(chunk.Core.Left - 10, -chunk.Core.Bottom - 10, -10),
                 new Vector3(chunk.Core.Right + 10, -chunk.Core.Top + 10, depth + 10));
@@ -1657,8 +1680,9 @@ namespace Terrarium3D
                 return; // open sky
 
             Color tileLight = World3D.GetTileLight(tx, ty, underground ? 0.03f : 0.35f);
-            if (!underground && ty <= Main.worldSurface + 4)
-                tileLight = SurfaceLight(tileLight, chunk.Daylight, tx, ty, chunk.SkyFloor[tx - chunk.Padded.X]);
+            if (!underground && ty <= Main.worldSurface + SunReach)
+                tileLight = SurfaceLight(tileLight, chunk.Daylight,
+                    chunk.SunSteps[(ty - chunk.Core.Y + SunReach) * SunWidth + tx - chunk.Core.X + SunReach]);
             chunk.TileLight[tile] = tileLight;
             if (biome)
             {

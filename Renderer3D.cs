@@ -51,7 +51,8 @@ namespace Terrarium3D
         {
             public Layer Layer;
             public bool Lid;
-            public int X, Y, Start, Count, Sign; // Start is relative to the layer
+            public int X, Y, Start, Count, Sign; // Start is relative to Bucket, after Pack to the layer
+            public List<VertexPositionColorTexture> Bucket;
             public float Angle;
             public Vector3 Pivot;
         }
@@ -62,7 +63,7 @@ namespace Terrarium3D
             if (start == mesh.Count) return;
             chunk.Parts.Add(new MovingPart
             {
-                X = x, Y = y, Lid = kind == PartKind.Lid, Start = start, Count = mesh.Count - start,
+                X = x, Y = y, Lid = kind == PartKind.Lid, Start = start, Count = mesh.Count - start, Bucket = mesh,
                 Layer = kind switch { PartKind.Trunk => Layer.Trunk, PartKind.Crown => Layer.TreeTop, _ => Layer.Models },
                 Pivot = pivot, Sign = sign
             });
@@ -188,7 +189,7 @@ namespace Terrarium3D
             }
 
             public List<VertexPositionColorTexture> PropBucket(ushort type)
-                => Bucket(type == TileID.Trees ? Layer.Trunk : Layer.Prop, type);
+                => Bucket(World3D.IsTree(type) ? Layer.Trunk : Layer.Prop, type);
 
             public void Clear()
             {
@@ -214,12 +215,20 @@ namespace Terrarium3D
                     VertexCount += bucket.Faces.Count;
                 if (Vertices.Length < VertexCount)
                     Vertices = new VertexPositionColorTexture[VertexCount + VertexCount / 4];
-                int start = 0;
+                int start = 0, layerStart = 0, layer = -1;
                 foreach (var (key, bucket) in _buckets)
                 {
                     int count = bucket.Faces.Count;
                     if (count == 0)
                         continue;
+                    if (layer != key >> 16)
+                        (layer, layerStart) = (key >> 16, start);
+                    foreach (var part in Parts)
+                        if (part.Bucket == bucket.Faces)
+                        {
+                            part.Start += start - layerStart;
+                            part.Bucket = null;
+                        }
                     bucket.Faces.CopyTo(Vertices, start);
                     Ranges.Add(new DrawRange((Layer)(key >> 16), (ushort)key, bucket.Texture, start, count));
                     start += count;
@@ -1424,9 +1433,11 @@ namespace Terrarium3D
                 Array.Clear(chunk.Rest);
                 foreach (var part in chunk.Parts)
                     if (chunk.Rest[(int)part.Layer] == null)
-                        foreach (var range in chunk.Ranges)
-                            if (range.Layer == part.Layer)
-                                chunk.Rest[(int)part.Layer] = mesh.Vertices.AsSpan(range.Start, range.Count).ToArray();
+                    {
+                        var ranges = Array.FindAll(chunk.Ranges, r => r.Layer == part.Layer);
+                        chunk.Rest[(int)part.Layer] = mesh.Vertices.AsSpan(ranges[0].Start,
+                            ranges[^1].Start + ranges[^1].Count - ranges[0].Start).ToArray();
+                    }
             }
             mesh.Clear();
             _idleMeshes.Push(mesh);
@@ -1722,7 +1733,7 @@ namespace Terrarium3D
             if (!t.HasTile || TileID.Sets.Platforms[t.TileType] || (distant && IsDistantClutter(t.TileType)))
                 return;
             bool furniture = IsFurniture(t.TileType)
-                || (t.TileType != TileID.Trees && Main.tileFrameImportant[t.TileType]
+                || (!World3D.IsTree(t.TileType) && Main.tileFrameImportant[t.TileType]
                     && Terraria.ObjectData.TileObjectData.GetTileData(t) is { } data
                     && (data.Width > 1 || data.Height > 1));
             if (Main.tileSolid[t.TileType] && !Main.tileSolidTop[t.TileType] && !furniture)
@@ -1733,7 +1744,7 @@ namespace Terrarium3D
                 return;
 
             if (TryGetTileTextureCached(t.TileType, out Texture2D propTex)
-                && ComputeFrameRect(propTex, t, out UVRect propRect))
+                && ComputeFrameRect(propTex, t, tx, ty, out UVRect propRect))
             {
                 var propBucket = chunk.PropBucket(t.TileType);
                 Color propLight = Warm(World3D.GetTileLight(tx, ty, PropFloor), tx, ty, zCenter);
@@ -1741,6 +1752,11 @@ namespace Terrarium3D
                     propLight = new Color(140, 195, 255);
                 else if (t.TileType == TileID.ManaCrystal)
                     propLight = Color.White;
+                if (t.TileType != TileID.Trees && World3D.IsTree(t.TileType))
+                {
+                    EmitTree(chunk, propBucket, t, tx, ty, zCenter, propRect, propLight);
+                    return;
+                }
                 if (furniture)
                 {
                     float fz = zCenter;
@@ -1902,7 +1918,7 @@ namespace Terrarium3D
                 case Layer.Models: return _whiteTexture;
                 case Layer.BiomeBack or Layer.BiomeFront: return chunk.BiomeBg;
                 case Layer.WallBack or Layer.WallFront: return range.Texture;
-                case Layer.TreeTop: return chunk.Crown;
+                case Layer.TreeTop: return range.Texture ?? chunk.Crown;
                 default: return _tileTextures.TryGetValue(range.Type, out Texture2D tex) ? tex : null;
             }
         }
@@ -1913,8 +1929,12 @@ namespace Terrarium3D
             foreach (Chunk chunk in _visibleChunks)
             {
                 bool bound = false;
+                Layer? layer = null;
+                int layerStart = 0;
                 foreach (ref readonly DrawRange range in chunk.Ranges.AsSpan())
                 {
+                    if (layer != range.Layer)
+                        (layer, layerStart) = (range.Layer, range.Start);
                     if (range.Layer < first || range.Layer > last || range.Layer == skip
                         || TextureOf(chunk, range) is not { IsDisposed: false } texture)
                         continue;
@@ -1930,7 +1950,7 @@ namespace Terrarium3D
                     {
                         pass.Apply();
                         if (live != null)
-                            gd.DrawUserPrimitives(PrimitiveType.TriangleList, live, 0, live.Length / 3);
+                            gd.DrawUserPrimitives(PrimitiveType.TriangleList, live, range.Start - layerStart, range.Count / 3);
                         else
                             gd.DrawPrimitives(PrimitiveType.TriangleList, range.Start, range.Count / 3);
                     }
@@ -2686,10 +2706,26 @@ namespace Terrarium3D
             (r.X + 0.5f) / width, (r.Y + 0.5f) / height,
             (r.Right - 0.5f) / width, (r.Bottom - 0.5f) / height);
 
-        private static bool ComputeFrameRect(Texture2D tex, Tile tile, out UVRect rect)
+        // Vanilla's palm sheet row: beach palms 0-3 by the sand they grow on, oasis palms 4-7.
+        private static int PalmStyle(int tx, int ty)
         {
-            int size = tile.TileType is TileID.Torches or TileID.Trees ? 20 : 16;
-            Rectangle frame = new Rectangle(tile.TileFrameX, tile.TileFrameY, size, size);
+            while (ty < Main.maxTilesY - 1 && Main.tile[tx, ty].HasTile && Main.tile[tx, ty].TileType == TileID.PalmTree)
+                ty++;
+            int sand = Main.tile[tx, ty].TileType switch
+            {
+                TileID.Crimsand => 1, TileID.Pearlsand => 2, TileID.Ebonsand => 3, _ => 0
+            };
+            return WorldGen.IsPalmOasisTree(tx) ? sand + 4 : sand;
+        }
+
+        private static bool ComputeFrameRect(Texture2D tex, Tile tile, int tx, int ty, out UVRect rect)
+        {
+            Rectangle frame = new Rectangle(tile.TileFrameX, tile.TileFrameY, 16, 16);
+            if (tile.TileType == TileID.PalmTree)
+                frame = new Rectangle(tile.TileFrameX, 22 * PalmStyle(tx, ty), 20, 16);
+            else if (tile.TileType == TileID.Torches
+                || (World3D.IsTree(tile.TileType) && tile.TileType is not (TileID.MushroomTrees or TileID.Cactus)))
+                frame.Width = frame.Height = 20;
             rect = default;
             if (!Fits(tex, frame))
                 return false;
@@ -2772,6 +2808,76 @@ namespace Terrarium3D
             if (p.ZoneDesert)
                 return new Color(236, 216, 162);
             return Color.White;
+        }
+
+        // Every tree except the common one: trunk tile, and the top vanilla draws with it.
+        private static void EmitTree(ChunkMesh chunk, List<VertexPositionColorTexture> trunk, Tile t,
+            int tx, int ty, float z, UVRect rect, Color light)
+        {
+            int frameX = t.TileFrameX, frameY = t.TileFrameY;
+            bool palm = t.TileType == TileID.PalmTree;
+            bool palmTop = palm && frameX is >= 88 and <= 132;
+            float x = tx + 0.5f + World3D.TreeLean(tx, ty);
+            if (!palmTop) // the palm crown brings its own piece of trunk
+            {
+                int start = trunk.Count;
+                float overlap = palm || t.TileType is TileID.MushroomTrees or TileID.Cactus ? 0f : 2f / 16f;
+                EmitCrossedSprite(trunk, x, -ty - 1 - overlap, z, palm ? 20f / 16f : 1f, 1f + 2f * overlap,
+                    2, t.TileType == TileID.Cactus ? 0f : MathHelper.PiOver4, rect, light);
+                Capture(chunk, trunk, start, PartKind.Trunk, tx, ty);
+            }
+
+            int variant = (frameY - 198) / 22, top, width = 116, height = 96, sourceY = 0;
+            float bottom = -ty - 1;
+            var tops = TextureAssets.TreeTop;
+            if (palmTop)
+            {
+                int style = PalmStyle(tx, ty);
+                bool oasis = style >= 4;
+                (top, width, height, variant) = (oasis ? 21 : 15, oasis ? 114 : 80, oasis ? 98 : 80, (frameX - 88) / 22);
+                sourceY = oasis ? (style - 4) * height : style * 82;
+                bottom -= oasis ? 2f / 16f : 0f;
+            }
+            else if (t.TileType == TileID.MushroomTrees && frameX >= 36)
+            {
+                (top, width, height, variant) = (0, 60, 42, frameY / 18);
+                tops = new[] { TextureAssets.ShroomCap };
+                bottom = -ty - 1;
+            }
+            else if (frameX == 22 && frameY is >= 198 and <= 242 && t.TileType is not (TileID.PalmTree or TileID.Cactus))
+            {
+                top = t.TileType switch
+                {
+                    TileID.VanityTreeSakura => 29, TileID.VanityTreeYellowWillow => 30, TileID.TreeAsh => 31,
+                    _ => 22 + t.TileType - TileID.TreeTopaz
+                };
+                width = top is 29 or 30 ? 118 : 116;
+            }
+            else
+                return;
+            var source = new Rectangle(variant * (width + 2), sourceY, width, height);
+            if (tops == null || top >= tops.Length || tops[top]?.IsLoaded != true
+                || tops[top].Value is not { IsDisposed: false } tex || !Fits(tex, source))
+                return;
+            var crowns = chunk.Bucket(Layer.TreeTop, t.TileType, tex);
+            int first = crowns.Count;
+            EmitCrossedSprite(crowns, x, bottom, z, width / 16f, height / 16f, 3, 0f, FrameUv(tex, source), light);
+            Capture(chunk, crowns, first, PartKind.Crown, tx, ty);
+        }
+
+        // Upright copies of one sprite turned evenly about the vertical axis through (x, z).
+        private static void EmitCrossedSprite(List<VertexPositionColorTexture> bucket, float x, float bottom, float z,
+            float width, float height, int planes, float turn, UVRect rect, Color shade)
+        {
+            float room = Math.Min(z, World3D.Depth - z) - 0.1f;
+            for (int i = 0; i < planes; i++)
+            {
+                (float sin, float cos) = MathF.SinCos(turn + MathHelper.Pi * i / planes);
+                float dx = cos * width / 2, dz = Math.Clamp(sin * width / 2, -room, room);
+                EmitQuad(bucket, new(x - dx, bottom, z - dz), new(x + dx, bottom, z + dz),
+                    new(x + dx, bottom + height, z + dz), new(x - dx, bottom + height, z - dz),
+                    Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, rect);
+            }
         }
 
         // Chunky stepped voxel crown flush on the trunk top, plus a small leaf

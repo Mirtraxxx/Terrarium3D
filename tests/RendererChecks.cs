@@ -177,6 +177,82 @@ public static class RendererChecks
         }
     }
 
+    // Palms keep vanilla's frames: TileFrameY is the lean in pixels, the sheet row is the
+    // sand below, and the tile at the top is the crown. They stand scattered over the depth
+    // and fall to an axe where they are drawn.
+    public static void MeshPalms()
+    {
+        Fresh();
+        const int ground = 100, tall = 14;
+        ushort[] sands = { TileID.Sand, TileID.Crimsand, TileID.Pearlsand, TileID.Ebonsand };
+        for (int x = 10; x <= 120; x++)
+            for (int y = 60; y < ground; y++)
+                SyntheticWorld.Clear(x, y);
+        var palms = new List<(int X, int Style, int Lean)>();
+        for (int i = 0; i < 16; i++)
+        {
+            int x = 18 + 6 * i, lean = i % 5 * 8 - 16;
+            SyntheticWorld.Fill(x - 3, ground, x + 2, ground + 30, sands[i % 4]);
+            for (int up = 0; up < tall; up++)
+                SyntheticWorld.Set(x, ground - 1 - up, TileID.PalmTree,
+                    up == 0 ? 66 : up == tall - 1 ? 88 + 22 * (i % 3) : 22 * (up % 3),
+                    Math.Sign(lean) * Math.Min(Math.Abs(lean), Math.Max(0, up - 3) * 2));
+            palms.Add((x, i % 4, lean));
+        }
+        var asset = (Asset<Texture2D>)Activator.CreateInstance(typeof(Asset<Texture2D>), Any, null, new object[] { "palms" }, null);
+        typeof(Asset<Texture2D>).GetField("ownValue", Any).SetValue(asset, FakeTexture(246, 328));
+        typeof(Asset<Texture2D>).GetProperty("State").GetSetMethod(true).Invoke(asset, new object[] { AssetState.Loaded });
+        TextureAssets.TreeTop[15] = asset;
+
+        var renderer = NewRenderer();
+        Settle(renderer, View(65, 95, false));
+        // Quads by layer, middle and bottom; the value is the texture corner in pixels.
+        var quads = new Dictionary<(Layer Layer, float X, float Bottom, float Z), Vector2>();
+        foreach (var chunk in renderer.Chunks)
+            foreach (var range in chunk.Ranges)
+                for (int i = range.Start; range.Type == TileID.PalmTree && i < range.Start + range.Count; i += 6)
+                {
+                    Vector3 min = new(float.MaxValue), max = new(float.MinValue);
+                    Vector2 uv = Vector2.One;
+                    for (int k = i; k < i + 6; k++)
+                    {
+                        min = Vector3.Min(min, chunk.CpuVertices[k].Position);
+                        max = Vector3.Max(max, chunk.CpuVertices[k].Position);
+                        uv = Vector2.Min(uv, chunk.CpuVertices[k].TextureCoordinate);
+                    }
+                    Vector3 middle = (min + max) / 2;
+                    uv *= range.Layer == Layer.TreeTop ? new Vector2(246, 328) : new Vector2(288, 270);
+                    quads[(range.Layer, MathF.Round(middle.X, 2), MathF.Round(min.Y, 2), MathF.Round(middle.Z, 2))] = uv;
+                }
+
+        var chop = typeof(TerrariumSystem).GetMethod("TryChopTree", Any);
+        object system = RuntimeHelpers.GetUninitializedObject(typeof(TerrariumSystem));
+        var layers = new HashSet<float>();
+        foreach (var (x, style, _) in palms)
+        {
+            float z = World3D.GetPropZ(x, ground - 1, TileID.PalmTree);
+            layers.Add(z);
+            for (int y = ground - 1; y >= ground - tall; y--)
+            {
+                Tile t = Main.tile[x, y];
+                bool top = y == ground - tall;
+                float middle = MathF.Round(x + 0.5f + t.TileFrameY / 16f, 2);
+                Checks.Assert(World3D.GetPropZ(x, y, TileID.PalmTree) == z, $"palm {x} is torn apart at row {y}");
+                Checks.Assert(quads.ContainsKey((Layer.Trunk, middle, -y - 1, z)) == !top, $"palm {x} row {y}: trunk missing or on the crown");
+                Checks.Assert(quads.ContainsKey((Layer.TreeTop, middle, -y - 1, z)) == top, $"palm {x} row {y}: crown missing or misplaced");
+                Vector2 uv = quads[(top ? Layer.TreeTop : Layer.Trunk, middle, -y - 1, z)];
+                Vector2 frame = top ? new((t.TileFrameX - 88) / 22 * 82, style * 82) : new(t.TileFrameX, style * 22);
+                Checks.Assert(Vector2.Distance(uv, frame + new Vector2(0.5f)) < 0.1f, $"palm {x} row {y}: texture {uv}, vanilla {frame}");
+            }
+            int cut = ground - 4;
+            var eye = new Vector3(x + 0.5f + Main.tile[x, cut].TileFrameY / 16f, -cut - 0.5f, z + 2.5f);
+            for (int hit = 0; hit < 3; hit++)
+                chop.Invoke(system, new object[] { eye, -Vector3.UnitZ });
+            Checks.Assert(!Main.tile[x, cut].HasTile, $"palm {x} cannot be chopped where it is drawn");
+        }
+        Checks.Assert(layers.Count > palms.Count / 2, $"{palms.Count} palms share {layers.Count} layers");
+    }
+
     // A station off HomeZ is one override plus a Crafting3D record. It is drawn as the
     // whole object, cell for cell with the frames vanilla writes for the same station at HomeZ.
     public static void MeshStations()

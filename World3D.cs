@@ -673,6 +673,51 @@ public static class World3D
     public static float GetPropZ(int tx, int ty, ushort tileType)
         => GetPropZ(tx, ty, tileType, out _);
 
+    // Everything vanilla fells with an axe and grows from one root tile.
+    public static bool IsTree(ushort type) => type is TileID.PalmTree or TileID.Cactus
+        || (type < TileID.Sets.IsATreeTrunk.Length && TileID.Sets.IsATreeTrunk[type]);
+
+    // Palm tiles keep their sideways lean, in pixels, in TileFrameY.
+    public static float TreeLean(int tx, int ty)
+        => Main.tile[tx, ty].TileType == TileID.PalmTree ? Main.tile[tx, ty].TileFrameY / 16f : 0f;
+
+    // One z for the whole tree: the scattered layer, or the nearest one towards
+    // HomeZ where the root has ground and the trunk is not inside rock.
+    private static float GetTreeZ(int tx, int ty, ushort tileType)
+    {
+        bool Trunk(int x, int y) => InBounds(x, y, HomeZ) && Main.tile[x, y].HasTile && Main.tile[x, y].TileType == tileType;
+        int rootTx = tx;
+        if (tileType == TileID.Cactus)
+        {
+            // Arms hang off the stem, which is the only column reaching the ground.
+            int y = ty;
+            while (Trunk(tx, y + 1)) y++;
+            if (!IsSolidPlane(tx, y + 1))
+                for (int up = y; Trunk(tx, up) && rootTx == tx; up--)
+                    rootTx = Trunk(tx - 1, up) ? tx - 1 : Trunk(tx + 1, up) ? tx + 1 : tx;
+        }
+        else if (tileType != TileID.PalmTree)
+            rootTx = Trunk(tx - 1, ty) && Trunk(tx - 1, ty - 1) ? tx - 1
+                : Trunk(tx + 1, ty) && Trunk(tx + 1, ty - 1) ? tx + 1 : tx;
+        int groundY = ty;
+        while (groundY < Main.maxTilesY && !IsSolidPlane(rootTx, groundY))
+            groundY++;
+        if (groundY >= Main.maxTilesY)
+            return HomeZ + 0.5f;
+
+        uint h = unchecked((uint)((rootTx * 73856093) ^ (Main.worldID * 19349663)));
+        h ^= h >> 13;
+        h *= 0x5bd1e995u;
+        h ^= h >> 15;
+        int margin = Depth >= 60 ? 11 : 3;
+        int z = IsSkyZone(Depth, tx, ty) ? HomeZ + (int)(h % 21u) - 10
+            : margin + (int)(h % (uint)Math.Max(1, Depth - 2 * margin));
+        for (z = Math.Clamp(z, 0, Depth - 1); z != HomeZ; z += Math.Sign(HomeZ - z))
+            if (IsSolid(rootTx, groundY, z) && !IsSolid(rootTx, groundY - 1, z) && !IsSolid(rootTx, groundY - 4, z))
+                break;
+        return z + 0.5f;
+    }
+
     // Deterministic 3D Z for a non-solid prop so furniture in natural
     // underground rooms hugs the room walls instead of lining up on HomeZ.
     // facingSign: -1 back wall, +1 front wall, 0 centred/scattered.
@@ -732,6 +777,8 @@ public static class World3D
                 return targetZ + 0.5f;
             return HomeZ + 0.5f;
         }
+        if (IsTree(tileType))
+            return GetTreeZ(tx, ty, tileType);
 
         // Stable bottom-left anchor: every tile of a multi-tile prop
         // (2x2 chest, 3x2 table, ...) computes the same (ax, ay).

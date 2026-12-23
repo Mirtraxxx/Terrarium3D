@@ -795,8 +795,7 @@ namespace Terrarium3D
                         && World3D.InBounds(tx, ty, World3D.HomeZ) && Main.tile[tx, ty].WallType != WallID.None
                         && !Raycast3D.Cast(eye, dir, offset.Length(), out _))
                     {
-                        WorldGen.KillWall(tx, ty);
-                        BumpWorldVersion();
+                        World3D.EditTiles(tx, ty, () => WorldGen.KillWall(tx, ty));
                         _mineCooldown = 0.16f;
                     }
                 }
@@ -863,16 +862,15 @@ namespace Terrarium3D
                 if (interactive)
                 {
                     if (tileType == TileID.ClosedDoor)
-                        WorldGen.OpenDoor(h.Tx, h.Ty, 1);
+                        World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.OpenDoor(h.Tx, h.Ty, 1));
                     else if (tileType == TileID.OpenDoor)
-                        WorldGen.CloseDoor(h.Tx, h.Ty);
+                        World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.CloseDoor(h.Tx, h.Ty));
                     else
                     {
                         int chestIndex = Chest.FindChest(h.Tx, h.Ty);
                         if (chestIndex >= 0)
                             local.OpenChest(h.Tx, h.Ty, chestIndex);
                     }
-                    BumpWorldVersion();
                     _placeCooldown = 0.25f;
                 }
                 else if (local.HeldItem != null && local.HeldItem.createTile >= TileID.Dirt
@@ -1390,16 +1388,12 @@ namespace Terrarium3D
 
             if (bestType == TileID.ClosedDoor)
             {
-                WorldGen.OpenDoor(bestTx, bestTy, 1);
-                World3D.NotifyExternalTileEdit(bestTx, bestTy);
-                BumpWorldVersion();
+                World3D.EditTiles(bestTx, bestTy, () => WorldGen.OpenDoor(bestTx, bestTy, 1));
                 return true;
             }
             if (bestType == TileID.OpenDoor)
             {
-                WorldGen.CloseDoor(bestTx, bestTy);
-                World3D.NotifyExternalTileEdit(bestTx, bestTy);
-                BumpWorldVersion();
+                World3D.EditTiles(bestTx, bestTy, () => WorldGen.CloseDoor(bestTx, bestTy));
                 return true;
             }
 
@@ -1531,9 +1525,7 @@ namespace Terrarium3D
                 ushort specialType = Main.tile[h.Tx, h.Ty].TileType;
                 float pz = World3D.GetPropZ(h.Tx, h.Ty, specialType);
                 Item3D.RecordDropHint(h.Tx + 0.5f, -(h.Ty + 0.5f), pz);
-                WorldGen.KillTile(h.Tx, h.Ty, noItem: false);
-                World3D.NotifyExternalTileEdit(h.Tx, h.Ty);
-                BumpWorldVersion();
+                World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.KillTile(h.Tx, h.Ty, noItem: false));
                 SoundEngine.PlaySound(SoundID.Shatter);
             }
             else if (isPlatform)
@@ -1655,26 +1647,10 @@ namespace Terrarium3D
             _treeChopHits = 0;
             float treeZ = World3D.GetPropZ(bestTx, bestTy, TileID.Trees);
             Item3D.RecordDropHint(bestTx + 0.5f, -bestTy - 0.5f, treeZ);
-            WorldGen.KillTile(bestTx, bestTy, noItem: false);
+            World3D.EditTiles(bestTx, bestTy, () => WorldGen.KillTile(bestTx, bestTy, noItem: false));
             SoundEngine.PlaySound(SoundID.Dig);
-            BumpWorldVersion();
             _mineCooldown = 0.22f;
             return true;
-        }
-
-        // Bump World3D.Version so the renderer rebuilds after door/chest toggles
-        // without wiping the player's 3D edits.
-        private static void BumpWorldVersion()
-        {
-            try
-            {
-                System.Reflection.PropertyInfo version = typeof(World3D).GetProperty("Version");
-                version?.GetSetMethod(true)?.Invoke(null, new object[] { World3D.Version + 1 });
-            }
-            catch
-            {
-                // Best-effort refresh; the interaction already happened.
-            }
         }
 
         private void DrawBossNotice(SpriteBatch spriteBatch)

@@ -1,7 +1,5 @@
 using System;
 using System.Reflection;
-using Microsoft.Xna.Framework;
-using Terraria;
 using Terraria.ModLoader;
 
 namespace Terrarium3D
@@ -49,23 +47,14 @@ namespace Terrarium3D
             return false;
         }
 
-        // Hotbar has no `selected`: only `public bool hidden` and the
-        // UIView `Visible` property. `hidden` flips the moment Hide()/Show()
-        // is called, but its Position slides over ~13 frames (lerpAmount),
-        // and its button/arrow children have UpdateWhenOutOfBounds=true and
-        // sit at Y = Position.Y - button.Height, so they stay hit-testable
-        // while sliding. Counting the bar as open only when `hidden` is
-        // false let the mouse recenter mid-slide, so a single click could
-        // toggle it twice (down at the strip, up at the recentered centre).
-        // On screen means Position.Y < Main.screenHeight: fully hidden is
-        // exactly Main.screenHeight, expanded is screenHeight-Height-12.
+        // Hotbar has no `selected`, and `hidden` flips the moment Hide() is
+        // called while the bar still slides out, so its slide progress (0 =
+        // fully hidden) keeps the mouse free until the bar has left the screen.
+        // Not Position.Y: Cheat Sheet sets it inside a UI-scaled layer, so it
+        // never reaches the unscaled Main.screenHeight above 100% UI scale.
         private static bool HotbarOnScreen(object window)
-        {
-            if (Main.screenHeight <= 0)
-                return false;
-            return window.GetType().GetProperty("Position", Any)?.GetValue(window) is Vector2 pos
-                && pos.Y < Main.screenHeight - 0.5f;
-        }
+            => window.GetType().GetField("lerpAmount", Any)?.GetValue(window) is float lerp
+                && lerp > 0f;
 
         // A window sliding away is still Visible but already hidden; one
         // sliding in is still hidden but already selected. Either state

@@ -18,10 +18,22 @@ public static class WindowChecks
     private class UIView { public bool Visible { get; set; } }
     private class UISlideWindow : UIView { internal bool hidden; internal bool selected; }
     private sealed class ItemBrowser : UISlideWindow { }
-    // Cheat Sheet's Hotbar: public bool hidden, Visible property, no selected.
-    // Position.Y == Main.screenHeight when fully hidden; shownPosition is
-    // screenHeight - Height - 12; sliding in between.
-    private sealed class Hotbar : UIView { public bool hidden; public Vector2 Position { get; set; } }
+    // Cheat Sheet's Hotbar: public bool hidden, no selected, private slide
+    // progress lerpAmount (0 = fully hidden). Position is set in a UI-scaled
+    // layer, so fully hidden at 125% is Y = 1080 / 1.25, not Main.screenHeight.
+    private sealed class Hotbar : UIView
+    {
+        public bool hidden;
+        private float lerpAmount;
+        public Vector2 Position { get; private set; }
+
+        public void Slide(float lerp, float uiScale = 1f)
+        {
+            lerpAmount = lerp;
+            float bottom = 1080f / uiScale;
+            Position = new Vector2(500f, MathHelper.SmoothStep(bottom, bottom - 67f, lerpAmount));
+        }
+    }
     // A window whose selected flag is a property, not a field.
     private sealed class ExtendedCheatMenu : UIView
     {
@@ -73,15 +85,6 @@ public static class WindowChecks
         Checks.Assert(ModWindows3D.AnyShown(sheet), "the item browser sliding in does not count as open");
         sheet.itemBrowser.selected = false;
         Checks.Assert(!ModWindows3D.AnyShown(sheet), "the item browser still counts as open after deselection");
-        // Expanded hotbar is the only way to reach the browsers.
-        sheet.hotbar = new Hotbar { Visible = true, hidden = false, Position = new Vector2(500f, -100f) };
-        Checks.Assert(ModWindows3D.AnyShown(sheet), "the expanded hotbar does not count as open");
-        sheet.hotbar.hidden = true;
-        sheet.hotbar.Position = new Vector2(500f, float.MaxValue); // fully hidden: Y == Main.screenHeight
-        Checks.Assert(!ModWindows3D.AnyShown(sheet), "the collapsed hotbar still counts as open");
-        sheet.hotbar.hidden = false;
-        sheet.hotbar.Visible = false;
-        Checks.Assert(!ModWindows3D.AnyShown(sheet), "the invisible hotbar still counts as open");
 
         // selected as a property, not a field.
         sheet.extendedCheatMenu = new ExtendedCheatMenu { Visible = false, hidden = true, selected = true };
@@ -112,31 +115,37 @@ public static class WindowChecks
         sheet.eventManagerHotbar.selected = true;
         Checks.Assert(ModWindows3D.AnyShown(sheet), "the selected event-manager bar does not count as open");
 
-        HotbarSlideKeepsMouseFree();
+        HotbarAtAnyUiScale();
         PlayerBounds();
         CameraKeyWithoutCheatSheet();
         Standard2DLeavesLayersAlone();
     }
 
-    // Hotbar slides over ~13 frames: hidden flips immediately, but
-    // Position.Y is still < Main.screenHeight, so the bar (and its
-    // UpdateWhenOutOfBounds button/arrow) is still on screen.
-    private static void HotbarSlideKeepsMouseFree()
+    // The expanded bar is the only way to reach the browsers. It slides over
+    // ~13 frames: hidden flips immediately while the bar is still on screen.
+    // Main.screenHeight is unscaled when the mod reads it, at every UI scale.
+    private static void HotbarAtAnyUiScale()
     {
         int wasScreenHeight = Main.screenHeight;
         try
         {
             Main.screenHeight = 1080;
-            var sheet = new Sheet
+            foreach (float scale in new[] { 1f, 1.1f, 1.25f })
             {
-                hotbar = new Hotbar { Visible = true, hidden = true, Position = new Vector2(500f, 900f) },
-            };
-            Checks.Assert(ModWindows3D.AnyShown(sheet), "the sliding hotbar does not keep the mouse free");
-            sheet.hotbar.Position = new Vector2(500f, 1080f); // fully hidden
-            Checks.Assert(!ModWindows3D.AnyShown(sheet), "the fully hidden hotbar still keeps the mouse free");
-            sheet.hotbar.hidden = false;
-            sheet.hotbar.Position = new Vector2(500f, 1013f); // shownPosition
-            Checks.Assert(ModWindows3D.AnyShown(sheet), "the expanded hotbar does not keep the mouse free");
+                var sheet = new Sheet { hotbar = new Hotbar { Visible = true, hidden = true } };
+                sheet.hotbar.Slide(0f, scale);
+                Checks.Assert(!ModWindows3D.AnyShown(sheet), $"the collapsed hotbar counts as open at UI scale {scale}");
+                sheet.hotbar.Slide(0.5f, scale);
+                Checks.Assert(ModWindows3D.AnyShown(sheet), $"the hotbar sliding away does not keep the mouse free at UI scale {scale}");
+                sheet.hotbar.hidden = false;
+                sheet.hotbar.Slide(0f, scale);
+                Checks.Assert(ModWindows3D.AnyShown(sheet), $"the hotbar starting to slide in does not count as open at UI scale {scale}");
+                sheet.hotbar.Slide(1f, scale);
+                Checks.Assert(ModWindows3D.AnyShown(sheet), $"the expanded hotbar does not count as open at UI scale {scale}");
+                sheet.hotbar.Visible = false;
+                sheet.hotbar.Slide(0f, scale);
+                Checks.Assert(!ModWindows3D.AnyShown(sheet), $"the invisible hotbar counts as open at UI scale {scale}");
+            }
         }
         finally
         {

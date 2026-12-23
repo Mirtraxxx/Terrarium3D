@@ -58,6 +58,7 @@ public static class Checks
         ("mount-drill", MountChecks.Drill),
         ("mount-lifecycle", MountChecks.Lifecycle),
         ("old-man", TownChecks.OldMan),
+        ("king-slime", KingSlimeChecks.Run),
         ("open-door", OpenDoor),
         ("mod-windows", WindowChecks.CheatSheet),
         ("hell", Hell),

@@ -25,6 +25,16 @@ public static class Checks
         ("mesh-faces", RendererChecks.MeshFaces),
         ("mesh-bomb", RendererChecks.MeshBomb),
         ("bench-walk", RendererChecks.BenchWalk),
+        ("liquid", LiquidChecks.Incremental),
+        ("bench-liquid", LiquidChecks.Bench),
+        ("craft-stations", CraftingChecks.Stations),
+        ("craft-legacy", CraftingChecks.LegacyProps),
+        ("craft-mining", CraftingChecks.Mining),
+        ("craft-hidden-player", CraftingChecks.HiddenPlayerStaysPut),
+        ("flight-vanilla", MovementChecks.FlightMatchesVanilla),
+        ("boots-vanilla", MovementChecks.BootsMatchVanilla),
+        ("fast-collision", MovementChecks.FastMovementCollides),
+        ("frame-rate", MovementChecks.FrameRateIndependent),
     };
 
     private const int ChunkW = 18, ChunkH = 34;

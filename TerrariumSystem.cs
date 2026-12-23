@@ -452,6 +452,8 @@ namespace Terrarium3D
             {
                 _skipMouseRecenter = true;
                 Main.instance.IsMouseVisible = true;
+                // Vanilla still updates the hidden player: hold it where the 3D player stands.
+                Player.SyncToTerraria(local);
                 return;
             }
 
@@ -765,6 +767,11 @@ namespace Terrarium3D
                     // Chopped a real tree; cooldowns set inside TryChopTree.
                 }
                 else if (local.HeldItem != null && local.HeldItem.pick > 0
+                    && Crafting3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine))
+                {
+                    _mineCooldown = Math.Clamp(local.HeldItem.useTime / 60f, 0.12f, 0.35f);
+                }
+                else if (local.HeldItem != null && local.HeldItem.pick > 0
                     && TryFindSpecialPropHit(eye, dir, TileID.Heart, out Raycast3D.HitResult heartHit))
                 {
                     UpdateMiningProgress(local, heartHit);
@@ -874,7 +881,7 @@ namespace Terrarium3D
                     bool isProp = !isPlatform && (ct == TileID.Torches || ct == TileID.Campfire
                         || (ct < Main.tileSolid.Length && !Main.tileSolid[ct]));
                     bool placed = isProp
-                        ? World3D.PlaceProp(h.PlaceTx, h.PlaceTy, h.PlaceZ, ct)
+                        ? World3D.PlaceProp(h.PlaceTx, h.PlaceTy, h.PlaceZ, ct, local.HeldItem.placeStyle, local.direction)
                         : World3D.PlaceBlock(h.PlaceTx, h.PlaceTy, h.PlaceZ, ct);
                     if (placed)
                     {

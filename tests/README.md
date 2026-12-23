@@ -19,6 +19,9 @@ install: `-p:tML=<folder>\`.
 | edit-log | craters and single edits are one `TryGetEditsSince` region; every changed voxel is within it plus the `Influence` constants; `Reset` returns false |
 | packaging | `build.txt` keeps `tests/` out of the mod |
 | bench-fill, bench-crater | ms, reference and current |
+| mesh-faces | every open block face near the crimson chasm is meshed exactly once at every depth (no holes in cave walls) |
+| mesh-bomb | a crater shows in the same frame, rebuilds only chunks around it, and ends equal to a fresh build |
+| bench-walk | main-thread ms per frame of the chunk cache while walking and bombing |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 
@@ -34,7 +37,7 @@ regions; `Set`, `Clear`, `Wall`, `Fill`, `Room`, `Pool` change the world.
 
 ## Not covered
 
-- Anything drawing or reading a GraphicsDevice: renderer meshes, textures, shaders, VFX, HUD.
+- Anything drawing or reading a GraphicsDevice: mesh upload, textures, shaders, VFX, HUD.
 - `WorldGen.KillTile` / `PlaceTile` are stubs (`Headless.cs`): no neighbour
   collapse, multi-tile removal, framing on placement, item drops or dust.
 - Lighting (`AddLight` / `GetColor` throw and are swallowed), sound, liquid flow.

@@ -678,6 +678,13 @@ public static class World3D
     // facingSign: -1 back wall, +1 front wall, 0 centred/scattered.
     public static float GetPropZ(int tx, int ty, ushort tileType, out int facingSign)
     {
+        // A station the player put on HomeZ is drawn where it was put.
+        if (Crafting3D.IsPlacedAtHome(tx, ty))
+        {
+            facingSign = 0;
+            return HomeZ + 0.5f;
+        }
+
         facingSign = 0;
         if (tileType is TileID.ClosedDoor or TileID.OpenDoor or TileID.MinecartTrack
             or TileID.Chandeliers or TileID.HangingLanterns
@@ -930,7 +937,6 @@ public static class World3D
         private readonly float _wx, _wy;
         private int _z0;
         private float _lo, _hi;
-        public readonly bool Ready;
 
         public NoiseColumn(float fx, float fy)
         {
@@ -942,7 +948,6 @@ public static class World3D
             _wy = ty * ty * (3f - 2f * ty);
             _z0 = int.MinValue;
             _lo = _hi = 0f;
-            Ready = true;
         }
 
         public float At(float fz)
@@ -971,6 +976,12 @@ public static class World3D
         }
     }
 
+    // Noise scratch of the column being evaluated, kept out of the Column struct
+    // so a single-voxel query does not zero it. One column is live at a time.
+    private static readonly NoiseColumn[] _noise = new NoiseColumn[7];
+    private const int BroadNoise = 0, TrunkNoise = 1, CanopyNoise = 2, CloudNoise = 3,
+        IslandNoise = 4, ReliefNoise = 5, DetailNoise = 6;
+
     // The voxel rules for one (tx, ty) column. Everything that does not depend
     // on z is computed on first use and kept for the following layers, so the
     // tiles must not change during the column's lifetime.
@@ -982,7 +993,7 @@ public static class World3D
         private bool? _sky, _roomWall, _wet, _vault, _caveOpening, _airNeighbor, _nonHouseWall, _flankOk, _rockOk, _edgeOk;
         private ushort _flank, _rock, _edge, _groundType;
         private int _groundScanned, _groundDy;
-        private NoiseColumn _broad, _trunk, _canopy, _cloud, _island, _relief, _detail;
+        private int _noiseReady; // which _noise slots belong to this column
 
         public Column(int tx, int ty) : this()
         {
@@ -1042,25 +1053,25 @@ public static class World3D
             return mound;
         }
 
-        private float Broad(int z)
+        private float Noise(int slot, float scaleX, float scaleY, float fz, float offsetX = 0f, float offsetY = 0f)
         {
-            if (!_broad.Ready)
-                _broad = new NoiseColumn(tx * 0.08f, ty * 0.08f);
-            return _broad.At(z * 0.08f);
+            if ((_noiseReady & (1 << slot)) == 0)
+            {
+                _noiseReady |= 1 << slot;
+                _noise[slot] = new NoiseColumn(tx * scaleX + offsetX, ty * scaleY + offsetY);
+            }
+            return _noise[slot].At(fz);
         }
+
+        private float Broad(int z) => Noise(BroadNoise, 0.08f, 0.08f, z * 0.08f);
 
         // Two octaves of smooth value noise over (tx, ty, z): a broad shape plus
         // a finer detail whose z frequency is high enough that relief curves into
         // arches, terraced shelves and stalactites instead of straight Z lines.
         private float Relief(int z)
         {
-            if (!_relief.Ready)
-            {
-                _relief = new NoiseColumn(tx * 0.17f, ty * 0.17f);
-                _detail = new NoiseColumn(tx * 0.43f + 37.3f, ty * 0.43f + 11.7f);
-            }
-            float broad = _relief.At(z * 0.23f);
-            float detail = _detail.At(z * 0.55f + 5.1f);
+            float broad = Noise(ReliefNoise, 0.17f, 0.17f, z * 0.23f);
+            float detail = Noise(DetailNoise, 0.43f, 0.43f, z * 0.55f + 5.1f, 37.3f, 11.7f);
             return 0.62f * broad + 0.38f * detail;
         }
 
@@ -1283,9 +1294,7 @@ public static class World3D
             {
                 // Majestic rounded 3D trunk centered on HomeZ (~10-block radius);
                 // underground (ty >= worldSurface) trunks stay sealed by rooms.
-                if (!_trunk.Ready)
-                    _trunk = new NoiseColumn(tx * 0.12f, ty * 0.08f);
-                int radius = 10 + (int)MathF.Floor(_trunk.At(z * 0.12f) * 3f);
+                int radius = 10 + (int)MathF.Floor(Noise(TrunkNoise, 0.12f, 0.08f, z * 0.12f) * 3f);
                 if (fromHome > radius)
                     return false;
             }
@@ -1293,11 +1302,9 @@ public static class World3D
             {
                 // Rounded 3D leaf dome centered on HomeZ: 12-block allowance at
                 // Depth >= 60 (was 6), tapering with low-frequency noise at tips.
-                if (e.Depth < 60 && !_canopy.Ready)
-                    _canopy = new NoiseColumn(tx * 0.09f, ty * 0.09f);
                 int allowance = e.Depth >= 60
                     ? 12 - (int)MathF.Floor(Broad(z) * 4f)
-                    : 6 - (int)MathF.Floor(_canopy.At(z * 0.09f) * 3f);
+                    : 6 - (int)MathF.Floor(Noise(CanopyNoise, 0.09f, 0.09f, z * 0.09f) * 3f);
                 if (fromHome > allowance)
                     return false;
                 if (fromHome >= 4 && Relief(z) > 0.72f)
@@ -1342,11 +1349,9 @@ public static class World3D
                                 + (ch % (uint)Math.Max(1, e.Depth - 2 * cloudMargin));
                         }
                         float u = Math.Clamp((tx - midX) / Math.Max(2f, halfW), -1f, 1f);
-                        if (!_cloud.Ready)
-                            _cloud = new NoiseColumn(tx * 0.2f, ty * 0.2f);
                         float zRad = MathF.Sqrt(Math.Max(0f, 1f - u * u))
                             * Math.Clamp(halfW * 0.85f, 2.5f, 7f)
-                            + (_cloud.At(z * 0.2f) - 0.5f) * 2.2f;
+                            + (Noise(CloudNoise, 0.2f, 0.2f, z * 0.2f) - 0.5f) * 2.2f;
                         if (MathF.Abs(z - cloudCenterZ) > zRad)
                             return false;
                     }
@@ -1354,10 +1359,8 @@ public static class World3D
                     {
                         float u = Math.Clamp((tx - midX) / Math.Max(6f, halfW), -1f, 1f);
                         float baseRad = Math.Clamp(halfW * 0.68f, 9f, 20f);
-                        if (!_island.Ready)
-                            _island = new NoiseColumn(tx * 0.12f, ty * 0.12f);
                         float zRad = MathF.Sqrt(Math.Max(0f, 1f - u * u)) * baseRad
-                            + (_island.At(z * 0.12f) - 0.45f) * 3.0f;
+                            + (Noise(IslandNoise, 0.12f, 0.12f, z * 0.12f) - 0.45f) * 3.0f;
                         // Keep at least 8 deep directly under a Sunplate house.
                         for (int dy = 1; dy <= 2 && ty - dy >= 0; dy++)
                         {
@@ -1606,7 +1609,11 @@ public static class World3D
         {
             long key = Key(tx, ty, z);
             if (z != e.HomeZ && !Overrides.ContainsKey(key))
-                SetOverride(key, column.Voxel(e, z));
+            {
+                ushort voxel = column.Voxel(e, z);
+                // A HomeZ station must not be copied into every layer.
+                SetOverride(key, voxel > 0 && Crafting3D.IsStationTile(voxel - 1) ? (ushort)0 : voxel);
+            }
         }
     }
 
@@ -1794,10 +1801,16 @@ public static class World3D
     // The override persists via ExportOverrides/ImportOverrides; at HomeZ it
     // also writes the vanilla 2D tile when the cell is empty.
     public static bool PlaceProp(int tx, int ty, int z, int tileType)
+        => PlaceProp(tx, ty, z, tileType, 0, 1);
+
+    public static bool PlaceProp(int tx, int ty, int z, int tileType, int style, int direction)
     {
         if (!InBounds(tx, ty, z) || tileType < 0 || tileType > ushort.MaxValue - 1)
             return false;
-        if (IsSolid(tx, ty, z) || TryGetOverride(tx, ty, z, out _))
+        // Stations are multi-tile objects with a style.
+        if (Crafting3D.IsStationTile(tileType))
+            return Crafting3D.Place(tx, ty, z, tileType, style, direction);
+        if (IsSolid(tx, ty, z) || TryGetOverride(tx, ty, z, out _) || Crafting3D.TryFindAt(tx, ty, z, out _))
             return false;
 
         SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));
@@ -1816,6 +1829,13 @@ public static class World3D
             // Sound is best-effort; never break the edit.
         }
         return true;
+    }
+
+    // The anchor cell of a 3D crafting station (see Crafting3D).
+    internal static void SetPropCell(int tx, int ty, int z, int tileType)
+    {
+        SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));
+        RecordSingleEdit(tx, ty);
     }
 
     // Removes a non-solid prop placed by PlaceProp at an exact Z layer.
@@ -1963,7 +1983,7 @@ public static class World3D
     {
         if (!InBounds(tx, ty, z) || tileType < 0 || tileType > ushort.MaxValue - 1)
             return false;
-        if (TryGetTileType(tx, ty, z, out _))
+        if (TryGetTileType(tx, ty, z, out _) || Crafting3D.TryFindAt(tx, ty, z, out _))
             return false;
 
         bool placeTile = z == HomeZ && !Main.tile[tx, ty].HasTile;

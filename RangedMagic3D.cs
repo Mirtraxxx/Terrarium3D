@@ -99,8 +99,7 @@ public static class RangedMagic3D
             || (!potsAndWebsOnly && tt < Main.tileCut.Length && Main.tileCut[tt]);
         if (match)
         {
-            WorldGen.KillTile(tx, ty, noItem: false);
-            World3D.NotifyExternalTileEdit(tx, ty);
+            World3D.EditTiles(tx, ty, () => WorldGen.KillTile(tx, ty, noItem: false));
             return true;
         }
         return false;

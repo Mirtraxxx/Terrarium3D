@@ -333,8 +333,8 @@ public static class Melee3D
             if (dist > 2.2f && Vector3.Dot(to / dist, aim) < 0.55f)
                 continue;
 
-            WorldGen.KillTile(tx, ty, noItem: false);
-            World3D.NotifyExternalTileEdit(tx, ty);
+            int killX = tx, killY = ty; // the loop variables move on
+            World3D.EditTiles(killX, killY, () => WorldGen.KillTile(killX, killY, noItem: false));
             Burst(tilePos, ItemID.CopperBroadsword, 0.7f);
             smashed++;
         }

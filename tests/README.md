@@ -16,7 +16,7 @@ install: `-p:tML=<folder>\`.
 | --- | --- |
 | match, match-config | `FillVoxels`, `TryGetTileType`, `TryGetPlatformType`, `IsSolid`, `GetPropZ` equal `RefWorld3D.cs` |
 | match-edits | the same after mining, placing, props, craters, external edits, save/load |
-| edit-log | each crater is one `TryGetEditsSince` region covering every changed voxel; `Reset` returns false |
+| edit-log | craters and single edits are one `TryGetEditsSince` region; every changed voxel is within it plus the `Influence` constants; `Reset` returns false |
 | packaging | `build.txt` keeps `tests/` out of the mod |
 | bench-fill, bench-crater | ms, reference and current |
 

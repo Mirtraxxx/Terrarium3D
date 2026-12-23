@@ -281,46 +281,93 @@ public static class Checks
         }
     }
 
+    // Every edit is one logged region of the edited tiles, and every voxel it
+    // changes lies within that region widened by World3D's influence constants.
     private static void EditLog()
     {
         Fresh();
-        int home = World3D.HomeZ, depth = World3D.Depth;
-        const int W = 80, H = 80;
-        var before = new ushort[W * H * depth];
-        var after = new ushort[W * H * depth];
-        var regions = new List<World3D.EditRegion>();
-        var overshoot = new List<string>();
+        int home = World3D.HomeZ;
+        var failures = new List<string>();
         foreach (var (name, x, y, z, r) in new[] {
             ("underground", 440, 260, home, 5.6f), ("outer-layer", 440, 230, home + 20, 3.4f),
             ("surface", 30, SyntheticWorld.GroundY(30), home, 5.6f), ("chasm", 137, 140, home, 3.4f),
             ("sky-island", 362, 50, home, 5.6f) })
+            CheckEdit($"crater {name}", x, y, () => World3D.CarveSphereCrater(x, y, z, r) > 0, failures, true);
+
+        // Single blocks: grass surface, both cave mouths, cabin, chasm, trees, sky.
+        var spots = new List<(string Name, int X, int Y)>();
+        foreach (int x in new[] { 9, 30, 58, 69, 70, 72, 74, 76, 80, 118, 320, 452, 455, 458, 470 })
+            for (int dy = -1; dy <= 3; dy++)
+                spots.Add(($"ground{dy:+0;-0;+0}", x, SyntheticWorld.GroundY(x) + dy));
+        foreach (var (x, y) in new[] { (141, 120), (190, 106), (199, 94), (230, 156), (275, 108), (100, 215),
+            (362, 46), (358, 36), (350, 43), (340, 46), (415, 36), (447, 52) })
+            spots.Add(("feature", x, y));
+        foreach (var (kind, x, y) in spots)
         {
-            World3D.FillVoxels(x - W / 2, y - H / 2, W, H, before);
-            int version = World3D.Version;
-            Assert(World3D.CarveSphereCrater(x, y, z, r) > 0, $"{name}: nothing carved");
-            regions.Clear();
-            Assert(World3D.TryGetEditsSince(version, regions), $"{name}: TryGetEditsSince returned false");
-            Assert(regions.Count == 1, $"{name}: {regions.Count} regions, expected 1");
-            World3D.FillVoxels(x - W / 2, y - H / 2, W, H, after);
-            var g = regions[0];
-            int changed = 0, outside = 0, margin = 0;
-            for (int i = 0; i < before.Length; i++)
-            {
-                if (before[i] == after[i]) continue;
-                changed++;
-                int tx = x - W / 2 + i / depth % W, ty = y - H / 2 + i / depth / W;
-                int m = Math.Max(Math.Max(g.MinTx - tx, tx - g.MaxTx), Math.Max(g.MinTy - ty, ty - g.MaxTy));
-                if (m > 0) { outside++; margin = Math.Max(margin, m); }
-            }
-            Assert(changed > 0, $"{name}: no voxel changed");
-            if (outside > 0)
-                overshoot.Add($"{name}: {outside}/{changed} changed voxels outside the region, up to {margin} tiles");
+            string at = $"{kind} {x},{y}";
+            CheckEdit($"mine {at}", x, y, () => World3D.MineBlock(x, y, home), failures);
+            CheckEdit($"place {at}", x, y, () => World3D.PlaceBlock(x, y, home, TileID.Stone), failures);
+            CheckEdit($"mine outer {at}", x, y, () => World3D.MineBlock(x, y, home + 7), failures);
+            // The same spot edited by the game itself.
+            CheckEdit($"external clear {at}", x, y, () => External(x, y, () => SyntheticWorld.Clear(x, y)), failures);
+            CheckEdit($"external set {at}", x, y, () => External(x, y, () => SyntheticWorld.Set(x, y, TileID.Dirt)), failures);
+            CheckEdit($"external wall {at}", x, y, () => External(x, y, () => SyntheticWorld.Wall(x, y, WallID.Stone)), failures);
         }
+
         int v = World3D.Version;
         World3D.Reset();
-        regions.Clear();
-        Assert(!World3D.TryGetEditsSince(v, regions), "TryGetEditsSince must return false after Reset");
-        Assert(overshoot.Count == 0, string.Join("; ", overshoot));
+        Assert(!World3D.TryGetEditsSince(v, new List<World3D.EditRegion>()),
+            "TryGetEditsSince must return false after Reset");
+        Assert(failures.Count == 0, $"{failures.Count} edits: " + string.Join("; ", failures.Take(5)));
+    }
+
+    private static bool External(int x, int y, Action change)
+    {
+        change();
+        World3D.NotifyExternalTileEdit(x, y);
+        return true;
+    }
+
+    private static void CheckEdit(string name, int x, int y, Func<bool> edit, List<string> failures,
+        bool mustChange = false)
+    {
+        // Wider and taller than the sky influence plus the largest crater.
+        const int W = 120, H = 60;
+        int depth = World3D.Depth, x0 = x - W / 2, y0 = y - H / 2;
+        var before = new ushort[W * H * depth];
+        var after = new ushort[W * H * depth];
+        World3D.FillVoxels(x0, y0, W, H, before);
+        int version = World3D.Version;
+        bool applied = edit();
+        Assert(applied || !mustChange, $"{name}: nothing edited");
+        var regions = new List<World3D.EditRegion>();
+        Assert(World3D.TryGetEditsSince(version, regions), $"{name}: TryGetEditsSince returned false");
+        Assert(regions.Count == (applied ? 1 : 0), $"{name}: {regions.Count} regions");
+        World3D.FillVoxels(x0, y0, W, H, after);
+        int changed = 0, outside = 0;
+        string first = null;
+        for (int i = 0; i < before.Length; i++)
+        {
+            if (before[i] == after[i]) continue;
+            changed++;
+            int tx = x0 + i / depth % W, ty = y0 + i / depth / W;
+            if (applied && Within(regions[0], tx, ty)) continue;
+            outside++;
+            first ??= $"{tx},{ty},{i % depth}";
+        }
+        Assert(changed > 0 || !mustChange, $"{name}: no voxel changed");
+        if (outside > 0)
+            failures.Add($"{name}: {outside}/{changed} changed voxels out of reach, first {first}");
+    }
+
+    private static bool Within(World3D.EditRegion g, int tx, int ty)
+    {
+        bool sky = ty < Math.Max(Math.Max(40, Main.spawnTileY - 55), (int)Main.worldSurface - 25);
+        int reachX = sky ? World3D.SkyInfluenceX : World3D.InfluenceX;
+        int up = sky ? World3D.SkyInfluenceUp : World3D.InfluenceUp;
+        int down = sky ? World3D.SkyInfluenceDown : World3D.InfluenceDown;
+        return tx >= g.MinTx - reachX && tx <= g.MaxTx + reachX
+            && ty >= g.MinTy - up && ty <= g.MaxTy + down;
     }
 
     // tModLoader's own build.txt parser must ignore everything under tests/.

@@ -25,6 +25,7 @@ install: `-p:tML=<folder>\`.
 | old-man | the Old Man stands at the dungeon door on clear ground, is back there when the player returns, and leaves after the curse |
 | open-door | opening a door clears only the doorway; the walls beside it in depth stay, whichever way it swings |
 | mod-windows | an open Cheat Sheet window counts as UI, so the mouse is released; a closed or closing one does not |
+| mesh-palms | palms are drawn with vanilla's frames, lean and crown, scattered over the depth, and an axe fells them where they are drawn |
 | bench-walk | main-thread ms per frame of the chunk cache while walking and bombing |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.

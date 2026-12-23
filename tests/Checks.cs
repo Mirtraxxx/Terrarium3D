@@ -25,6 +25,7 @@ public static class Checks
         ("mesh-faces", RendererChecks.MeshFaces),
         ("mesh-bomb", RendererChecks.MeshBomb),
         ("mesh-stations", RendererChecks.MeshStations),
+        ("mesh-palms", RendererChecks.MeshPalms),
         ("bench-walk", RendererChecks.BenchWalk),
         ("liquid", LiquidChecks.Incremental),
         ("bench-liquid", LiquidChecks.Bench),

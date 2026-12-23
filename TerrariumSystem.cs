@@ -1580,8 +1580,8 @@ namespace Terrarium3D
             }
         }
 
-        // Chop a real Terraria tree (TileID.Trees) on the HomeZ layer when an
-        // axe is held and a tree sits inside the look cone within reach.
+        // Chop a real Terraria tree where it is drawn when an axe is held
+        // and a tree sits inside the look cone within reach.
         private bool TryChopTree(Vector3 eye, Vector3 dir)
         {
             const float reach = 6.5f;
@@ -1600,9 +1600,10 @@ namespace Terrarium3D
                     if (ty < 0 || ty >= Main.maxTilesY)
                         continue;
                     Tile tile = Main.tile[tx, ty];
-                    if (!tile.HasTile || tile.TileType != TileID.Trees)
+                    if (!tile.HasTile || !World3D.IsTree(tile.TileType))
                         continue;
-                    Vector3 to = new Vector3(tx + 0.5f, -(ty + 0.5f), World3D.GetPropZ(tx, ty, TileID.Trees)) - eye;
+                    Vector3 to = new Vector3(tx + 0.5f + World3D.TreeLean(tx, ty), -(ty + 0.5f),
+                        World3D.GetPropZ(tx, ty, tile.TileType)) - eye;
                     float dist = to.Length();
                     if (dist > reach || dist < 0.001f)
                         continue;
@@ -1636,8 +1637,11 @@ namespace Terrarium3D
                 return true;
             }
             _treeChopHits = 0;
-            float treeZ = World3D.GetPropZ(bestTx, bestTy, TileID.Trees);
-            Item3D.RecordDropHint(bestTx + 0.5f, -bestTy - 0.5f, treeZ);
+            // The whole tree above the cut drops, and a hint only reaches a few tiles.
+            ushort treeType = Main.tile[bestTx, bestTy].TileType;
+            float treeZ = World3D.GetPropZ(bestTx, bestTy, treeType);
+            for (int y = bestTy; y >= 0 && Main.tile[bestTx, y].HasTile && Main.tile[bestTx, y].TileType == treeType; y -= 3)
+                Item3D.RecordDropHint(bestTx + 0.5f, -y - 0.5f, treeZ);
             World3D.EditTiles(bestTx, bestTy, () => WorldGen.KillTile(bestTx, bestTy, noItem: false));
             SoundEngine.PlaySound(SoundID.Dig);
             _mineCooldown = 0.22f;

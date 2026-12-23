@@ -35,9 +35,10 @@ install: `-p:tML=<folder>\`.
 | mesh-palms | palms are drawn with vanilla's frames, lean and crown, scattered over the depth, and an axe fells them where they are drawn |
 | bench-walk | main-thread ms per frame of the chunk cache while walking and bombing |
 | hell | Hell is a vast volcanic cavern open at HomeZ ± 40 and sealed at the z edges, ruined towers stand alone (interior ± 10, shell ± 11), lava spans the depth, and HomeZ matches vanilla |
-| sky-islands | round sky islands: watertight bowl water, HomeZ fidelity, house pavilion, dig/save-load stability, z-aware swimming |
+| sky-islands | round sky islands: watertight bowl water, HomeZ fidelity, house pavilion (DiscWall ± 6 and door jambs ± 2..6 all Sunplate, zero Stone), dig/save-load stability, z-aware swimming |
 | ocean | Ocean seabed varies in 3D relief at shoreline and deep floor, deep water stays open across the depth, HomeZ +/- 1 matches vanilla, no underwater air pockets, liquid cached == full, inland pools untouched |
 | liquid-range | water at dx 120 / dy 80, 8-tile walk cached == full, pools 128 apart do not alias, cache tables are powers of two with headroom |
+| breath-3d | breath/wet follow 3D position: HomeZ water does not drain breath at HomeZ + 20, off-HomeZ bowl water does |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 

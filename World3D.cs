@@ -466,6 +466,14 @@ public static class World3D
         if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
             return false;
         Tile t = Main.tile[tx, ty];
+        // DiscWall (sky houses) always seals with Sunplate, never Stone:
+        // the 1-tile neighbour scan below would otherwise fall back to Stone
+        // on interior tiles far from any Sunplate block.
+        if (t.WallType == WallID.DiscWall)
+        {
+            flankType = TileID.Sunplate;
+            return true;
+        }
         if (IsLivingWall(t.WallType))
         {
             flankType = TileID.LivingWood;
@@ -1413,11 +1421,8 @@ public static class World3D
                 {
                     if (t.WallType == WallID.DiscWall && Math.Abs(z - HomeZ) == 6)
                     {
-                        if (Flank(out ushort skyFlank))
-                        {
-                            tileType = skyFlank;
-                            return true;
-                        }
+                        // Always Sunplate (never Stone): TryRoomFlankType would
+                        // fall back to Stone on interior tiles far from Sunplate.
                         tileType = TileID.Sunplate;
                         return true;
                     }
@@ -1632,6 +1637,17 @@ public static class World3D
                 }
                 if (ty >= e.Underworld && fromHome > e.HellShellHalf)
                     return false;
+                // Sky houses (DiscWall / sky zone): Sunplate jambs only within
+                // HomeZ ± 6, matching the Sunplate pavilion shell; air beyond.
+                if (t.WallType == WallID.DiscWall || Sky(e))
+                {
+                    if (fromHome <= 6)
+                    {
+                        tileType = TileID.Sunplate;
+                        return true;
+                    }
+                    return false;
+                }
                 if (ty >= e.Surface || (t.WallType != WallID.None && !Main.wallHouse[t.WallType]))
                 {
                     if (Flank(out ushort jamb))

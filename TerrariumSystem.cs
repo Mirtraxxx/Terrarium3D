@@ -674,6 +674,8 @@ namespace Terrarium3D
                 Liquid3D.UpdatePlayerLiquid(dt, Player, jump);
             PlayerBillboard3D.Tick(Player, local.HeldItem, ridingCart || Mount3D.IsRiding);
             Player.SyncToTerraria(local);
+            if (!SandboxHooks.GodMode)
+                Liquid3D.UpdatePlayerBreath(local, Player);
             Enemy3D.Update(dt, Player);
             if (!ridingCart)
                 Footsteps3D.Update(dt, Player, sprint);

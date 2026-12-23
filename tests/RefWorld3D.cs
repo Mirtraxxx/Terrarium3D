@@ -458,6 +458,14 @@ public static class RefWorld3D
         if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
             return false;
         Tile t = Main.tile[tx, ty];
+        // DiscWall (sky houses) always seals with Sunplate, never Stone:
+        // the 1-tile neighbour scan below would otherwise fall back to Stone
+        // on interior tiles far from any Sunplate block.
+        if (t.WallType == WallID.DiscWall)
+        {
+            flankType = TileID.Sunplate;
+            return true;
+        }
         if (IsLivingWall(t.WallType))
         {
             flankType = TileID.LivingWood;
@@ -914,11 +922,8 @@ public static class RefWorld3D
             {
                 if (t.WallType == WallID.DiscWall && Math.Abs(z - HomeZ) == 6)
                 {
-                    if (TryRoomFlankType(tx, ty, out ushort skyFlank))
-                    {
-                        tileType = skyFlank;
-                        return true;
-                    }
+                    // Always Sunplate (never Stone): TryRoomFlankType would
+                    // fall back to Stone on interior tiles far from Sunplate.
                     tileType = TileID.Sunplate;
                     return true;
                 }
@@ -1148,15 +1153,28 @@ public static class RefWorld3D
         // ClosedDoor: solid only at the doorway (HomeZ +/- 1). Flanks get
         // solid jambs inside rooms; on the surface they stay open so the
         // visible door model lines up with the collision.
-        if (type == TileID.ClosedDoor)
+        if (type == TileID.ClosedDoor || type == TileID.OpenDoor)
         {
             if (Math.Abs(z - HomeZ) <= 1)
             {
+                if (type == TileID.OpenDoor)
+                    return false;
                 tileType = type;
                 return true;
             }
             if (ty >= UnderworldY && Math.Abs(z - HomeZ) > HellShellHalf)
                 return false;
+            // Sky houses (DiscWall / sky zone): Sunplate jambs only within
+            // HomeZ ± 6, matching the Sunplate pavilion shell; air beyond.
+            if (t.WallType == WallID.DiscWall || IsSkyZone(tx, ty))
+            {
+                if (Math.Abs(z - HomeZ) <= 6)
+                {
+                    tileType = TileID.Sunplate;
+                    return true;
+                }
+                return false;
+            }
             if (ty >= (int)Main.worldSurface || (t.WallType != WallID.None && !Main.wallHouse[t.WallType]))
             {
                 if (TryRoomFlankType(tx, ty, out ushort jamb))

@@ -96,6 +96,62 @@ public static class LiquidChecks
         Console.WriteLine("  distant, walk and alias pools: cached == full, all pools meshed");
     }
 
+    // Breath follows 3D position, not the hidden HomeZ slice: water on HomeZ
+    // must not drain breath at HomeZ + 20, and off-HomeZ bowl water must.
+    public static void Breath3D()
+    {
+        const int cx = 42, top = 24, half = 22;
+        SyntheticWorld.Build();
+        for (int x = cx - half; x <= cx + half; x++)
+        {
+            int depth = (int)Math.Round(11 * Math.Sqrt(Math.Max(0, 1 - Math.Pow((x - cx) / (double)half, 2))));
+            for (int y = top; y <= top + depth; y++)
+                SyntheticWorld.Set(x, y, y == top ? TileID.Grass : y < top + depth - 2 ? TileID.Dirt : TileID.Cloud);
+        }
+        SyntheticWorld.Pool(cx - 10, top, cx + 10, top + 2, LiquidID.Water);
+        SkyIsland3D.Reset();
+        World3D.Reset();
+        Liquid3D.Reset();
+        SkyIsland3D.EnsureBuilt();
+        SandboxHooks.GodMode = false;
+        int home = World3D.HomeZ;
+        Player local = (Player)RuntimeHelpers.GetUninitializedObject(typeof(Player));
+        local.breathMax = 300;
+        local.gills = false;
+        local.accMerman = false;
+
+        // 1. Same (x, y) as the HomeZ pool, 20 layers off HomeZ: dry 3D air.
+        local.breath = local.breathMax;
+        local.breathCD = 0;
+        local.wet = true; // vanilla would keep this from the HomeZ water
+        var dry = new Player3D { Position = new Vector3(cx + 0.5f, -(top + 1) + 0.5f, home + 20 + 0.5f) };
+        for (int i = 0; i < 60; i++)
+            Liquid3D.UpdatePlayerBreath(local, dry);
+        Checks.Assert(!local.wet, "breath-3d: wet at HomeZ + 20 over HomeZ water");
+        Checks.Assert(local.breath == local.breathMax,
+            $"breath-3d: breath drained in mid-air ({local.breath} != {local.breathMax})");
+
+        // 2. Head submerged in off-HomeZ bowl water (HomeZ may be dry there).
+        int waterZ = -1;
+        for (int z = home - 6; z <= home + 6; z++)
+            if (z != home && SkyIsland3D.TryGetWater(cx, top, z, out _, out _))
+            {
+                waterZ = z;
+                break;
+            }
+        Checks.Assert(waterZ >= 0, "breath-3d: no off-HomeZ bowl water near HomeZ");
+        local.breath = local.breathMax;
+        local.breathCD = 0;
+        local.wet = false;
+        var submerged = new Player3D { Position = new Vector3(cx + 0.5f, -(top + 3) + 0.5f, waterZ + 0.5f) };
+        Checks.Assert(Liquid3D.IsHeadSubmerged(submerged, out _), "breath-3d: head not submerged in bowl water");
+        for (int i = 0; i < 60; i++)
+            Liquid3D.UpdatePlayerBreath(local, submerged);
+        Checks.Assert(local.wet, "breath-3d: not wet in off-HomeZ bowl water");
+        Checks.Assert(local.breath < local.breathMax,
+            $"breath-3d: breath did not drain in 3D water ({local.breath})");
+    }
+
     private static int Const(string name) => (int)typeof(Liquid3D).GetField(name, Any).GetValue(null);
 
     private static void FreshWorld()

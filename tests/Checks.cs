@@ -30,6 +30,7 @@ public static class Checks
         ("craft-stations", CraftingChecks.Stations),
         ("craft-legacy", CraftingChecks.LegacyProps),
         ("craft-mining", CraftingChecks.Mining),
+        ("place-consumes", CraftingChecks.PlacingConsumes),
         ("craft-hidden-player", CraftingChecks.HiddenPlayerStaysPut),
         ("flight-vanilla", MovementChecks.FlightMatchesVanilla),
         ("boots-vanilla", MovementChecks.BootsMatchVanilla),

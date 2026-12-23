@@ -201,6 +201,49 @@ internal static class CraftingChecks
         finally { Main.playerInventory = false; }
     }
 
+    // Placing uses up one item; removing the voxel by hand or by bomb, also
+    // after save/load, gives that same item back exactly once.
+    public static void PlacingConsumes()
+    {
+        Player player = Setup(out int floor);
+        Placing3D.Reset();
+        for (int i = 0; i < Main.item.Length; i++)
+            Main.item[i] = new Item();
+        int z = World3D.HomeZ + 20, y = floor - 1;
+        int Dropped(int type) => Main.item.Where(i => i.active && i.type == type).Sum(i => i.stack);
+        // Built by hand: SetDefaults needs loaded mods.
+        Item Hold(int type, int tile, int style, int stack) => player.inventory[0] = new Item
+        { type = type, createTile = tile, placeStyle = style, stack = stack, maxStack = 9999, consumable = true };
+
+        Item stone = Hold(ItemID.StoneBlock, TileID.Stone, 0, 2);
+        Checks.Assert(Placing3D.Place(player, stone, 120, y, z) && stone.stack == 1, "stone not consumed");
+        Checks.Assert(!Placing3D.Place(player, stone, 120, y, z) && stone.stack == 1, "a refused placement consumed stone");
+        Checks.Assert(Placing3D.Place(player, stone, 124, y, z) && stone.IsAir, "last stone not consumed");
+        Checks.Assert(World3D.MineBlock(120, y, z) && Dropped(ItemID.StoneBlock) == 1, "mined stone not returned");
+        World3D.CarveSphereCrater(124, y, z, 0.5f);
+        Checks.Assert(Dropped(ItemID.StoneBlock) == 2, "bombed stone not returned");
+
+        // Blocks nobody placed drop on every layer too, with vanilla's drop.
+        int natural = z + 5;
+        Checks.Assert(World3D.MineBlock(120, floor + 1, natural) && Dropped(ItemID.StoneBlock) == 3, "natural stone gave nothing");
+        World3D.PlaceBlock(120, y, z, TileID.Grass);
+        Checks.Assert(World3D.MineBlock(120, y, z) && Dropped(ItemID.DirtBlock) == 1, "grass did not drop dirt");
+        int stoneBefore = Dropped(ItemID.StoneBlock);
+        int carved = World3D.CarveSphereCrater(140, floor + 2, World3D.HomeZ + 30, 1.5f);
+        Checks.Assert(carved > 1 && Dropped(ItemID.StoneBlock) == stoneBefore + carved, "bombed natural stone lost");
+
+        Item torch = Hold(ItemID.IceTorch, TileID.Torches, 9, 1);
+        Checks.Assert(Placing3D.Place(player, torch, 128, y, z) && torch.IsAir, "torch not consumed");
+        var tag = new Terraria.ModLoader.IO.TagCompound();
+        Placing3D.Save(tag);
+        Placing3D.Reset();
+        Placing3D.Load(tag);
+        Checks.Assert(World3D.MineOverrideProp(128, y, z) && Dropped(ItemID.IceTorch) == 1, "ice torch not returned");
+
+        Item bench = Hold(ItemID.WorkBench, TileID.WorkBenches, 0, 1);
+        Checks.Assert(Placing3D.Place(player, bench, 130, y, z) && bench.IsAir, "workbench not consumed");
+    }
+
     public static void HiddenPlayerStaysPut()
     {
         Player player = Setup(out int floor);

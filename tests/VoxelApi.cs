@@ -34,7 +34,7 @@ public sealed record VoxelApi(
         });
 
     public static readonly VoxelApi Current = new(
-        World3D.FillVoxels, World3D.MineBlock, World3D.MinePlatform, World3D.PlaceBlock,
+        World3D.FillVoxels, World3D.MineBlock, World3D.MinePlatform, (x, y, z, t) => World3D.PlaceBlock(x, y, z, t),
         World3D.PlaceProp, World3D.MineOverrideProp, World3D.CarveSphereCrater,
         World3D.CollectNearbyLightProps,
         World3D.NotifyExternalTileEdit, World3D.NotifyExternalTileEdits,

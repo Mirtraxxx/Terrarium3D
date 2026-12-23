@@ -1618,12 +1618,13 @@ public static class World3D
     }
 
     // Removes one voxel (and, at HomeZ, its 2D tile) and records the edit.
-    private static void KillVoxel(int tx, int ty, int z)
+    private static void KillVoxel(int tx, int ty, int z, int tileType)
     {
         bool killTile = z == HomeZ && Main.tile[tx, ty].HasTile;
         if (killTile)
             SnapshotOtherLayers(tx, ty);
 
+        Placing3D.Drop(tx, ty, z, killTile ? -1 : tileType);
         SetOverride(Key(tx, ty, z), 0);
 
         if (killTile)
@@ -1702,10 +1703,10 @@ public static class World3D
     // Mines a platform voxel (MineBlock skips solidTop tiles).
     public static bool MinePlatform(int tx, int ty, int z)
     {
-        if (!TryGetPlatformType(tx, ty, z, out _))
+        if (!TryGetPlatformType(tx, ty, z, out ushort type))
             return false;
 
-        KillVoxel(tx, ty, z);
+        KillVoxel(tx, ty, z, type);
 
         try
         {
@@ -1750,10 +1751,10 @@ public static class World3D
     {
         if (!InBounds(tx, ty, z))
             return false;
-        if (!TryGetTileType(tx, ty, z, out _))
+        if (!TryGetTileType(tx, ty, z, out ushort type))
             return false;
 
-        KillVoxel(tx, ty, z);
+        KillVoxel(tx, ty, z, type);
 
         try
         {
@@ -1816,7 +1817,7 @@ public static class World3D
         SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));
 
         if (z == HomeZ && !Main.tile[tx, ty].HasTile)
-            EditVoxelTile(tx, ty, () => WorldGen.PlaceTile(tx, ty, tileType, forced: true));
+            EditVoxelTile(tx, ty, () => WorldGen.PlaceTile(tx, ty, tileType, forced: true, style: style));
         else
             RecordSingleEdit(tx, ty);
 
@@ -1848,9 +1849,12 @@ public static class World3D
         if (Main.tileSolid[type] && !Main.tileSolidTop[type])
             return false;
 
+        // Crafting3D drops its stations itself.
+        bool killTile = z == HomeZ && Main.tile[tx, ty].HasTile;
+        Placing3D.Drop(tx, ty, z, killTile || Crafting3D.IsStationTile(type) ? -1 : type);
         SetOverride(Key(tx, ty, z), 0);
 
-        if (z == HomeZ && Main.tile[tx, ty].HasTile)
+        if (killTile)
             EditVoxelTile(tx, ty, () => WorldGen.KillTile(tx, ty, noItem: false));
         else
             RecordSingleEdit(tx, ty);
@@ -1916,6 +1920,7 @@ public static class World3D
     {
         Env e = ReadEnv();
         int carved = 0;
+        var drops = new Dictionary<int, int>(); // one stack per item: Main.item has 400 slots
         for (int tx = cx - r; tx <= cx + r; tx++)
         {
             for (int ty = cy - r; ty <= cy + r; ty++)
@@ -1951,6 +1956,9 @@ public static class World3D
                     if (voxel == 0)
                         continue;
                     carved++;
+                    bool vanillaDrops = z == e.HomeZ && Main.tile[tx, ty].HasTile;
+                    var (item, stack) = Placing3D.Take(tx, ty, z, vanillaDrops ? -1 : voxel - 1);
+                    drops[item] = drops.GetValueOrDefault(item) + stack;
                     if (z == e.HomeZ && Main.tile[tx, ty].HasTile)
                     {
                         // Every other layer is stored before the tile dies, so
@@ -1976,10 +1984,12 @@ public static class World3D
                 }
             }
         }
+        foreach (var (item, stack) in drops)
+            Placing3D.Spawn(cx, cy, item, stack);
         return carved;
     }
 
-    public static bool PlaceBlock(int tx, int ty, int z, int tileType)
+    public static bool PlaceBlock(int tx, int ty, int z, int tileType, int style = 0)
     {
         if (!InBounds(tx, ty, z) || tileType < 0 || tileType > ushort.MaxValue - 1)
             return false;
@@ -1990,12 +2000,13 @@ public static class World3D
         if (placeTile)
             SnapshotOtherLayers(tx, ty);
 
+        Placing3D.Drop(tx, ty, z, -1); // a torch or other prop this block replaces
         SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));
 
         if (placeTile)
             EditVoxelTile(tx, ty, () =>
             {
-                WorldGen.PlaceTile(tx, ty, tileType, forced: true);
+                WorldGen.PlaceTile(tx, ty, tileType, forced: true, style: style);
                 WorldGen.SquareTileFrame(tx, ty);
             });
         else

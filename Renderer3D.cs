@@ -21,10 +21,10 @@ namespace Terrarium3D
     public sealed class Renderer3D : IDisposable
     {
         private const float GlassTileRepeat = 8f; // glass texture covers 8 tiles
-        // Long-range view: 320 tiles wide, 208 tall. X-strip chunks keep
+        // Long-range view: 360 tiles wide, 224 tall. X-strip chunks keep
         // distant terrain cached while only entering chunks are built.
-        private const int ViewRadiusX = 160;
-        private const int ViewRadiusY = 104;
+        private const int ViewRadiusX = 180;
+        private const int ViewRadiusY = 112;
         private const int ChunkWidth = 16;
         private const int ChunkHeight = 32;
         // Voxel grids carry one extra tile per side for face exposure and AO.
@@ -436,7 +436,7 @@ namespace Terrarium3D
                     _effect.FogStart, _effect.FogEnd, _effect.FogColor);
 
                 // Crystal-clear 3D water, lava, honey, and shimmer volumes.
-                Liquid3D.DrawWorldLiquids(gd, _effect.View, _effect.Projection, player, diorama, _underground);
+                Liquid3D.DrawWorldLiquids(gd, _effect.View, _effect.Projection, player, diorama, _underground, fogStart, fogEnd, fogVec);
 
                 // Glass walls at z = 0 and z = Depth.
                 if (TerrariumConfig.Instance?.ShowGlassWalls == true)
@@ -1288,7 +1288,7 @@ namespace Terrarium3D
             _work.Clear();
             foreach (var chunk in _chunks.Values)
             {
-                if (chunk.HasMesh && chunk.IsDistant && chunk.Job == null && DistanceSquared(chunk) <= 72 * 72)
+                if (chunk.HasMesh && chunk.IsDistant && chunk.Job == null && DistanceSquared(chunk) <= 84 * 84)
                     chunk.NeedsMesh = true;
                 if (!chunk.NeedsMesh && chunk.Stale.IsEmpty)
                     continue;
@@ -1489,7 +1489,7 @@ namespace Terrarium3D
             chunk.NeedsMesh = false;
             int depth = World3D.Depth;
             int fromX = chunk.ChunkX * ChunkWidth + ChunkWidth / 2 - px, fromY = chunk.YBand * ChunkHeight + ChunkHeight / 2 - py;
-            bool distant = fromX * fromX + fromY * fromY > 88 * 88;
+            bool distant = fromX * fromX + fromY * fromY > 104 * 104;
             bool underground = _underground;
             Texture2D crown = _crown, biomeBg = _biomeBg;
             mesh.Owner = chunk;

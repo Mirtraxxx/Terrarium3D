@@ -66,8 +66,10 @@ public static class Liquid3D
     // tiles that are new or near a change. A column depends on tiles around it
     // (rim hills, cave mouths, arches); a sky island depends on its whole span.
     // EditMargin is how far outside an edited tile derived voxels can change.
-    private const int ColumnsWide = 128, ColumnsHigh = 64; // window 113x61 plus neighbours
-    private const int SeenWide = 256, SeenHigh = 128;      // window plus dependency margin
+    // Match Renderer3D.ViewRadiusX/Y: water must reach as far as terrain.
+    internal const int LiquidRadiusX = 180, LiquidRadiusY = 112;
+    private const int ColumnsWide = 512, ColumnsHigh = 256; // window 361x225 plus neighbours
+    private const int SeenWide = 512, SeenHigh = 512;      // window plus dependency margin
     private const int EditMargin = 12, WetReach = 2, SkyReach = 46;
 
     private struct Column
@@ -225,8 +227,8 @@ public static class Liquid3D
     private static ulong LiquidHash(int cx, int cy)
     {
         ulong hash = 0;
-        for (int y = Math.Max(0, cy - 30); y <= Math.Min(Main.maxTilesY - 1, cy + 30); y++)
-        for (int x = Math.Max(0, cx - 56); x <= Math.Min(Main.maxTilesX - 1, cx + 56); x++)
+        for (int y = Math.Max(0, cy - LiquidRadiusY); y <= Math.Min(Main.maxTilesY - 1, cy + LiquidRadiusY); y++)
+        for (int x = Math.Max(0, cx - LiquidRadiusX); x <= Math.Min(Main.maxTilesX - 1, cx + LiquidRadiusX); x++)
         {
             Tile t = Main.tile[x, y];
             if (t.LiquidAmount == 0)
@@ -297,8 +299,8 @@ public static class Liquid3D
     // Drops the cached columns an edit of these tiles can have changed.
     private static void InvalidateAround(int cx, int cy, int minTx, int minTy, int maxTx, int maxTy)
     {
-        for (int y = Math.Max(minTy - EditMargin, cy - 31); y <= Math.Min(maxTy + EditMargin, cy + 31); y++)
-        for (int x = Math.Max(minTx - EditMargin, cx - 57); x <= Math.Min(maxTx + EditMargin, cx + 57); x++)
+        for (int y = Math.Max(minTy - EditMargin, cy - (LiquidRadiusY + 1)); y <= Math.Min(maxTy + EditMargin, cy + (LiquidRadiusY + 1)); y++)
+        for (int x = Math.Max(minTx - EditMargin, cx - (LiquidRadiusX + 1)); x <= Math.Min(maxTx + EditMargin, cx + (LiquidRadiusX + 1)); x++)
             Invalidate(x, y, false);
         InvalidateSky(minTx, minTy, maxTx, maxTy);
     }
@@ -334,7 +336,7 @@ public static class Liquid3D
         // Terraria changes tiles without logging them (liquid, grass, doors), so
         // compare everything a cached column can depend on with the last rebuild.
         _changed.Clear();
-        int spanX = 57 + SkyReach, spanY = 31 + EditMargin;
+        int spanX = LiquidRadiusX + 1 + SkyReach, spanY = LiquidRadiusY + 1 + EditMargin;
         for (int y = Math.Max(0, cy - spanY); y <= Math.Min(Main.maxTilesY - 1, cy + spanY); y++)
         for (int x = Math.Max(0, cx - spanX); x <= Math.Min(Main.maxTilesX - 1, cx + spanX); x++)
         {
@@ -366,8 +368,8 @@ public static class Liquid3D
             InvalidateSky(x, y, x, y);
         }
 
-        int minX = Math.Max(0, cx - 56), maxX = Math.Min(Main.maxTilesX - 1, cx + 56);
-        int minY = Math.Max(0, cy - 30), maxY = Math.Min(Main.maxTilesY - 1, cy + 30);
+        int minX = Math.Max(0, cx - LiquidRadiusX), maxX = Math.Min(Main.maxTilesX - 1, cx + LiquidRadiusX);
+        int minY = Math.Max(0, cy - LiquidRadiusY), maxY = Math.Min(Main.maxTilesY - 1, cy + LiquidRadiusY);
         for (int y = minY; y <= maxY; y++)
         for (int x = minX; x <= maxX; x++)
         {
@@ -487,8 +489,8 @@ public static class Liquid3D
         Molten.Clear();
         Color water = WaterColor(Main.LocalPlayer);
         ulong hash = 0;
-        for (int y = Math.Max(0, cy - 30); y <= Math.Min(Main.maxTilesY - 1, cy + 30); y++)
-        for (int x = Math.Max(0, cx - 56); x <= Math.Min(Main.maxTilesX - 1, cx + 56); x++)
+        for (int y = Math.Max(0, cy - LiquidRadiusY); y <= Math.Min(Main.maxTilesY - 1, cy + LiquidRadiusY); y++)
+        for (int x = Math.Max(0, cx - LiquidRadiusX); x <= Math.Min(Main.maxTilesX - 1, cx + LiquidRadiusX); x++)
         {
             Tile t = Main.tile[x, y];
             bool island = SkyIsland3D.IsInsideIsland(x, y);
@@ -715,7 +717,7 @@ public static class Liquid3D
         return texture;
     }
 
-    public static void DrawWorldLiquids(GraphicsDevice gd, Matrix view, Matrix projection, Player3D player, bool diorama, bool underground)
+    public static void DrawWorldLiquids(GraphicsDevice gd, Matrix view, Matrix projection, Player3D player, bool diorama, bool underground, float fogStart, float fogEnd, Vector3 fogColor)
     {
         int x = (int)MathF.Floor(player.Position.X);
         int y = (int)MathF.Floor(-player.Position.Y);
@@ -765,6 +767,10 @@ public static class Liquid3D
             gd.SamplerStates[0] = SamplerState.PointWrap;
             effect.View = view;
             effect.Projection = projection;
+            effect.FogEnabled = true;
+            effect.FogStart = fogStart;
+            effect.FogEnd = fogEnd;
+            effect.FogColor = fogColor;
             float time = Main.GlobalTimeWrappedHourly;
             gd.Textures[0] = null; // SetData must not hit a bound texture
             Scroll(magma, magmaPixels, ref magmaScroll, time * 0.6f);

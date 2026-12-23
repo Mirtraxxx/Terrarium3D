@@ -40,6 +40,109 @@ public static class LiquidChecks
         Console.WriteLine($"  {full.Count} steps equal, {liquid} with liquid, {skipped} edits skipped");
     }
 
+    // Water must reach terrain view distance (dx 120 / dy 80, beyond the old
+    // 56 / 30 cutoff), survive 8-tile walks cached == full, and not alias
+    // pools 128 tiles apart in the column cache.
+    public static void Range()
+    {
+        int radiusX = Const("LiquidRadiusX"), radiusY = Const("LiquidRadiusY");
+        int viewX = (int)typeof(Renderer3D).GetField("ViewRadiusX", Any).GetValue(null);
+        int viewY = (int)typeof(Renderer3D).GetField("ViewRadiusY", Any).GetValue(null);
+        Checks.Assert(radiusX == viewX && radiusY == viewY, $"liquid {radiusX}/{radiusY} != terrain {viewX}/{viewY}");
+        int columnsWide = Const("ColumnsWide"), columnsHigh = Const("ColumnsHigh");
+        int seenWide = Const("SeenWide"), seenHigh = Const("SeenHigh");
+        int skyReach = Const("SkyReach"), editMargin = Const("EditMargin");
+        Checks.Assert(columnsWide > 2 * radiusX + 2 && columnsHigh > 2 * radiusY + 2,
+            $"column cache {columnsWide}x{columnsHigh} too small for {radiusX}/{radiusY}");
+        Checks.Assert(seenWide > 2 * (radiusX + 1 + skyReach) && seenHigh > 2 * (radiusY + 1 + editMargin),
+            $"seen cache {seenWide}x{seenHigh} too small for span {radiusX + 1 + skyReach}/{radiusY + 1 + editMargin}");
+        foreach (int v in new[] { columnsWide, columnsHigh, seenWide, seenHigh })
+            Checks.Assert(v > 0 && (v & (v - 1)) == 0, $"cache size {v} is not a power of two");
+
+        FreshWorld();
+        SyntheticWorld.Pool(360, 150, 364, 151, LiquidID.Water); // dx = 120
+        SyntheticWorld.Pool(240, 230, 244, 231, LiquidID.Water); // dy = 80
+        Snapshot(232, 142, fresh: false); // warm the cache one 8-tile step away
+        var distantCached = Snapshot(240, 150, fresh: false);
+        var distantFull = Snapshot(240, 150, fresh: true);
+        Checks.Assert(distantCached.Hash == distantFull.Hash && distantCached.Count == distantFull.Count,
+            $"distant pools: cached {distantCached.Count} != full {distantFull.Count}");
+        Checks.Assert(distantCached.Count > 0, "distant pools produced no vertices");
+        Checks.Assert(HasVertex(distantCached.Vertices, 360, 364, 150, 151), "dx=120 pool not meshed (cached)");
+        Checks.Assert(HasVertex(distantFull.Vertices, 360, 364, 150, 151), "dx=120 pool not meshed (full)");
+        Checks.Assert(HasVertex(distantCached.Vertices, 240, 244, 230, 231), "dy=80 pool not meshed (cached)");
+        Checks.Assert(HasVertex(distantFull.Vertices, 240, 244, 230, 231), "dy=80 pool not meshed (full)");
+
+        for (int cx = 224, cy = 134; cx <= 256; cx += 8, cy += 8)
+        {
+            var walked = Snapshot(cx, cy, fresh: false);
+            var full = Snapshot(cx, cy, fresh: true);
+            Checks.Assert(walked.Hash == full.Hash && walked.Count == full.Count,
+                $"walk {cx},{cy}: cached {walked.Count} != full {full.Count}");
+        }
+
+        FreshWorld();
+        SyntheticWorld.Pool(176, 150, 180, 151, LiquidID.Water);
+        SyntheticWorld.Pool(304, 150, 308, 151, LiquidID.Water); // 128 apart in X
+        Snapshot(232, 142, fresh: false);
+        var aliasCached = Snapshot(240, 150, fresh: false);
+        var aliasFull = Snapshot(240, 150, fresh: true);
+        Checks.Assert(aliasCached.Hash == aliasFull.Hash && aliasCached.Count == aliasFull.Count,
+            $"alias pools: cached {aliasCached.Count} != full {aliasFull.Count}");
+        Checks.Assert(HasVertex(aliasCached.Vertices, 176, 180, 150, 151), "left alias pool not meshed");
+        Checks.Assert(HasVertex(aliasCached.Vertices, 304, 308, 150, 151), "right alias pool not meshed");
+        Checks.Assert(HasVertex(aliasFull.Vertices, 176, 180, 150, 151), "left alias pool not meshed (full)");
+        Checks.Assert(HasVertex(aliasFull.Vertices, 304, 308, 150, 151), "right alias pool not meshed (full)");
+        Console.WriteLine("  distant, walk and alias pools: cached == full, all pools meshed");
+    }
+
+    private static int Const(string name) => (int)typeof(Liquid3D).GetField(name, Any).GetValue(null);
+
+    private static void FreshWorld()
+    {
+        SyntheticWorld.Build();
+        World3D.Reset();
+        Liquid3D.Reset();
+        Main.myPlayer = 0;
+        Main.player[0] = (Player)RuntimeHelpers.GetUninitializedObject(typeof(Player));
+    }
+
+    private static (ulong Hash, int Count, VertexPositionColorTexture[] Vertices) Snapshot(int cx, int cy, bool fresh)
+    {
+        typeof(World3D).GetField("lastSkyTx", Any).SetValue(null, int.MinValue);
+        if (fresh) Liquid3D.Reset();
+        typeof(Liquid3D).GetMethod("Rebuild", Any).Invoke(null, new object[] { cx, cy, World3D.Depth, false, cy > 165 });
+        var meshes = new[] { typeof(Liquid3D).GetField("Clear", Any).GetValue(null), typeof(Liquid3D).GetField("Molten", Any).GetValue(null) };
+        var verticesField = meshes[0].GetType().GetField("Vertices", Any);
+        var countField = meshes[0].GetType().GetField("Count", Any);
+        ulong hash = 14695981039346656037;
+        int total = 0;
+        var all = new List<VertexPositionColorTexture>();
+        void Mix(float f) => hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(f)) * 1099511628211;
+        foreach (var mesh in meshes)
+        {
+            var v = (VertexPositionColorTexture[])verticesField.GetValue(mesh);
+            int n = (int)countField.GetValue(mesh);
+            total += n;
+            for (int i = 0; i < n; i++)
+            {
+                Mix(v[i].Position.X); Mix(v[i].Position.Y); Mix(v[i].Position.Z);
+                hash = (hash ^ v[i].Color.PackedValue) * 1099511628211;
+                Mix(v[i].TextureCoordinate.X); Mix(v[i].TextureCoordinate.Y);
+                all.Add(v[i]);
+            }
+        }
+        return (hash, total, all.ToArray());
+    }
+
+    private static bool HasVertex(VertexPositionColorTexture[] vertices, int x0, int x1, int y0, int y1)
+    {
+        foreach (var v in vertices)
+            if (v.Position.X >= x0 && v.Position.X <= x1 + 1 && v.Position.Y >= -(y1 + 1) && v.Position.Y <= -y0)
+                return true;
+        return false;
+    }
+
     public static void Bench()
     {
         foreach (var (name, steps) in new[] { ("cached", Run(false)), ("empty cache", Run(true)) })

@@ -29,6 +29,7 @@ public static class Checks
         ("bench-walk", RendererChecks.BenchWalk),
         ("liquid", LiquidChecks.Incremental),
         ("bench-liquid", LiquidChecks.Bench),
+        ("liquid-range", LiquidChecks.Range),
         ("craft-stations", CraftingChecks.Stations),
         ("craft-legacy", CraftingChecks.LegacyProps),
         ("craft-mining", CraftingChecks.Mining),

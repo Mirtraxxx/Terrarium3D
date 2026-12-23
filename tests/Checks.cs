@@ -50,6 +50,7 @@ public static class Checks
         ("old-man", TownChecks.OldMan),
         ("open-door", OpenDoor),
         ("mod-windows", WindowChecks.CheatSheet),
+        ("hell", Hell),
     };
 
     // Opening a door must only clear the doorway: the walls beside it in depth
@@ -87,6 +88,132 @@ public static class Checks
                     for (int z = 0; z < World3D.Depth; z++)
                         cells[(x, y, z)] = World3D.TryGetTileType(x, y, z, out ushort type) ? type : (ushort)0;
             return cells;
+        }
+    }
+
+    // Hell (Underworld) at y >= 240 in the synthetic world: a vast volcanic
+    // cavern sealed only at the z edges, with a standalone ruined tower
+    // (interior ±10, shell ±11) and a lava lake open across the depth.
+    private static void Hell()
+    {
+        Fresh();
+        World3D.UnderworldLayerOverride = 240;
+        RefWorld3D.UnderworldLayerOverride = 240;
+        try
+        {
+            int home = World3D.HomeZ, depth = World3D.Depth;
+            Assert(home == 48 && depth == 96, $"Hell fixture assumes Depth 96 / HomeZ 48, got {depth}/{home}");
+            Assert(World3D.UnderworldY == 240 && World3D.HellZMin == 4 && World3D.HellZMax == 92
+                && World3D.HellRoomZMin == 38 && World3D.HellRoomZMax == 58 && World3D.HellShellHalf == 11,
+                "Hell bounds wrong");
+
+            // Open cavern: Ash ceiling/floor, air x=56..64, y=241..244.
+            SyntheticWorld.Fill(55, 240, 65, 240, TileID.Ash);
+            SyntheticWorld.Fill(55, 245, 65, 245, TileID.Ash);
+            for (int x = 55; x <= 65; x++)
+                for (int y = 241; y <= 244; y++)
+                {
+                    SyntheticWorld.Clear(x, y);
+                    SyntheticWorld.Wall(x, y, (ushort)0);
+                }
+            // Underground control: air at y=200, Stone ceiling/floor.
+            SyntheticWorld.Fill(55, 199, 65, 199, TileID.Stone);
+            SyntheticWorld.Fill(55, 201, 65, 201, TileID.Stone);
+            for (int x = 55; x <= 65; x++)
+            {
+                SyntheticWorld.Clear(x, 200);
+                SyntheticWorld.Wall(x, 200, (ushort)0);
+            }
+
+            // Ruined tower: ObsidianBrick shell, ObsidianBrickUnsafe interior.
+            SyntheticWorld.Room(100, 250, 110, 260, TileID.ObsidianBrick, WallID.ObsidianBrickUnsafe);
+            for (int row = 0; row < 3; row++)
+                SyntheticWorld.Set(100, 257 + row, TileID.ClosedDoor, 0, row * 18);
+            for (int x = 102; x <= 108; x++)
+                SyntheticWorld.Set(x, 254, TileID.Platforms);
+
+            // Lava lake: Ash ceiling, Obsidian floor, lava y=268..269.
+            SyntheticWorld.Fill(140, 267, 150, 267, TileID.Ash);
+            SyntheticWorld.Pool(140, 268, 150, 269, LiquidID.Lava);
+            SyntheticWorld.Fill(140, 270, 150, 270, TileID.Obsidian);
+
+            bool Open(int x, int y, int z)
+                => !World3D.TryGetTileType(x, y, z, out _) && !World3D.TryGetPlatformType(x, y, z, out _);
+            bool Solid(int x, int y, int z, out ushort type) => World3D.TryGetTileType(x, y, z, out type);
+
+            // 1. Open cavern air.
+            Assert(Open(60, 242, home - 40) && Open(60, 242, home + 40),
+                "cavern air must be open at HomeZ ± 40");
+            int openLayers = 0;
+            for (int z = 0; z < depth; z++)
+                if (Open(60, 242, z)) openLayers++;
+            Assert(openLayers >= 81, $"cavern air open at only {openLayers} layers");
+            Assert(Solid(60, 242, 0, out ushort seal0) && seal0 == TileID.Ash,
+                $"cavern seal at z=0 must be Ash, got {(Solid(60, 242, 0, out ushort t0) ? t0 : 0)}");
+            Assert(Solid(60, 242, depth - 1, out ushort seal1) && seal1 == TileID.Ash,
+                $"cavern seal at z=Depth-1 must be Ash, got {(Solid(60, 242, depth - 1, out ushort t1) ? t1 : 0)}");
+            foreach (int dz in new[] { -35, -20, 20, 35 })
+                Assert(Solid(60, 200, home + dz, out _), $"underground control at ty=200 must be sealed at HomeZ {dz:+0;-0;+0}");
+
+            // 2. Ruined tower.
+            foreach (int dz in new[] { -10, 10 })
+                Assert(Open(105, 252, home + dz), $"tower interior air must be open at HomeZ {dz:+0;-0;+0}");
+            foreach (int dz in new[] { -11, 11 })
+                Assert(Solid(105, 252, home + dz, out _), $"tower shell must be solid at HomeZ {dz:+0;-0;+0}");
+            foreach (int dz in new[] { -35, -16, 16, 35 })
+                Assert(Open(105, 252, home + dz), $"cavern air beyond tower shell must be open at HomeZ {dz:+0;-0;+0}");
+            foreach (var (x, y) in new[] { (100, 255), (105, 250), (105, 260) })
+            {
+                foreach (int dz in new[] { -11, -10, 10, 11 })
+                    Assert(Solid(x, y, home + dz, out ushort brick) && brick == TileID.ObsidianBrick,
+                        $"ObsidianBrick at {x},{y} must be solid inside shell at HomeZ {dz:+0;-0;+0}");
+                foreach (int dz in new[] { -16, 16 })
+                    Assert(Open(x, y, home + dz), $"ObsidianBrick at {x},{y} must be open at HomeZ {dz:+0;-0;+0}");
+            }
+            foreach (int dz in new[] { -10, 10 })
+                Assert(World3D.TryGetPlatformType(105, 254, home + dz, out ushort plat) && plat == TileID.Platforms,
+                    $"tower platform must be present at HomeZ {dz:+0;-0;+0}");
+            foreach (int dz in new[] { -16, -11, 11, 16 })
+                Assert(!World3D.TryGetPlatformType(105, 254, home + dz, out _),
+                    $"tower platform must be absent at HomeZ {dz:+0;-0;+0}");
+            foreach (int dz in new[] { -1, 1 })
+                Assert(Solid(100, 258, home + dz, out ushort door) && door == TileID.ClosedDoor,
+                    $"ClosedDoor must be solid at HomeZ {dz:+0;-0;+0}");
+            foreach (int dz in new[] { -11, -2, 2, 11 })
+                Assert(Solid(100, 258, home + dz, out _), $"door jamb must be solid at HomeZ {dz:+0;-0;+0}");
+            foreach (int dz in new[] { -35, -16, 16, 35 })
+                Assert(Open(100, 258, home + dz), $"door must be open air at HomeZ {dz:+0;-0;+0}");
+
+            // 3. Lava lake.
+            for (int z = 1; z <= depth - 2; z++)
+                Assert(Open(145, 268, z), $"lava must be open at z={z}");
+            Assert(Solid(145, 268, 0, out _) && Solid(145, 268, depth - 1, out _),
+                "lava must be sealed at z=0 and z=Depth-1");
+            for (int z = 0; z < depth; z++)
+                Assert(Solid(145, 270, z, out ushort floor) && floor == TileID.Obsidian,
+                    $"Obsidian lava floor must be solid at z={z}");
+
+            // 4. HomeZ fidelity in the Hell region.
+            for (int x = 0; x < SyntheticWorld.Width; x++)
+                for (int y = 240; y < SyntheticWorld.Height; y++)
+                {
+                    Tile t = Main.tile[x, y];
+                    if (!t.HasTile || t.TileType >= Main.tileSolid.Length || t.TileType >= Main.tileSolidTop.Length
+                        || !Main.tileSolid[t.TileType] || Main.tileSolidTop[t.TileType])
+                        continue;
+                    Assert(World3D.TryGetTileType(x, y, home, out ushort got) && got == t.TileType,
+                        $"HomeZ fidelity at {x},{y}: expected {t.TileType}, got {(World3D.TryGetTileType(x, y, home, out ushort g) ? g : 0)}");
+                }
+
+            // 5. FillVoxels matches the reference across the Hell fixture.
+            var regions = new List<(int, int)> { (55, 236), (95, 236), (135, 236) };
+            Same(Capture(RefWorld3D.FillVoxels, regions), Capture(World3D.FillVoxels, regions), regions,
+                "Hell FillVoxels");
+        }
+        finally
+        {
+            World3D.UnderworldLayerOverride = null;
+            RefWorld3D.UnderworldLayerOverride = null;
         }
     }
 

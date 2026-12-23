@@ -363,9 +363,12 @@ namespace Terrarium3D
 
                 // Surface: crisp to ~125 tiles, only the outer edge blends.
                 // Caves: black fog pushed out so torch light matters.
-                float fogStart = _underground ? 38f : ViewRadiusX * 0.78f;
-                float fogEnd = _underground ? 74f : ViewRadiusX * 1.12f;
-                Vector3 fogVec = _underground ? Vector3.Zero : fogColor.ToVector3();
+                // Hell: volcanic dark-red fog pushed further out so the wide
+                // cavern reads as vast instead of pitch black.
+                bool inHell = Main.LocalPlayer?.ZoneUnderworldHeight == true;
+                float fogStart = inHell ? 52f : (_underground ? 38f : ViewRadiusX * 0.78f);
+                float fogEnd = inHell ? 125f : (_underground ? 74f : ViewRadiusX * 1.12f);
+                Vector3 fogVec = (_underground && !inHell) ? Vector3.Zero : fogColor.ToVector3();
 
                 _visibleChunks.Clear();
                 _frustum.Matrix = _effect.View * _effect.Projection;

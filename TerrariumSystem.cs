@@ -455,6 +455,7 @@ namespace Terrarium3D
                 Minecart3D.Reset();
                 WeaponVfx3D.Reset();
                 MobilityVfx3D.Reset();
+                Enemy3D.Update(dt, Player); // 3D bosses leave
                 return;
             }
             if (_wasDead)

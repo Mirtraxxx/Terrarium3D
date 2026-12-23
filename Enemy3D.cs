@@ -24,6 +24,8 @@ public static class Enemy3D
     private const float MinZ = 0.7f;
     private const float ControlRange = 110f;
     private const float TownSightRange = 60f; // vanilla moves town NPCs home only out of sight
+    private const float Tick = 1f / 60f;
+    private const float PxTick = 3.75f; // 1 px/tick in tiles/s
 
     private struct MobState
     {
@@ -38,10 +40,12 @@ public static class Enemy3D
         public float PauseTimer;
         public float FlankAngle; // deterministic [-0.55, +0.55] so chasers fan out
         public float HomeX; // spawn X for town NPC home-return steering
-        public int BossPhase; // boss state machine step / last HP step (King Slime)
-        public int BossCounter; // hop count / dash chain count / last HP threshold
-        public float BossTimer; // state timer / stuck timer
-        public Vector3 DashDir; // locked 3D charge vector (Eye of Cthulhu)
+        public int BossPhase; // boss state machine step (Eye of Cthulhu)
+        public int BossCounter; // dash chain count
+        public float BossTimer; // state timer
+        public Vector3 DashDir; // locked charge vector (Eye) / horizontal heading of the last leap (King Slime)
+        public float TeleportZ; // depth of King Slime's teleport; vanilla keeps x and y in localAI
+        public bool Summoned; // released by King Slime: fights from the start
     }
 
     private static readonly MobState[] States = new MobState[Main.maxNPCs];
@@ -57,9 +61,9 @@ public static class Enemy3D
         => npc != null && npc.active && npc.type is NPCID.KingSlime or NPCID.EyeofCthulhu;
 
     // Only single-segment mobs near the player get 3D physics, plus the two
-    // 3D-supported bosses. Bosses, worms (realLife >= 0 / aiStyle 6) and
-    // distant mobs keep vanilla AI; bosses use a 140-tile range so they stay
-    // active across the entire 96-block valley.
+    // 3D-supported bosses at any distance (their teleport and despawn are here).
+    // Other bosses, worms (realLife >= 0 / aiStyle 6) and distant mobs keep
+    // vanilla AI.
     public static bool IsControlling(NPC npc)
     {
         if (!TerrariumSystem.Active3D || npc == null || !npc.active || npc.whoAmI < 0 || npc.whoAmI >= States.Length)
@@ -71,6 +75,8 @@ public static class Enemy3D
         // Cursed, or Skeletron is dead: vanilla's AI is what removes him.
         if (npc.type == NPCID.OldMan && (npc.ai[3] == 1f || NPC.downedBoss3))
             return false;
+        if (IsBossSupportedIn3D(npc))
+            return true;
         float range = npc.boss ? 140f : ControlRange;
         float dx = npc.Center.X / 16f - TerrariumSystem.Player.Position.X;
         float dz = GetZ(npc) - TerrariumSystem.Player.Position.Z;
@@ -127,6 +133,7 @@ public static class Enemy3D
         if (dt <= 0f || Main.npc == null)
             return;
         _wanderTime += dt;
+        bool dead = Main.LocalPlayer?.dead == true;
 
         for (int i = 0; i < States.Length && i < Main.npc.Length; i++)
         {
@@ -136,6 +143,10 @@ public static class Enemy3D
                 States[i].Active = false;
                 continue;
             }
+
+            // While the player is dead only the bosses move: they are leaving.
+            if (dead && !IsBossSupportedIn3D(npc))
+                continue;
 
             ref MobState s = ref States[i];
             bool justInit = !s.Active;
@@ -147,8 +158,6 @@ public static class Enemy3D
                 if (npc.type == NPCID.KingSlime)
                 {
                     s.Pos.Z = Math.Clamp(player.Position.Z + (Main.rand.NextFloat() * 14f - 7f), halfW + 1f, World3D.Depth - halfW - 1f);
-                    s.BossPhase = 0; s.BossCounter = 0; s.BossTimer = 0f; s.DashDir = Vector3.Zero;
-                    s.ActionTimer = 0.75f + Main.rand.NextFloat() * 0.5f;
                 }
                 else if (npc.type == NPCID.EyeofCthulhu)
                 {
@@ -177,13 +186,12 @@ public static class Enemy3D
             }
             else if (npc.type == NPCID.KingSlime)
             {
-                SteerKingSlime(ref s, npc, player, dt, halfW, height);
-                s.Vel.Y -= Gravity * dt;
-                MoveAxis(ref s, ref s.Vel.X, dt, axis: 0, halfW, height, wasOnGround, allowStep: true);
-                MoveAxis(ref s, ref s.Vel.Z, dt, axis: 2, halfW, height, wasOnGround, allowStep: true);
-                MoveAxis(ref s, ref s.Vel.Y, dt, axis: 1, halfW, height, wasOnGround, allowStep: false);
-                if (s.Vel.Y <= 0f)
-                    TryLandOnPlatform(ref s, prevY, halfW);
+                if (!UpdateKingSlime(ref s, npc, player))
+                {
+                    s.Active = false;
+                    continue;
+                }
+                halfW = npc.width / 32f;
             }
             else if (IsFlyer(npc))
             {
@@ -279,6 +287,7 @@ public static class Enemy3D
         s.FlankAngle = (Hash01(i, 11) - 0.5f) * 1.1f;
         s.HomeX = s.Pos.X;
         s.BossPhase = 0; s.BossCounter = 0; s.BossTimer = 0f; s.DashDir = Vector3.Zero;
+        s.TeleportZ = 0f; s.Summoned = false;
     }
 
     // PreAI replaces the vanilla AI, and with it the rule that puts a town NPC back
@@ -415,7 +424,7 @@ public static class Enemy3D
 
         s.ActionTimer -= dt;
         float desired = s.WanderYaw;
-        if (!IsNoAggro(npc) && !IsDaytimePassiveSlime(npc) && distH < 24f && distH > 0.01f)
+        if (!IsNoAggro(npc) && (s.Summoned || (!IsDaytimePassiveSlime(npc) && distH < 24f)) && distH > 0.01f)
             desired = YawFromVector(dx, dz) + s.FlankAngle * 0.5f;
         else
         {
@@ -680,120 +689,308 @@ public static class Enemy3D
             States[idx].HomeX = States[idx].Pos.X;
             States[idx].BossPhase = 0; States[idx].BossCounter = 0;
             States[idx].BossTimer = 0f; States[idx].DashDir = Vector3.Zero;
+            States[idx].TeleportZ = 0f; States[idx].Summoned = false;
             return idx;
         }
         catch { return -1; }
     }
 
-    // Highest solid/platform top at (x, z) scanning down from searchFromY + 2.
-    private static bool FindGroundTop(float x, float z, float searchFromY, out float topY)
+    private static bool UpdateKingSlime(ref MobState s, NPC npc, Player3D player)
     {
-        topY = float.MinValue;
-        int tx = (int)MathF.Floor(x);
-        int tz = (int)MathF.Floor(z);
-        int iyTop = (int)MathF.Floor(searchFromY + 2f);
-        for (int iy = iyTop; iy > iyTop - 20; iy--)
+        if (!KingSlimeAI(ref s, npc, player))
+            return false;
+        float halfW = npc.width / 32f;
+        float height = npc.height / 16f;
+        // Spawned, grown, teleported or built over: never inside terrain.
+        if (!Unbury(ref s, halfW, height))
         {
-            if (iy < 0 || -iy - 1 >= Main.maxTilesY)
-                continue;
-            if (World3D.IsSolid(tx, -iy - 1, tz) || World3D.TryGetPlatformType(tx, -iy - 1, tz, out _))
-            {
-                topY = iy + 1f;
-                return true;
-            }
+            // No room for him anywhere near: hold still, so he can still teleport out.
+            s.Vel = Vector3.Zero;
+            s.OnGround = true;
+            return true;
         }
-        return false;
+
+        bool wasOnGround = s.OnGround;
+        float prevY = s.Pos.Y;
+        s.Vel.Y = MathF.Max(s.Vel.Y - 0.3f * PxTick, -10f * PxTick); // vanilla gravity and fall speed
+        // Up before across, so a leap is not stopped by the step he is leaving.
+        bool rising = s.Vel.Y > 0f;
+        if (rising)
+            MoveAxis(ref s, ref s.Vel.Y, Tick, axis: 1, halfW, height, wasOnGround, allowStep: false);
+        MoveAxis(ref s, ref s.Vel.X, Tick, axis: 0, halfW, height, wasOnGround && !rising, allowStep: true);
+        MoveAxis(ref s, ref s.Vel.Z, Tick, axis: 2, halfW, height, wasOnGround && !rising, allowStep: true);
+        if (!rising)
+            MoveAxis(ref s, ref s.Vel.Y, Tick, axis: 1, halfW, height, wasOnGround, allowStep: false);
+        // Vanilla lets him fall through platforms to a player wholly below him.
+        if (s.Vel.Y <= 0f && player.Position.Y + Player.defaultHeight / 16f >= s.Pos.Y)
+            TryLandOnPlatform(ref s, prevY, halfW);
+        return true;
     }
 
-    private static void SteerKingSlime(ref MobState s, NPC npc, Player3D player, float dt, float halfW, float height)
+    // Vanilla aiStyle 15 with depth: its velocity.X is the speed along DashDir,
+    // the horizontal way to the player, picked where vanilla calls TargetClosest.
+    // ai[] and localAI[] keep vanilla's meaning, so leaving 3D mid-fight keeps state.
+    // False once he has despawned.
+    private static bool KingSlimeAI(ref MobState s, NPC npc, Player3D player)
     {
-        _ = halfW; _ = height; // kept for signature parity; teleport uses [6, Depth-6]
-        float hpRatio = (float)npc.life / Math.Max(1, npc.lifeMax);
-        npc.scale = 0.65f + 0.65f * hpRatio;
-
-        // Slime minion spawns on 15%-HP steps.
-        int step = (int)((1f - hpRatio) * 7f);
-        if (step > s.BossPhase)
+        float ratio = (float)npc.life / Math.Max(1, npc.lifeMax);
+        npc.aiAction = 0;
+        if (npc.ai[3] == 0f && npc.life > 0)
+            npc.ai[3] = npc.lifeMax; // life at the last release of slimes
+        if (npc.localAI[3] == 0f)
         {
-            s.BossPhase = step;
-            try
+            npc.localAI[3] = 1f;
+            npc.ai[0] = -100f;
+        }
+        if (s.DashDir == Vector3.Zero)
+            FacePlayer(ref s, player);
+
+        Vector3 center = s.Pos + Vector3.Up * (npc.height / 32f);
+        Vector3 target = player.Position + Vector3.Up * (Player.defaultHeight / 32f);
+        bool dead = Main.LocalPlayer?.dead == true;
+        bool leaving = dead || Vector3.Distance(center, target) > 3000f / 16f;
+        if (leaving)
+        {
+            npc.EncourageDespawn(10);
+            if (npc.ai[1] != 5f)
             {
-                int count = Main.rand.Next(1, 3); // 1-2 BlueSlimes
-                for (int k = 0; k < count; k++)
-                    SpawnStamped(NPCID.BlueSlime, new Vector2(s.Pos.X * 16f, -s.Pos.Y * 16f), s.Pos.Z);
+                npc.ai[0] = 0f; npc.ai[1] = 5f; npc.ai[2] = 0f;
             }
-            catch { }
         }
 
-        float dx = player.Position.X - s.Pos.X;
-        float dz = player.Position.Z - s.Pos.Z;
-        float distH = MathF.Sqrt(dx * dx + dz * dz);
-
-        s.BossTimer += dt; // stuck timer, reset on hop/teleport
-        if (s.OnGround && (distH > 36f || s.BossTimer > 5.0f))
+        // ai[2] and localAI[0] count the ticks out of sight or 10 tiles apart in height.
+        if (!dead && npc.timeLeft > 10 && npc.ai[2] >= 300f && npc.ai[1] < 5f && s.OnGround)
         {
-            Vector3 fromPlayer = new Vector3(s.Pos.X - player.Position.X, 0f, s.Pos.Z - player.Position.Z);
-            Vector3 dir = fromPlayer.LengthSquared() > 0.01f
-                ? Vector3.Normalize(fromPlayer)
-                : new Vector3(-MathF.Sin(s.Yaw), 0f, -MathF.Cos(s.Yaw));
-            float tx = Math.Clamp(player.Position.X + dir.X * 12f, 2f, Math.Max(2f, Main.maxTilesX - 2f));
-            float tz = Math.Clamp(player.Position.Z + dir.Z * 12f, 6f, Math.Max(6f, World3D.Depth - 6f));
-            if (FindGroundTop(tx, tz, player.Position.Y, out float topY))
+            npc.ai[0] = 0f; npc.ai[1] = 5f; npc.ai[2] = 0f;
+            Vector3 spot = TeleportSpot(npc, player, center, target);
+            npc.localAI[1] = spot.X * 16f;
+            npc.localAI[2] = -spot.Y * 16f;
+            s.TeleportZ = spot.Z;
+        }
+        if (!InSight(center, target) || MathF.Abs(s.Pos.Y + npc.height / 16f - player.Position.Y) > 10f)
+        {
+            npc.ai[2]++;
+            npc.localAI[0]++;
+        }
+        else
+            npc.localAI[0] = MathF.Max(0f, npc.localAI[0] - 1f);
+
+        bool teleporting = npc.ai[1] is 5f or 6f;
+        bool hidden = false;
+        float windUp = 1f;
+        if (npc.ai[1] == 5f) // melts away over 60 ticks
+        {
+            npc.aiAction = 1;
+            npc.ai[0]++;
+            windUp = 0.5f + 0.5f * Math.Clamp((60f - npc.ai[0]) / 60f, 0f, 1f);
+            if (npc.ai[0] >= 60f)
             {
-                s.Pos.Y = topY;
-                s.OnGround = true;
-            }
-            else
+                if (leaving)
+                {
+                    npc.active = false;
+                    return false;
+                }
+                hidden = true;
+                s.Pos = npc.localAI[2] > 0f
+                    ? new Vector3(npc.localAI[1] / 16f, -npc.localAI[2] / 16f, s.TeleportZ > 0f ? s.TeleportZ : player.Position.Z)
+                    : player.Position;
+                s.Vel = Vector3.Zero;
                 s.OnGround = false;
-            s.Pos.X = tx; s.Pos.Z = tz;
-            s.Vel = Vector3.Zero;
-            s.BossTimer = 0f;
-            s.ActionTimer = 0.75f + Main.rand.NextFloat() * 0.5f;
-            if (distH > 0.01f)
-                s.Yaw = YawFromVector(player.Position.X - tx, player.Position.Z - tz);
-            try { SoundEngine.PlaySound(SoundID.Item8, npc.Center); } catch { }
-            return;
+                npc.ai[0] = 0f; npc.ai[1] = 6f;
+                try { SoundEngine.PlaySound(SoundID.Item8, npc.Center); } catch { }
+            }
         }
-
-        if (!s.OnGround)
-            return; // airborne: keep hop velocity, gravity only
-
-        if (distH > 0.01f)
-            s.Yaw = YawFromVector(dx, dz); // face player in 3D
-
-        if (s.ActionTimer > 0f)
+        else if (npc.ai[1] == 6f) // and grows back over 30
         {
-            s.ActionTimer -= dt;
-            s.Vel.X = 0f; s.Vel.Z = 0f; // waiting: ground friction
-            return;
+            npc.ai[0]++;
+            windUp = 0.5f + 0.5f * Math.Clamp(npc.ai[0] / 30f, 0f, 1f);
+            if (npc.ai[0] >= 30f)
+            {
+                npc.ai[0] = 0f; npc.ai[1] = 0f;
+                FacePlayer(ref s, player);
+            }
         }
+        npc.dontTakeDamage = npc.hide = hidden;
 
-        // Leap! Every 4th jump is a Royal Mega-Leap.
-        bool mega = s.BossCounter % 4 == 3;
-        s.BossCounter++;
-        float horizSpeed = mega ? 12.5f : 8.5f + Main.rand.NextFloat() * 2f; // 8.5..10.5
-        s.Vel.Y = mega ? 20f : 13.5f;
-        if (distH > 0.01f)
+        Vector2 heading = new(s.DashDir.X, s.DashDir.Z);
+        Vector2 speed = new Vector2(s.Vel.X, s.Vel.Z) / PxTick;
+        if (s.OnGround)
         {
-            s.Vel.X = dx / distH * horizSpeed;
-            s.Vel.Z = dz / distH * horizSpeed;
+            speed *= 0.8f;
+            if (speed.Length() < 0.1f)
+                speed = Vector2.Zero;
+            if (!teleporting)
+            {
+                // The wait between leaps shortens as he loses life.
+                npc.ai[0] += 2f;
+                if (ratio < 0.8f) npc.ai[0] += 1f;
+                if (ratio < 0.6f) npc.ai[0] += 1f;
+                if (ratio < 0.4f) npc.ai[0] += 2f;
+                if (ratio < 0.2f) npc.ai[0] += 3f;
+                if (ratio < 0.1f) npc.ai[0] += 4f;
+                if (npc.ai[0] >= 0f)
+                {
+                    FacePlayer(ref s, player);
+                    // Two leaps, a short quick one, then a high one.
+                    (float up, float across, float wait, float next) = npc.ai[1] == 3f ? (13f, 3.5f, -200f, 0f)
+                        : npc.ai[1] == 2f ? (6f, 4.5f, -120f, 3f)
+                        : (8f, 4f, -120f, npc.ai[1] + 1f);
+                    s.Vel.Y = up * PxTick;
+                    s.OnGround = false;
+                    speed += new Vector2(s.DashDir.X, s.DashDir.Z) * across;
+                    npc.ai[0] = wait;
+                    npc.ai[1] = next;
+                    try { SoundEngine.PlaySound(SoundID.Splash, npc.Center); } catch { }
+                }
+                else if (npc.ai[0] >= -30f)
+                    npc.aiAction = 1; // crouches before the leap
+            }
         }
         else
         {
-            s.Vel.X = -MathF.Sin(s.Yaw) * horizSpeed;
-            s.Vel.Z = -MathF.Cos(s.Yaw) * horizSpeed;
+            float along = Vector2.Dot(speed, heading);
+            if (along < (Main.getGoodWorld ? 6f : 3f))
+                speed = heading * (along > -0.1f ? along + 0.2f : along * 0.93f);
         }
-        s.OnGround = false;
-        s.BossTimer = 0f;
-        s.ActionTimer = hpRatio < 0.5f ? 0.75f + Main.rand.NextFloat() * 0.25f
-            : 0.75f + Main.rand.NextFloat() * 0.5f; // faster below 50% HP
-        try { SoundEngine.PlaySound(SoundID.Splash, npc.Center); } catch { }
+        s.Vel.X = speed.X * PxTick;
+        s.Vel.Z = speed.Y * PxTick;
+
+        if (npc.life <= 0)
+            return true;
+        npc.scale = (ratio * 0.5f + 0.75f) * windUp * (Main.getGoodWorld ? 1f + ratio : 1f);
+        npc.width = (int)(98f * npc.scale);
+        npc.height = (int)(92f * npc.scale);
+
+        // 1-3 slimes each time he has lost another 5% of his life.
+        if (Main.netMode != NetmodeID.MultiplayerClient && npc.life + (int)(npc.lifeMax * 0.05) < npc.ai[3])
+        {
+            npc.ai[3] = npc.life;
+            int count = Main.rand.Next(1, 4);
+            for (int k = 0; k < count; k++)
+                ReleaseSlime(s.Pos, npc.width / 32f, npc.height / 16f);
+        }
+        return true;
+    }
+
+    // A slime thrown out of his body, at its own depth inside his footprint.
+    private static void ReleaseSlime(Vector3 bottom, float halfW, float height)
+    {
+        int type = Main.expertMode && Main.rand.Next(4) == 0 ? NPCID.SlimeSpiked : NPCID.BlueSlime;
+        float reach = MathF.Max(0f, halfW - 0.75f);
+        Vector3 at = bottom + new Vector3((Main.rand.NextFloat() * 2f - 1f) * reach,
+            Main.rand.NextFloat() * MathF.Max(0f, height - 2f), (Main.rand.NextFloat() * 2f - 1f) * reach);
+        int idx = SpawnStamped(type, new Vector2(at.X * 16f, -at.Y * 16f), at.Z);
+        if (idx < 0)
+            return;
+        NPC slime = Main.npc[idx];
+        slime.ai[0] = -1000 * Main.rand.Next(3);
+        ref MobState s = ref States[idx];
+        s.Summoned = true;
+        s.Vel = new Vector3(Main.rand.Next(-15, 16), Main.rand.Next(0, 31), Main.rand.Next(-15, 16)) * (0.1f * PxTick);
+        Unbury(ref s, Math.Clamp(slime.width / 32f, 0.28f, 1.25f), Math.Clamp(slime.height / 16f, 0.65f, 3f));
+    }
+
+    // Vanilla's pick: ground up to 10 tiles around the player but not within 7,
+    // or right on the player when out of sight, 2000px away or long stuck.
+    private static Vector3 TeleportSpot(NPC npc, Player3D player, Vector3 center, Vector3 target)
+    {
+        if (npc.localAI[0] >= 360f || Vector3.Distance(center, target) > 2000f / 16f)
+        {
+            npc.localAI[0] = MathF.Min(npc.localAI[0], 360f);
+            return player.Position;
+        }
+        if (!InSight(center, target))
+            return player.Position;
+        int px = (int)MathF.Floor(player.Position.X);
+        int pz = (int)MathF.Floor(player.Position.Z);
+        int py = (int)MathF.Floor(-target.Y); // tile row, growing downwards
+        for (int i = 0; i < 100; i++)
+        {
+            int dx = Main.rand.Next(-10, 11), dz = Main.rand.Next(-10, 11), up = Main.rand.Next(0, 11);
+            if (up <= 7 && Math.Abs(dx) <= 7 && Math.Abs(dz) <= 7)
+                continue;
+            int x = px + dx, y = py - up, z = pz + dz;
+            if (World3D.IsSolid(x, y, z))
+                continue;
+            while (y < Main.maxTilesY - 1 && !World3D.IsSolid(x, y + 1, z))
+                y++;
+            if (!WorldGen.InWorld(x, y) || (Main.tile[x, y].LiquidAmount > 0 && Main.tile[x, y].LiquidType == LiquidID.Lava))
+                continue;
+            return new Vector3(x + 0.5f, -(y + 1), z + 0.5f);
+        }
+        return player.Position;
+    }
+
+    private static bool InSight(Vector3 from, Vector3 to)
+    {
+        int steps = (int)(Vector3.Distance(from, to) / 0.4f) + 1;
+        for (int i = 1; i < steps; i++)
+        {
+            Vector3 p = Vector3.Lerp(from, to, i / (float)steps);
+            if (World3D.IsSolid((int)MathF.Floor(p.X), -(int)MathF.Floor(p.Y) - 1, (int)MathF.Floor(p.Z)))
+                return false;
+        }
+        return true;
+    }
+
+    private static void FacePlayer(ref MobState s, Player3D player)
+    {
+        float dx = player.Position.X - s.Pos.X;
+        float dz = player.Position.Z - s.Pos.Z;
+        if (dx * dx + dz * dz > 0.0001f)
+            s.Yaw = YawFromVector(dx, dz);
+        s.DashDir = new Vector3(-MathF.Sin(s.Yaw), 0f, -MathF.Cos(s.Yaw));
+    }
+
+    // Moves a body that overlaps terrain to the nearest free spot, up or sideways.
+    // False when there is none within 40 tiles; the body then stays where it was.
+    private static bool Unbury(ref MobState s, float halfW, float height)
+    {
+        if (Fits(s.Pos, halfW, height))
+            return true;
+        Vector3 at = s.Pos;
+        for (float d = 0.25f; d <= 40f; d += d < 2f ? 0.25f : 1f)
+            for (int way = 0; way < 6; way++)
+            {
+                s.Pos = at + d * way switch
+                {
+                    0 => Vector3.Up,
+                    1 => Vector3.Left,
+                    2 => Vector3.Right,
+                    3 => Vector3.Forward,
+                    4 => Vector3.Backward,
+                    _ => Vector3.Down,
+                };
+                if (Fits(s.Pos, halfW, height))
+                    return true;
+            }
+        s.Pos = at;
+        return false;
+    }
+
+    // Same box as AabbHitsSolid, but done at the first solid voxel: the search
+    // above tries hundreds of spots.
+    private static bool Fits(Vector3 pos, float halfW, float height)
+    {
+        for (int y = (int)MathF.Floor(pos.Y); y <= (int)MathF.Floor(pos.Y + height - Eps); y++)
+            for (int x = (int)MathF.Floor(pos.X - halfW); x <= (int)MathF.Floor(pos.X + halfW - Eps); x++)
+                for (int z = (int)MathF.Floor(pos.Z - halfW); z <= (int)MathF.Floor(pos.Z + halfW - Eps); z++)
+                    if (World3D.IsSolid(x, -y - 1, z))
+                        return false;
+        return true;
     }
 
     private static void SteerEyeOfCthulhu(ref MobState s, NPC npc, Player3D player, float dt)
     {
         float hp = (float)npc.life / Math.Max(1, npc.lifeMax);
         npc.rotation = 0f; // keep sprite upright for the 3D billboard
+        if (Main.dayTime || Main.LocalPlayer?.dead == true)
+        {
+            // Vanilla aiStyle 4: climbs away and despawns once off screen.
+            s.Vel.Y += 0.04f * PxTick;
+            npc.EncourageDespawn(10);
+            return;
+        }
         Vector3 center = s.Pos + new Vector3(0f, Math.Max(0.5f, npc.height / 32f), 0f);
 
         // Phase 2 transition: activate Terraria's toothed-mouth sprite.

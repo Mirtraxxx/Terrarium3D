@@ -52,7 +52,7 @@ public static class WeaponVfx3D
     {
         speed = Math.Max(1, speed);
         Add(new Fx { Type = Kind.Wave, Position = origin, Direction = Unit(dir, Vector3.Forward),
-            Speed = speed, Life = Math.Min(3f, 105f / speed), Sprite = ProjectileID.TerraBeam });
+            Speed = speed, Life = Math.Min(3f, 105f / speed), Sprite = ProjectileID.TerraBlade2Shot });
     }
 
     public static void SpawnDaedalusVolley(Vector3 skyOrigin, Vector3 targetPos, Vector3 dir, int arrowItemType)
@@ -125,15 +125,15 @@ public static class WeaponVfx3D
         _effect = null;
     }
 
-    private static void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color start, Color end)
+    private static void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color start, Color end, float v0 = 0f, float v1 = 1f)
     {
         if (_count + 6 > _vertices.Length) Array.Resize(ref _vertices, _vertices.Length * 2);
-        _vertices[_count++] = new(a, start, Vector2.Zero);
-        _vertices[_count++] = new(b, start, Vector2.UnitX);
-        _vertices[_count++] = new(c, end, Vector2.One);
+        _vertices[_count++] = new(a, start, new Vector2(0, v0));
+        _vertices[_count++] = new(b, start, new Vector2(1, v0));
+        _vertices[_count++] = new(c, end, new Vector2(1, v1));
         _vertices[_count] = _vertices[_count - 3]; _count++;
         _vertices[_count] = _vertices[_count - 2]; _count++;
-        _vertices[_count++] = new(d, end, Vector2.UnitY);
+        _vertices[_count++] = new(d, end, new Vector2(0, v1));
     }
 
     private static void Flush(GraphicsDevice gd, Texture2D texture = null)
@@ -167,13 +167,13 @@ public static class WeaponVfx3D
         }
     }
 
-    private static void Ring(Vector3 center, Vector3 normal, float radius, float width, Color color)
+    private static void Ring(Vector3 center, Vector3 normal, float radius, float width, Color color, int segments = 32)
     {
         Basis(Unit(normal, Vector3.Up), out var u, out var v);
         Vector3 a = center + u * radius;
-        for (int i = 1; i <= 32; i++)
+        for (int i = 1; i <= segments; i++)
         {
-            Vector3 b = center + Radial(u, v, i * MathF.Tau / 32) * radius;
+            Vector3 b = center + Radial(u, v, i * MathF.Tau / segments) * radius;
             Streak(a, b, width, color, color);
             a = b;
         }
@@ -222,30 +222,39 @@ public static class WeaponVfx3D
         }
         else
         {
+            if (tex == null)
+            {
+                Crescent(fx);
+                return;
+            }
             Flush(gd);
-            // Keep the diagonal beam visible even when the travel axis points into the screen.
-            Vector3 right = Radial(_right, _up, -0.24f), up = Radial(_right, _up, MathHelper.PiOver2 - 0.24f);
-            for (int i = 3; i >= 0; i--)
+            // The mask occupies the right side of each 170x170 frame. Center the arc on the hit position.
+            Vector3 projected = _right * Vector3.Dot(dir, _right) + _up * Vector3.Dot(dir, _up);
+            Vector3 forward = projected.LengthSquared() < 0.04f
+                ? Radial(_right, _up, 1.28f) : Vector3.Normalize(projected);
+            Vector3 span = _up * Vector3.Dot(forward, _right) - _right * Vector3.Dot(forward, _up);
+            Vector3 lead = Unit(forward + dir * 0.65f, forward);
+            Vector3 origin = p - lead * 1.65f;
+
+            void Layer(int frame, float radius, float offset, Color tint)
             {
-                Vector3 center = p - dir * (i * 0.49f);
-                Color light = i == 0 ? Color.White : Mint * ((4 - i) * 0.17f);
-                if (tex == null)
-                {
-                    Vector3 tip = (right + up) * 0.95f, wing = (right - up) * 0.14f;
-                    Color glow = i == 0 ? Mint : light;
-                    Quad(center - tip, center + wing, center + tip, center - wing, glow, glow);
-                    Streak(center - tip, center + tip, 0.044f, light, light);
-                    continue;
-                }
-                Vector3 side = right * (tex.Width / 20f), along = up * (tex.Height / 20f);
-                Quad(center + along - side, center + along + side, center - along + side, center - along - side, light, light);
+                Vector3 center = origin + lead * offset;
+                Vector3 x = lead * radius, y = span * radius;
+                Quad(center - x + y, center + x + y, center + x - y, center - x - y,
+                    tint, tint, frame / 4f, (frame + 1) / 4f);
             }
-            if (tex != null)
+
+            Layer(0, 2.56f, -0.24f, new Color(28, 165, 220) * 0.65f);
+            Layer(0, 2.48f, -0.04f, new Color(55, 245, 110) * 0.90f);
+            Layer(3, 2.48f, 0f, new Color(220, 255, 235));
+            Flush(gd, tex);
+            for (int i = 0; i < 4; i++)
             {
-                Vector3 side = (dir + across) * (0.707107f * tex.Width / 20f);
-                Vector3 along = (dir - across) * (0.707107f * tex.Height / 20f);
-                Quad(p + along - side, p + along + side, p - along + side, p - along - side, Mint, Mint);
+                float angle = (i - 1.5f) * 0.46f;
+                float pulse = 0.5f + 0.5f * MathF.Sin(_time * 18f + i * 2.4f);
+                Star(origin + Radial(lead, span, angle) * 2.42f, 0.10f + 0.13f * pulse, Color.White);
             }
+            return;
         }
         Flush(gd, tex);
     }
@@ -341,7 +350,7 @@ public static class WeaponVfx3D
                 float offset = 0.45f + i * 1.15f;
                 if (offset <= length)
                     Ring(start + dir * offset, dir + Radial(u, v, phase + i * MathF.Tau / 6) * 0.12f,
-                        0.38f + i * 0.14f, 0.016f, Spectrum[i] * 0.75f);
+                        0.38f + i * 0.14f, 0.016f, Spectrum[i] * 0.75f, segments: 18);
             }
         }
         float focus = MathHelper.SmoothStep(0, 1, (charge - 0.6f) / 0.4f);
@@ -363,7 +372,7 @@ public static class WeaponVfx3D
             }
             return;
         }
-        int segments = Math.Clamp((int)(length * 2.5f), 12, 140);
+        int segments = Math.Clamp((int)(length * 0.65f), 10, 28);
         for (int i = 0; i < 6; i++)
         {
             float angle = phase + i * MathF.Tau / 6;
@@ -374,22 +383,21 @@ public static class WeaponVfx3D
                 float twist = f * length * (0.87f - charge * 0.68f);
                 return start + dir * (f * length) + Radial(u, v, angle - twist) * radius;
             }
+            Color color = Spectrum[i];
+            Color glow = color * 0.38f;
             Vector3 a = Point(0);
             for (int j = 1; j <= segments; j++)
             {
                 Vector3 b = Point((float)j / segments);
-                Color color = Spectrum[i];
-                Streak(a, b, 0.21f, color * 0.38f, color * 0.38f);
+                Streak(a, b, 0.21f, glow, glow);
                 Streak(a, b, 0.08f, color, color);
-                if (focus > 0)
-                    Tube(a, b, 0.19f + 0.034f * MathF.Sin(phase * 4 + j * 0.43f),
-                        color * (focus * 0.36f), color * (focus * 0.36f), 4);
                 a = b;
             }
         }
         if (focus > 0)
         {
-            Tube(start, end, 0.31f * focus, Color.White * focus, Color.White * focus, 12);
+            float coreRadius = 0.31f * focus * Math.Clamp(length / 8f, 0.35f, 1f);
+            Tube(start, end, coreRadius, Color.White * focus, Color.White * focus, sides: 8);
             Star(end - dir * 0.05f, 2.4f * focus, Color.White);
             for (int i = 0; i < 12; i++)
                 Streak(end - dir * 0.1f, end + Radial(u, v, i * MathF.Tau / 12 + phase)

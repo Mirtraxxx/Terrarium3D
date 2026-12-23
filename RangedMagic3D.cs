@@ -72,7 +72,7 @@ public static class RangedMagic3D
     private static bool Contact(NPC n, Vector3 a, Vector3 b, float radius, out Vector3 point)
     {
         Vector3 center = Enemy3D.GetWorldCenter(n);
-        Vector3 half = new(n.width / 32f, n.height / 32f, Math.Clamp(n.width / 36f, .32f, 1.2f));
+        Vector3 half = new(MathF.Max(.45f, n.width / 32f), MathF.Max(.45f, n.height / 32f), Math.Clamp(n.width / 32f, .45f, 3.8f));
         Vector3 delta = b - a;
         float length = MathF.Max(.00001f, delta.LengthSquared());
         point = a + delta * Math.Clamp(Vector3.Dot(center - a, delta) / length, 0f, 1f);
@@ -87,19 +87,23 @@ public static class RangedMagic3D
             tint.R / 255f * .95f, tint.G / 255f * .95f, tint.B / 255f * .95f);
     }
 
-    private static void SmashBreakable(Vector3 pos)
+    private static bool SmashBreakable(Vector3 pos, bool potsAndWebsOnly = false)
     {
         int tx = (int)MathF.Floor(pos.X);
         int ty = -(int)MathF.Floor(pos.Y) - 1;
-        if (tx < 1 || tx >= Main.maxTilesX - 1 || ty < 1 || ty >= Main.maxTilesY - 1) return;
+        if (tx < 1 || tx >= Main.maxTilesX - 1 || ty < 1 || ty >= Main.maxTilesY - 1) return false;
         Tile t = Main.tile[tx, ty];
-        if (!t.HasTile) return;
+        if (!t.HasTile) return false;
         ushort tt = t.TileType;
-        if (tt == TileID.Pots || tt == TileID.Cobweb || (tt < Main.tileCut.Length && Main.tileCut[tt]))
+        bool match = tt == TileID.Pots || tt == TileID.Cobweb
+            || (!potsAndWebsOnly && tt < Main.tileCut.Length && Main.tileCut[tt]);
+        if (match)
         {
             WorldGen.KillTile(tx, ty, noItem: false);
             World3D.NotifyExternalTileEdit(tx, ty);
+            return true;
         }
+        return false;
     }
 
     private static int Spawn(Kind kind, int type, Vector3 pos, Vector3 vel, float life,
@@ -107,14 +111,14 @@ public static class RangedMagic3D
         int pierce, int bounces, int buff)
     {
         int index = -1;
-        float oldest = float.PositiveInfinity;
+        float oldest = -1f;
         for (int i = 0; i < Pool.Length; i++)
         {
             if (!Pool[i].Active) { index = i; break; }
-            if (Pool[i].Age < oldest) { oldest = Pool[i].Age; index = i; }
+            if (Pool[i].Age > oldest) { oldest = Pool[i].Age; index = i; }
         }
         if (index < 0) return -1;
-        var p = Pool[index];
+        ref Proj3D p = ref Pool[index];
         p.Active = true;
         p.Kind = kind;
         p.Type = type;
@@ -132,7 +136,9 @@ public static class RangedMagic3D
         p.Pierce = pierce;
         p.Bounces = bounces;
         p.Buff = buff;
-        p.Fuse = kind == Kind.Grenade ? 2.2f : 0f;
+        p.Fuse = kind != Kind.Grenade ? 0f : type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite ? 3.2f
+            : type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb ? 2.6f : 2.2f;
+        if (kind == Kind.Grenade && p.Life <= p.Fuse) p.Life = p.Fuse + 0.6f;
         p.Spin = 0f;
         Array.Clear(p.NextHit);
         return index;
@@ -148,8 +154,14 @@ public static class RangedMagic3D
     {
         int sign = n.Center.X >= local.Center.X ? 1 : -1;
         bool crit = Main.rand.Next(100) < p.Crit;
-        try { local.ApplyDamageToNPC(n, p.Damage, p.Knock, sign, crit); }
-        catch { n.SimpleStrikeNPC(p.Damage, sign, crit, p.Knock); }
+        int beforeLife = n.life;
+        DamageClass dc = p.Kind is Kind.Spark or Kind.Bolt ? DamageClass.Magic : DamageClass.Ranged;
+        try { local.ApplyDamageToNPC(n, p.Damage, p.Knock, sign, crit, dc, true); } catch { }
+        if (n.active && n.life >= beforeLife)
+        {
+            try { n.SimpleStrikeNPC(p.Damage, sign, crit, p.Knock, dc, true); } catch { }
+            if (n.active && n.life <= 0) { try { n.checkDead(); } catch { } }
+        }
         Enemy3D.ApplyKnockback(n, Unit(p.Vel, Vector3.UnitX) * Math.Clamp(p.Knock * 1.5f, 2.5f, 10f) + Vector3.Up * 1.5f);
         if (p.Buff != 0 && n.active) n.AddBuff(p.Buff, 180);
         if (n.HitSound is { } sound) SoundEngine.PlaySound(sound, n.Center);
@@ -160,7 +172,7 @@ public static class RangedMagic3D
 
     private static void Explode(Player local, int index, Vector3 pos)
     {
-        var p = Pool[index];
+        var p = Pool[index]; // Snapshot: SpawnBurst below may reuse this slot.
         Pool[index].Active = false;
         Pool[index].Kind = Kind.None;
         bool isBomb = p.Type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb
@@ -471,16 +483,21 @@ public static class RangedMagic3D
                 if (!Enemy(n, local) || !Contact(n, origin, end, 1.25f, out Vector3 point)) continue;
                 int sign = n.Center.X >= local.Center.X ? 1 : -1;
                 bool isCrit = Main.rand.Next(100) < crit;
-                try { local.ApplyDamageToNPC(n, dmg, item.knockBack, sign, isCrit); }
-                catch { n.SimpleStrikeNPC(dmg, sign, isCrit, item.knockBack); }
+                int beforeLife = n.life;
+                try { local.ApplyDamageToNPC(n, dmg, item.knockBack, sign, isCrit, DamageClass.Magic, true); } catch { }
+                if (n.active && n.life >= beforeLife)
+                {
+                    try { n.SimpleStrikeNPC(dmg, sign, isCrit, item.knockBack, DamageClass.Magic, true); } catch { }
+                    if (n.active && n.life <= 0) { try { n.checkDead(); } catch { } }
+                }
                 Enemy3D.ApplyKnockback(n, dir * Math.Clamp(item.knockBack * 1.5f, 2.5f, 10f) + Vector3.Up * 1.5f);
                 if (n.HitSound is { } sound) SoundEngine.PlaySound(sound, n.Center);
                 SpawnBurst(point, new Color(190, 130, 255), .7f, .25f);
                 Vector3 c = Enemy3D.GetWorldCenter(n);
                 Item3D.RecordDropHint(c.X, c.Y, c.Z);
             }
-            for (float d = 1f; d < length; d += 1f)
-                SmashBreakable(origin + dir * d);
+            for (float d = 1f; d < length; d += 1.5f)
+                if (SmashBreakable(origin + dir * d, potsAndWebsOnly: true)) break;
             SoundEngine.PlaySound(SoundID.Item9, local.Center);
         }
     }
@@ -494,7 +511,7 @@ public static class RangedMagic3D
             for (int idx = 0; idx < Pool.Length; idx++)
             {
                 if (!Pool[idx].Active) continue;
-                var p = Pool[idx];
+                ref Proj3D p = ref Pool[idx];
                 p.Age += step;
                 p.PrevPos = p.Pos;
                 p.Spin += step * 15f;
@@ -505,7 +522,7 @@ public static class RangedMagic3D
                     if (p.Kind == Kind.Grenade && p.Fuse > 0 && p.Age >= p.Fuse)
                     {
                         Explode(local, idx, p.Pos);
-                        p.Kind = Kind.Burst; // stop further motion/hits this step
+                        continue;
                     }
                     if (Solid(next))
                     {
@@ -591,7 +608,6 @@ public static class RangedMagic3D
                 }
                 if (p.Kind == Kind.Spark || p.Kind == Kind.Bolt || p.Kind == Kind.Arrow)
                     AddLightAt(p.Pos, p.Tint);
-                if (Pool[idx].Active) Pool[idx] = p;
                 if (Pool[idx].Active && p.Age >= p.Life)
                 {
                     Pool[idx].Active = false;
@@ -628,6 +644,19 @@ public static class RangedMagic3D
         }
     }
 
+
+    private static void Octahedron(Vector3 center, float radius, Color color)
+    {
+        Vector3 x = Vector3.UnitX * radius, y = Vector3.UnitY * radius, z = Vector3.UnitZ * radius;
+        Triangle(center + y, center + x, center + z, color, color, color);
+        Triangle(center + y, center + z, center - x, color, color, color);
+        Triangle(center + y, center - x, center - z, color, color, color);
+        Triangle(center + y, center - z, center + x, color, color, color);
+        Triangle(center - y, center + z, center + x, color, color, color);
+        Triangle(center - y, center - x, center + z, color, color, color);
+        Triangle(center - y, center - z, center - x, color, color, color);
+        Triangle(center - y, center + x, center - z, color, color, color);
+    }
     public static void DrawWorldProjectiles(GraphicsDevice gd, Matrix view, Matrix projection)
     {
         if (Main.dedServ) return;
@@ -704,7 +733,6 @@ public static class RangedMagic3D
                         break;
                     }
                     case Kind.Throw:
-                    case Kind.Grenade:
                     {
                         for (int k = 0; k < 4; k++)
                         {
@@ -713,7 +741,35 @@ public static class RangedMagic3D
                             Triangle(p.Pos - axis * .5f, p.Pos + axis * .5f, p.Pos + axis * .7f,
                                 p.Tint, p.Tint, Color.White);
                         }
-                        Glow(p.Pos, p.Kind == Kind.Grenade ? .5f : .4f, p.Tint * .5f);
+                        Glow(p.Pos, .4f, p.Tint * .5f);
+                        break;
+                    }
+                    case Kind.Grenade:
+                    {
+                        if (p.Type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb)
+                        {
+                            Color body = p.Type is ItemID.StickyBomb ? new Color(48, 62, 86)
+                                : p.Type is ItemID.BouncyBomb ? new Color(86, 52, 72) : new Color(42, 46, 54);
+                            Octahedron(p.Pos, .35f, body);
+                            Glow(p.Pos + Vector3.Up * .42f, .28f + .12f * MathF.Sin(p.Age * 40f), new Color(255, 200, 60));
+                        }
+                        else if (p.Type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite)
+                        {
+                            Vector3 axis = _cameraRight * MathF.Cos(p.Spin) + _cameraUp * MathF.Sin(p.Spin);
+                            Streak(p.Pos - axis * .45f, p.Pos + axis * .45f, .16f, new Color(220, 45, 35), new Color(220, 45, 35));
+                            Glow(p.Pos + axis * .55f, .22f + .08f * MathF.Sin(p.Age * 40f), new Color(255, 220, 60));
+                        }
+                        else
+                        {
+                            for (int k = 0; k < 4; k++)
+                            {
+                                float a = p.Spin + k * MathHelper.Pi / 2f;
+                                Vector3 axis = _cameraRight * MathF.Cos(a) + _cameraUp * MathF.Sin(a);
+                                Triangle(p.Pos - axis * .5f, p.Pos + axis * .5f, p.Pos + axis * .7f,
+                                    p.Tint, p.Tint, Color.White);
+                            }
+                            Glow(p.Pos, .5f, p.Tint * .5f);
+                        }
                         break;
                     }
                 }

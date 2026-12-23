@@ -49,6 +49,116 @@ public static class World3D
     public const int UndergroundHalfSpan = 16;
     public static int UndergroundZMin => Math.Max(1, HomeZ - UndergroundHalfSpan);
     public static int UndergroundZMax => Math.Min(Depth - 2, HomeZ + UndergroundHalfSpan);
+    // Sky zone: well above the ground surface (floating islands / sky clouds).
+    // Depth >= 60 + high altitude, or a sky-island material well above
+    // the surface. Allocation-free, O(1).
+    private static bool IsSkyMaterial(ushort type)
+        => type is TileID.Cloud or TileID.RainCloud or TileID.SnowCloud or TileID.Sunplate;
+
+    private static bool IsSkyZone(int tx, int ty)
+    {
+        if (Depth >= 60 && ty < Math.Max(40, Main.spawnTileY - 55))
+            return true;
+        if (tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
+            && ty < (int)Main.worldSurface - 25 && Main.tile[tx, ty].HasTile
+            && IsSkyMaterial(Main.tile[tx, ty].TileType))
+            return true;
+        return false;
+    }
+
+    // One-slot (tx, ty) cache for the sky-island horizontal span. BuildChunk
+    // iterates tx outer / z inner, so ~96 of 97 calls hit this cache.
+    private static int lastSkyTx = int.MinValue;
+    private static int lastSkyTy = int.MinValue;
+    private static float lastSkyMidX;
+    private static float lastSkyHalfW;
+    private static bool lastSkyIsSmallCloud;
+    private static bool lastSkyHasFeature;
+
+    private static bool SkyColumnHasSolid(int x, int ty)
+    {
+        for (int y = ty - 10; y <= ty + 10; y++)
+            if (IsSolidPlane(x, y))
+                return true;
+        return false;
+    }
+
+    // Horizontal extent of the island/cloud around (tx, ty): scan up to 45
+    // tiles each way, allowing one empty column gap. Also records whether
+    // the span contains a chest/door/water/grass (then it is a real island,
+    // not a pure decorative puff).
+    private static void ComputeSkySpan(int tx, int ty,
+        out float midX, out float halfW, out bool isSmallCloud, out bool hasFeature)
+    {
+        if (tx == lastSkyTx && ty == lastSkyTy)
+        {
+            midX = lastSkyMidX;
+            halfW = lastSkyHalfW;
+            isSmallCloud = lastSkyIsSmallCloud;
+            hasFeature = lastSkyHasFeature;
+            return;
+        }
+        int xL = tx;
+        int gap = 0;
+        for (int dx = 1; dx <= 45; dx++)
+        {
+            int x = tx - dx;
+            if (x < 0)
+                break;
+            if (SkyColumnHasSolid(x, ty))
+            {
+                xL = x;
+                gap = 0;
+            }
+            else if (++gap > 1)
+                break;
+        }
+        int xR = tx;
+        gap = 0;
+        for (int dx = 1; dx <= 45; dx++)
+        {
+            int x = tx + dx;
+            if (x >= Main.maxTilesX)
+                break;
+            if (SkyColumnHasSolid(x, ty))
+            {
+                xR = x;
+                gap = 0;
+            }
+            else if (++gap > 1)
+                break;
+        }
+        midX = (xL + xR) * 0.5f;
+        halfW = Math.Max(2f, (xR - xL) * 0.5f);
+        isSmallCloud = halfW <= 8f;
+        hasFeature = false;
+        for (int x = xL; x <= xR && !hasFeature; x++)
+        {
+            for (int y = ty - 10; y <= ty + 10; y++)
+            {
+                if (x < 0 || x >= Main.maxTilesX || y < 0 || y >= Main.maxTilesY)
+                    continue;
+                Tile t = Main.tile[x, y];
+                if (!t.HasTile)
+                    continue;
+                if (t.TileType is TileID.Containers or TileID.Containers2
+                    or TileID.ClosedDoor or TileID.OpenDoor
+                    or TileID.Grass or TileID.JungleGrass or TileID.CorruptGrass
+                    or TileID.CrimsonGrass or TileID.HallowedGrass or TileID.MushroomGrass
+                    || t.LiquidAmount > 0)
+                {
+                    hasFeature = true;
+                    break;
+                }
+            }
+        }
+        lastSkyTx = tx;
+        lastSkyTy = ty;
+        lastSkyMidX = midX;
+        lastSkyHalfW = halfW;
+        lastSkyIsSmallCloud = isSmallCloud;
+        lastSkyHasFeature = hasFeature;
+    }
 
     // Surface valley rim: smooth hill rising toward the z edges when Depth >= 60.
     // 0 at edgeDist >= 10, rising to ~5..9 blocks at edgeDist = 0.
@@ -99,6 +209,49 @@ public static class World3D
             or TileID.Signs or TileID.ShadowOrbs or TileID.ManaCrystal
             or TileID.Cloud or TileID.RainCloud;
     }
+    // Non-solid surface clutter (wild grass, flowers, plants) sitting one
+    // block above the ground. Rim hills / mounds must fill through it
+    // instead of skipping it, or a hollow air gap forms under every terrace.
+    private static bool IsReplaceableSurfaceClutter(Tile t)
+    {
+        if (!t.HasTile || t.TileType >= Main.tileSolid.Length)
+            return false;
+        if (Main.tileSolid[t.TileType] || IsStructuralTile(t.TileType))
+            return false;
+        return t.TileType is not (TileID.ClosedDoor or TileID.OpenDoor
+            or TileID.Trees or TileID.Sunflower or TileID.Torches
+            or TileID.Campfire or TileID.Rope or TileID.SilkRope
+            or TileID.VineRope or TileID.WebRope or TileID.MinecartTrack);
+    }
+
+    private static bool HasNaturalCaveWall(int tx, int ty)
+        => tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
+            && Main.tile[tx, ty].WallType != WallID.None
+            && !Main.wallHouse[Main.tile[tx, ty].WallType];
+
+    // Natural cave air near the surface with a solid ceiling above it:
+    // rim hills / mounds must not block the mouth.
+    private static bool IsNearCaveOpening(int tx, int ty)
+    {
+        if (ty < (int)Main.worldSurface - 45 || ty > (int)Main.worldSurface + 16)
+            return false;
+        for (int dx = -3; dx <= 3; dx++)
+        {
+            for (int dy = -2; dy <= 4; dy++)
+            {
+                int cx = tx + dx;
+                int cy = ty + dy;
+                if (cx < 0 || cx >= Main.maxTilesX || cy < 0 || cy >= Main.maxTilesY)
+                    continue;
+                if (Main.tile[cx, cy].HasTile || !HasNaturalCaveWall(cx, cy))
+                    continue;
+                if (IsSolidPlane(cx, cy - 1) || IsSolidPlane(cx, cy - 2))
+                    return true;
+            }
+        }
+        return false;
+    }
+
 
     // Watertight basin guard: self or any cardinal 2D neighbour holds liquid.
     public static bool HasLiquidNeighbor(int tx, int ty)
@@ -181,6 +334,7 @@ public static class World3D
         LastEditTx = tx;
         LastEditTy = ty;
         LastEditSingleTile = true;
+        lastSkyTx = int.MinValue;
         Version++;
     }
 
@@ -188,6 +342,7 @@ public static class World3D
     {
         Overrides.Clear();
         LastEditSingleTile = false;
+        lastSkyTx = int.MinValue;
         Version++;
     }
 
@@ -274,6 +429,15 @@ public static class World3D
                     break;
                 }
             }
+            // Floating-sky-island trees: scatter only within HomeZ ± 10
+            // (the round island's depth), still requiring solid ground.
+            if (IsSkyZone(tx, ty))
+            {
+                int skyZ = HomeZ + (int)(th % 21u) - 10;
+                if (groundY >= 0 && skyZ >= 0 && skyZ < Depth && IsSolid(rootTx, groundY, skyZ))
+                    return skyZ + 0.5f;
+                return HomeZ + 0.5f;
+            }
             if (groundY >= 0 && targetZ >= 0 && targetZ < Depth && IsSolid(rootTx, groundY, targetZ))
                 return targetZ + 0.5f;
             return HomeZ + 0.5f;
@@ -283,19 +447,36 @@ public static class World3D
         // (2x2 chest, 3x2 table, ...) computes the same (ax, ay).
         int ax = tx;
         int ay = ty;
-        for (int i = 0; i < 4 && ax > 0; i++)
+        if (tileType == TileID.Sunflower)
         {
-            Tile left = Main.tile[ax - 1, ty];
-            if (!left.HasTile || left.TileType != tileType)
-                break;
-            ax--;
+            // Sunflowers are 2x4: derive the anchor from this tile's own
+            // frame, never by walking left across neighbours (adjacent
+            // sunflowers would split the halves across different anchors).
+            Tile st = Main.tile[tx, ty];
+            if (st.HasTile)
+            {
+                int col = (st.TileFrameX % 36) >= 18 ? 1 : 0;
+                int row = Math.Clamp(st.TileFrameY / 18, 0, 3);
+                ax = tx - col;
+                ay = ty + (3 - row);
+            }
         }
-        for (int i = 0; i < 4 && ay < Main.maxTilesY - 1; i++)
+        else
         {
-            Tile below = Main.tile[ax, ay + 1];
-            if (!below.HasTile || below.TileType != tileType)
-                break;
-            ay++;
+            for (int i = 0; i < 4 && ax > 0; i++)
+            {
+                Tile left = Main.tile[ax - 1, ty];
+                if (!left.HasTile || left.TileType != tileType)
+                    break;
+                ax--;
+            }
+            for (int i = 0; i < 4 && ay < Main.maxTilesY - 1; i++)
+            {
+                Tile below = Main.tile[ax, ay + 1];
+                if (!below.HasTile || below.TileType != tileType)
+                    break;
+                ay++;
+            }
         }
 
         // Chairs sit beside their table: reuse the table's exact Z.
@@ -347,10 +528,18 @@ public static class World3D
             or TileID.MushroomPlants or TileID.DyePlants or TileID.BloomingHerbs
             or TileID.MatureHerbs or TileID.ImmatureHerbs)
         {
-            int margin = Depth >= 60 ? 11 : 3;
-            int tz = margin + (int)(h % (uint)Math.Max(1, Depth - 2 * margin));
+            int tz;
+            if (IsSkyZone(tx, ty))
+                tz = HomeZ + (int)(h % 21u) - 10;
+            else
+            {
+                int margin = Depth >= 60 ? 11 : 3;
+                tz = margin + (int)(h % (uint)Math.Max(1, Depth - 2 * margin));
+            }
             if (ay + 1 < Main.maxTilesY && tz >= 0 && tz < Depth
-                && IsSolid(ax, ay + 1, tz) && !IsSolid(ax, ay, tz))
+                && IsSolid(ax, ay + 1, tz) && !IsSolid(ax, ay, tz)
+                && (tileType != TileID.Sunflower || ax + 1 >= Main.maxTilesX
+                    || (IsSolid(ax + 1, ay + 1, tz) && !IsSolid(ax + 1, ay, tz))))
                 return tz + 0.5f;
             return HomeZ + 0.5f;
         }
@@ -446,8 +635,30 @@ public static class World3D
             && Math.Abs(z - HomeZ) >= 2;
 
         Tile t = Main.tile[tx, ty];
-        if (!t.HasTile)
+        // Replaceable surface clutter (wild grass etc. at groundTy - 1) must
+        // run through the air fill below, or rim hills / mounds leave a
+        // hollow air gap under every terrace. Non-solid clutter that fills
+        // nothing still returns false below, as before.
+        if (!t.HasTile || (Math.Abs(z - HomeZ) >= 2 && IsReplaceableSurfaceClutter(t)))
         {
+            // Sky zone: no valley rim / mounds / cavern envelope / organic
+            // fill. Skyware (DiscWall) air seals only the house's own
+            // front/back walls at HomeZ ± 6, leaving |z - HomeZ| > 6 open
+            // sky so the pavilion can be walked all around.
+            if (IsSkyZone(tx, ty))
+            {
+                if (t.WallType == WallID.DiscWall && Math.Abs(z - HomeZ) == 6)
+                {
+                    if (TryRoomFlankType(tx, ty, out ushort skyFlank))
+                    {
+                        tileType = skyFlank;
+                        return true;
+                    }
+                    tileType = TileID.Sunplate;
+                    return true;
+                }
+                return false;
+            }
             // Cozy room envelope: air tiles with a natural/underground wall
             // are sealed solid outside [RoomZMin, RoomZMax]; the interior
             // stays open. Vault the top inner corners under a ceiling.
@@ -495,10 +706,10 @@ public static class World3D
             }
             // Surface natural valley rim hills (Depth >= 60): raise the surface
             // smoothly toward the z edges instead of a floating plank cut-off.
-            if (ty < (int)Main.worldSurface + 2)
+            if (ty < (int)Main.worldSurface + 2 && !IsSkyZone(tx, ty))
             {
                 int raise = GetValleyRimRaise(tx, z);
-                if (raise > 0 && !HasLiquidNeighbor(tx, ty) && !IsRoomWallTile(tx, ty))
+                if (raise > 0 && !HasLiquidNeighbor(tx, ty) && !IsRoomWallTile(tx, ty) && !IsNearCaveOpening(tx, ty))
                 {
                     for (int dy = 1; dy <= raise && ty + dy < Main.maxTilesY; dy++)
                     {
@@ -508,6 +719,7 @@ public static class World3D
                         ushort groundType = groundTile.TileType;
                         if (groundType >= Main.tileSolid.Length || groundType >= Main.tileSolidTop.Length
                             || !Main.tileSolid[groundType] || Main.tileSolidTop[groundType]
+                            || IsSkyMaterial(groundType)
                             || IsStructuralTile(groundType)
                             || groundType is TileID.LivingWood or TileID.LivingMahogany
                             or TileID.LeafBlock or TileID.LivingMahoganyLeaves)
@@ -539,14 +751,14 @@ public static class World3D
             // Gentle valley floor undulation (Depth >= 60, surface air only):
             // broad +1 block meadow mounds, never noisy 1-block spikes.
             if (organic && Math.Abs(z - HomeZ) >= 6 && GetValleyRimRaise(tx, z) == 0
-                && !HasLiquidNeighbor(tx, ty) && !IsRoomWallTile(tx, ty)
+                && !IsSkyZone(tx, ty) && !HasLiquidNeighbor(tx, ty) && !IsRoomWallTile(tx, ty) && !IsNearCaveOpening(tx, ty)
                 && ty + 1 < Main.maxTilesY)
             {
                 Tile below = Main.tile[tx, ty + 1];
                 if (below.HasTile && below.TileType < Main.tileSolid.Length
                     && below.TileType < Main.tileSolidTop.Length
                     && Main.tileSolid[below.TileType] && !Main.tileSolidTop[below.TileType]
-                    && !IsStructuralTile(below.TileType))
+                    && !IsSkyMaterial(below.TileType) && !IsStructuralTile(below.TileType))
                 {
                     float mound = SmoothNoise(tx * 0.05f, 0f, z * 0.05f);
                     if (mound > 0.70f)
@@ -614,11 +826,107 @@ public static class World3D
         // HomeZ; decorations (trees, grass, flowers, furniture) stay 2D.
         if (!Main.tileSolid[type] || Main.tileSolidTop[type])
             return false;
+        // Sky shapes (cached span, ~1 scan per (tx, ty), not per z):
+        // Shape B: Sunplate only within HomeZ ± 6 (13 deep pavilion).
+        // Shape A: pure small clouds scattered off HomeZ, fluffy ellipse.
+        // Shape C: island body as an oval centred on HomeZ.
+        if (IsSkyZone(tx, ty))
+        {
+            if (type == TileID.Sunplate)
+            {
+                if (Math.Abs(z - HomeZ) > 6)
+                    return false;
+            }
+            else
+            {
+                ComputeSkySpan(tx, ty, out float midX, out float halfW,
+                    out bool isSmallCloud, out bool hasFeature);
+                if (isSmallCloud && type is TileID.Cloud or TileID.RainCloud or TileID.SnowCloud)
+                {
+                    float cloudCenterZ;
+                    if (hasFeature || Depth <= 32)
+                    {
+                        cloudCenterZ = HomeZ;
+                    }
+                    else
+                    {
+                        int cloudMargin = 16;
+                        uint ch = unchecked((uint)(int)midX * 73856093u
+                            ^ (uint)(ty / 12) * 19349663u ^ (uint)Main.worldID);
+                        cloudCenterZ = cloudMargin
+                            + (ch % (uint)Math.Max(1, Depth - 2 * cloudMargin));
+                    }
+                    float u = Math.Clamp((tx - midX) / Math.Max(2f, halfW), -1f, 1f);
+                    float zRad = MathF.Sqrt(Math.Max(0f, 1f - u * u))
+                        * Math.Clamp(halfW * 0.85f, 2.5f, 7f)
+                        + (SmoothNoise(tx * 0.2f, ty * 0.2f, z * 0.2f) - 0.5f) * 2.2f;
+                    if (MathF.Abs(z - cloudCenterZ) > zRad)
+                        return false;
+                }
+                else
+                {
+                    float u = Math.Clamp((tx - midX) / Math.Max(6f, halfW), -1f, 1f);
+                    float baseRad = Math.Clamp(halfW * 0.68f, 9f, 20f);
+                    float zRad = MathF.Sqrt(Math.Max(0f, 1f - u * u)) * baseRad
+                        + (SmoothNoise(tx * 0.12f, ty * 0.12f, z * 0.12f) - 0.45f) * 3.0f;
+                    // Keep at least 8 deep directly under a Sunplate house.
+                    for (int dy = 1; dy <= 2 && ty - dy >= 0; dy++)
+                    {
+                        if (Main.tile[tx, ty - dy].HasTile
+                            && Main.tile[tx, ty - dy].TileType == TileID.Sunplate)
+                        {
+                            zRad = Math.Max(zRad, 8f);
+                            break;
+                        }
+                    }
+                    bool hasLiquid = HasLiquidNeighbor(tx, ty);
+                    float limit = hasLiquid ? zRad + 1.5f : zRad;
+                    if (MathF.Abs(z - HomeZ) > limit)
+                        return false;
+                    // Watertight Sky Lakes: rim band stays solid (skip
+                    // later organic/rim handling, which is below-surface anyway).
+                    if (hasLiquid && MathF.Abs(z - HomeZ) > zRad - 1.5f)
+                    {
+                        tileType = type;
+                        return true;
+                    }
+                }
+            }
+        }
+        // Surface cave archway: a natural dirt/stone ceiling over a cave
+        // mouth is carved open (+1 across HomeZ +/- 8, +2 crown at
+        // HomeZ +/- 5) so entrances are a tall rounded arch, not a slit.
+        // Two solid blocks above are required, never punching thin roofs.
+        if (ty >= (int)Main.worldSurface - 40 && ty <= (int)Main.worldSurface + 18
+            && (type is TileID.Dirt or TileID.Stone or TileID.Mud
+            or TileID.Sandstone or TileID.SnowBlock or TileID.IceBlock)
+            && !IsStructuralTile(type) && !HasLiquidNeighbor(tx, ty)
+            && !IsLivingWall(t.WallType) && Math.Abs(z - HomeZ) <= 9
+            && IsSolidPlane(tx, ty - 1) && IsSolidPlane(tx, ty - 2))
+        {
+            bool below1 = ty + 1 < Main.maxTilesY
+                && !Main.tile[tx, ty + 1].HasTile && HasNaturalCaveWall(tx, ty + 1);
+            if (below1 && Math.Abs(z - HomeZ) <= 8)
+                return false;
+            bool below2 = ty + 2 < Main.maxTilesY
+                && !Main.tile[tx, ty + 2].HasTile && HasNaturalCaveWall(tx, ty + 2);
+            if (below2 && IsSolidPlane(tx, ty + 1) && Math.Abs(z - HomeZ) <= 5)
+                return false;
+        }
+        // A rim hill sitting on a surface grass tile buries it: return
+        // subsurface instead of a green stripe inside the hillside.
+        if ((type is TileID.Grass or TileID.JungleGrass or TileID.CorruptGrass
+            or TileID.CrimsonGrass or TileID.HallowedGrass)
+            && !IsSkyZone(tx, ty) && ty < (int)Main.worldSurface + 2 && GetValleyRimRaise(tx, z) > 0)
+        {
+            tileType = type == TileID.JungleGrass ? TileID.Mud : TileID.Dirt;
+            return true;
+        }
 
         // Organic relief: carve cave walls, arches and surface edges on outer
         // layers. Structural tiles, living trees/canopies, ores and liquid
         // basins are exempt (watertight pools).
-        if (organic && !isTrunk && !isCanopy && !IsStructuralTile(type)
+        if (organic && ty > (int)Main.worldSurface + 4 && !isTrunk && !isCanopy && !IsStructuralTile(type)
             && !HasLiquidNeighbor(tx, ty) && HasAirNeighborInPlane(tx, ty)
             && !HasNonHouseWallAround(tx, ty))
         {

@@ -165,7 +165,7 @@ public static class Melee3D
     private static bool Contact(NPC n, Vector3 a, Vector3 b, float radius, out Vector3 point)
     {
         Vector3 center = Center(n);
-        Vector3 half = new(n.width / 32f, n.height / 32f, Math.Clamp(n.width / 36f, .32f, 1.2f));
+        Vector3 half = new(MathF.Max(.45f, n.width / 32f), MathF.Max(.45f, n.height / 32f), Math.Clamp(n.width / 32f, .45f, 3.8f));
         Vector3 delta = b - a;
         float length = MathF.Max(.00001f, delta.LengthSquared());
         point = a + delta * Math.Clamp(Vector3.Dot(center - a, delta) / length, 0f, 1f);
@@ -287,8 +287,7 @@ public static class Melee3D
                 }
                 break;
             case ItemID.TerraBlade:
-                var terraWave = Attack(Kind.Wave, hand, aim, .52f, 1);
-                terraWave.Damage = 1;
+                var terraWave = Attack(Kind.Wave, hand, aim, 2.2f, 1f);
                 terraWave.Velocity = aim * 30f;
                 WeaponVfx3D.SpawnTerraWave(hand, aim, 30f);
                 break;
@@ -345,8 +344,13 @@ public static class Melee3D
         int sign = n.Center.X >= local.Center.X ? 1 : -1;
         bool crit = Main.rand.Next(100) < e.Crit;
         int damage = Math.Max(1, (int)(e.Damage * scale));
-        try { local.ApplyDamageToNPC(n, damage, e.Knock, sign, crit); }
-        catch { n.SimpleStrikeNPC(damage, sign, crit, e.Knock); }
+        int beforeLife = n.life;
+        try { local.ApplyDamageToNPC(n, damage, e.Knock, sign, crit, DamageClass.Melee, true); } catch { }
+        if (n.active && n.life >= beforeLife)
+        {
+            try { n.SimpleStrikeNPC(damage, sign, crit, e.Knock, DamageClass.Melee, true); } catch { }
+            if (n.active && n.life <= 0) { try { n.checkDead(); } catch { } }
+        }
         Enemy3D.ApplyKnockback(n, Unit(e.Aim, Vector3.UnitX) * Math.Clamp(e.Knock * 1.5f, 2.5f, 10f) + Vector3.Up * 1.5f);
         int buff = e.Type switch
         {
@@ -509,7 +513,7 @@ public static class Melee3D
         float radius = e.Kind switch
         {
             Kind.Spore => 1.18f,
-            Kind.Wave => 1.36f,
+            Kind.Wave => 1.55f,
             Kind.Flail => .72f,
             _ => .47f
         };

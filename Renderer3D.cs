@@ -19,13 +19,13 @@ namespace Terrarium3D
     public sealed class Renderer3D : IDisposable
     {
         private const float GlassTileRepeat = 8f; // glass texture covers 8 tiles
-        // Long-range view: 176 tiles wide, 88 tall. X-strip chunks keep
+        // Long-range view: 320 tiles wide, 208 tall. X-strip chunks keep
         // distant terrain cached while only entering chunks are built.
-        private const int ViewRadiusX = 80;
-        private const int ViewRadiusY = 44;
+        private const int ViewRadiusX = 160;
+        private const int ViewRadiusY = 104;
         private const int ChunkWidth = 16;
         private const int ChunkHeight = 32;
-        private const int MaxChunkBuildsPerFrame = 2;
+        private const int MaxChunkBuildsPerFrame = 4;
 
         private enum PartKind { Lid, Trunk, Leaves, Crown }
         private sealed class MovingPart
@@ -77,7 +77,7 @@ namespace Terrarium3D
                 part.Angle = target;
                 var vertices = part.Kind switch
                 {
-                    PartKind.Trunk => chunk.PropBuckets[TileID.Trees],
+                    PartKind.Trunk => chunk.Trunks,
                     PartKind.Crown => chunk.TreeTopVerts,
                     _ => chunk.Models
                 };
@@ -92,19 +92,40 @@ namespace Terrarium3D
             }
         }
 
-        private sealed class ChunkMesh
+        private sealed class ChunkMesh : IDisposable
         {
             public readonly List<MovingPart> Parts = new();
-            public Dictionary<ushort, VertexPositionColorTexture[]> Buckets = new();
-            public Dictionary<ushort, VertexPositionColorTexture[]> PropBuckets = new();
-            public Dictionary<Texture2D, VertexPositionColorTexture[]> Walls = new();
-            public VertexPositionColorTexture[] GrassTopVerts = Array.Empty<VertexPositionColorTexture>();
+            public readonly Dictionary<ushort, VertexBuffer> Buckets = new();
+            public readonly Dictionary<ushort, VertexBuffer> PropBuckets = new();
+            public readonly Dictionary<Texture2D, VertexBuffer> Walls = new();
+            public VertexBuffer GrassTopVerts, BiomeWallBackVerts, BiomeWallFrontVerts;
+            public VertexPositionColorTexture[] Trunks = Array.Empty<VertexPositionColorTexture>();
             public VertexPositionColorTexture[] TreeTopVerts = Array.Empty<VertexPositionColorTexture>();
             public VertexPositionColorTexture[] Models = Array.Empty<VertexPositionColorTexture>();
-            public VertexPositionColorTexture[] BiomeWallBackVerts = Array.Empty<VertexPositionColorTexture>();
-            public VertexPositionColorTexture[] BiomeWallFrontVerts = Array.Empty<VertexPositionColorTexture>();
+            public bool IsDistant;
+            private readonly List<VertexBuffer> _buffers = new();
+            public bool IsEmpty => _buffers.Count == 0 && Models.Length == 0
+                && Trunks.Length == 0 && TreeTopVerts.Length == 0;
+
+            public VertexBuffer Upload(GraphicsDevice gd, List<VertexPositionColorTexture> vertices)
+            {
+                if (vertices.Count == 0)
+                    return null;
+                var buffer = new VertexBuffer(gd, typeof(VertexPositionColorTexture), vertices.Count, BufferUsage.WriteOnly);
+                _buffers.Add(buffer);
+                buffer.SetData(vertices.ToArray());
+                return buffer;
+            }
+
+            public void Dispose()
+            {
+                foreach (var buffer in _buffers)
+                    buffer.Dispose();
+                _buffers.Clear();
+            }
         }
 
+        private readonly List<ChunkMesh> _visibleChunks = new();
         private readonly Dictionary<(int ChunkX, int YBand), ChunkMesh> _chunks = new();
         private readonly HashSet<(int ChunkX, int YBand)> _dirtyLightChunks = new();
         private readonly Dictionary<ushort, Texture2D> _tileTextures = new Dictionary<ushort, Texture2D>();
@@ -158,7 +179,7 @@ namespace Terrarium3D
             CameraMode camMode = TerrariumSystem.CurrentCameraMode;
             bool diorama = camMode == CameraMode.Diorama25D;
             bool thirdPerson = camMode == CameraMode.ThirdPersonBehind;
-            RebuildIfNeeded(player, diorama);
+            RebuildIfNeeded(gd, player, diorama);
 
             Vector3 eye = player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
             Vector3 forward = new Vector3(
@@ -195,11 +216,12 @@ namespace Terrarium3D
 
             try
             {
+                gd.SetVertexBuffer(null);
                 _effect.World = Matrix.Identity;
                 float fov = thirdPerson ? 66f : diorama ? 56f
                     : Math.Clamp(TerrariumConfig.Instance?.FieldOfView ?? 75f, 60f, 100f);
                 _effect.Projection = Matrix.CreatePerspectiveFieldOfView(
-                    MathHelper.ToRadians(fov), gd.Viewport.AspectRatio, 0.1f, 450f);
+                    MathHelper.ToRadians(fov), gd.Viewport.AspectRatio, 0.1f, 720f);
                 _effect.View = Matrix.CreateLookAt(eye, eye + forward, Vector3.Up);
 
                 // TerrariumSystem already drew the static real biome
@@ -209,12 +231,25 @@ namespace Terrarium3D
                 if (!_underground)
                     DrawSkyDome(gd, eye, player.Position.X, diorama);
 
-                // Surface: crisp to ~77 tiles, only the outer edge blends.
+                // Surface: crisp to ~125 tiles, only the outer edge blends.
                 // Caves: black fog pushed out so torch light matters.
-                float fogStart = _underground ? 38f : ViewRadiusX * 0.86f;
-                float fogEnd = _underground ? 74f : ViewRadiusX * 1.18f;
+                float fogStart = _underground ? 38f : ViewRadiusX * 0.78f;
+                float fogEnd = _underground ? 74f : ViewRadiusX * 1.12f;
                 Vector3 fogVec = _underground ? Vector3.Zero : fogColor.ToVector3();
 
+                _visibleChunks.Clear();
+                // Project the full depth of the chunk onto the view axis, including wide valleys.
+                float reach = (MathF.Abs(forward.X) * ChunkWidth + MathF.Abs(forward.Y) * ChunkHeight
+                    + MathF.Abs(forward.Z) * depth) * 0.5f;
+                foreach (var (key, chunk) in _chunks)
+                {
+                    if (chunk.IsEmpty)
+                        continue;
+                    Vector3 center = new((key.ChunkX + 0.5f) * ChunkWidth,
+                        -(key.YBand + 0.5f) * ChunkHeight, depth * 0.5f);
+                    if (Vector3.Dot(center - eye, forward) + reach >= -ChunkWidth * 2)
+                        _visibleChunks.Add(chunk);
+                }
                 AnimateProps();
                 // Opaque tile buckets, per chunk.
                 gd.BlendState = BlendState.Opaque;
@@ -226,31 +261,19 @@ namespace Terrarium3D
                 _effect.FogEnd = fogEnd;
                 _effect.FogColor = fogVec;
 
-                foreach (ChunkMesh chunk in _chunks.Values)
+                foreach (ChunkMesh chunk in _visibleChunks)
                 {
-                    foreach (KeyValuePair<ushort, VertexPositionColorTexture[]> kv in chunk.Buckets)
+                    foreach (var (type, buffer) in chunk.Buckets)
                     {
-                        if (!_tileTextures.TryGetValue(kv.Key, out Texture2D tex) || tex == null || tex.IsDisposed)
-                            continue;
-                        VertexPositionColorTexture[] verts = kv.Value;
-                        if (verts == null || verts.Length == 0)
+                        if (!_tileTextures.TryGetValue(type, out Texture2D tex) || tex == null || tex.IsDisposed)
                             continue;
                         _effect.Texture = tex;
-                        foreach (EffectPass pass in _effect.CurrentTechnique.Passes)
-                        {
-                            pass.Apply();
-                            gd.DrawUserPrimitives(PrimitiveType.TriangleList, verts, 0, verts.Length / 3);
-                        }
+                        DrawBuffer(gd, _effect, buffer);
                     }
-                    // Procedural lush grass tops (all biome grasses).
-                    if (chunk.GrassTopVerts.Length > 0 && _grassTopTex is { IsDisposed: false })
+                    if (chunk.GrassTopVerts != null && _grassTopTex is { IsDisposed: false })
                     {
                         _effect.Texture = _grassTopTex;
-                        foreach (EffectPass pass in _effect.CurrentTechnique.Passes)
-                        {
-                            pass.Apply();
-                            gd.DrawUserPrimitives(PrimitiveType.TriangleList, chunk.GrassTopVerts, 0, chunk.GrassTopVerts.Length / 3);
-                        }
+                        DrawBuffer(gd, _effect, chunk.GrassTopVerts);
                     }
                     _effect.Texture = _whiteTexture;
                     DrawBoxes(gd, chunk.Models, chunk.Models.Length);
@@ -275,31 +298,30 @@ namespace Terrarium3D
                     gd.DepthStencilState = DepthStencilState.Default;
                     gd.RasterizerState = RasterizerState.CullNone;
                     gd.SamplerStates[0] = SamplerState.PointClamp;
-                    foreach (ChunkMesh chunk in _chunks.Values)
+                    foreach (ChunkMesh chunk in _visibleChunks)
                     {
-                        foreach (var (texture, vertices) in chunk.Walls)
+                        foreach (var (texture, buffer) in chunk.Walls)
                         {
                             if (texture.IsDisposed)
                                 continue;
                             _propEffect.Texture = texture;
-                            foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
-                            {
-                                pass.Apply();
-                                gd.DrawUserPrimitives(PrimitiveType.TriangleList, vertices, 0, vertices.Length / 3);
-                            }
+                            DrawBuffer(gd, _propEffect, buffer);
                         }
-                        foreach (KeyValuePair<ushort, VertexPositionColorTexture[]> kv in chunk.PropBuckets)
+                        foreach (var (type, buffer) in chunk.PropBuckets)
                         {
-                            if (!_tileTextures.TryGetValue(kv.Key, out Texture2D tex) || tex == null || tex.IsDisposed)
-                                continue;
-                            VertexPositionColorTexture[] verts = kv.Value;
-                            if (verts == null || verts.Length == 0)
+                            if (!_tileTextures.TryGetValue(type, out Texture2D tex) || tex == null || tex.IsDisposed)
                                 continue;
                             _propEffect.Texture = tex;
+                            DrawBuffer(gd, _propEffect, buffer);
+                        }
+                        if (chunk.Trunks.Length > 0 && _tileTextures.TryGetValue(TileID.Trees, out var trunk)
+                            && trunk is { IsDisposed: false })
+                        {
+                            _propEffect.Texture = trunk;
                             foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
                             {
                                 pass.Apply();
-                                gd.DrawUserPrimitives(PrimitiveType.TriangleList, verts, 0, verts.Length / 3);
+                                gd.DrawUserPrimitives(PrimitiveType.TriangleList, chunk.Trunks, 0, chunk.Trunks.Length / 3);
                             }
                         }
                         // Real Terraria treetops (crossed cutout pair).
@@ -362,6 +384,7 @@ namespace Terrarium3D
             }
             finally
             {
+                gd.SetVertexBuffer(null);
                 gd.BlendState = savedBlend;
                 gd.DepthStencilState = savedDepth;
                 gd.RasterizerState = savedRasterizer;
@@ -412,7 +435,7 @@ namespace Terrarium3D
         {
             const int longitudeSegments = 24;
             const int latitudeBands = 10;
-            const float radius = 320f;
+            const float radius = 580f;
             Color horizon = SkyHorizon(zenith);
             if (Main.dayTime)
                 zenith = Color.Lerp(zenith, new Color(74, 156, 238), 0.65f * Math.Min(zenith.R, zenith.G) / 255f);
@@ -455,7 +478,7 @@ namespace Terrarium3D
         private static VertexPositionColorTexture[] BuildStars()
         {
             const int count = 320;
-            const float radius = 300f;
+            const float radius = 540f;
             const float goldenAngle = 2.399963f; // pi * (3 - sqrt(5))
             Color[] palette =
             {
@@ -472,7 +495,7 @@ namespace Terrarium3D
                 float theta = i * goldenAngle;
                 Vector3 dir = new Vector3(horiz * MathF.Cos(theta), yFactor, horiz * MathF.Sin(theta));
                 Vector3 center = dir * radius;
-                float size = 1.0f + rng.NextSingle() * 1.4f; // 1.0..2.4
+                float size = 1.8f + rng.NextSingle() * 2.2f;
                 float half = size * 0.5f;
                 Color baseColor = palette[rng.Next(palette.Length)];
                 float brightness = 0.4f + rng.NextSingle() * 0.6f;
@@ -540,10 +563,10 @@ namespace Terrarium3D
             int frameH = day ? tex.Height : tex.Height / 8;
             Rectangle frame = new(0, day ? 0 : Main.moonPhase * frameH, tex.Width, frameH);
             float angle = (float)(Main.time / (day ? 54000.0 : 32400.0) * Math.PI);
-            Vector3 center = new(-MathF.Cos(angle) * 285f, MathF.Sin(angle) * 240f + 20f, 110f);
+            Vector3 center = new(-MathF.Cos(angle) * 500f, MathF.Sin(angle) * 420f + 35f, 190f);
             if (!TryBillboardBasis(Vector3.Normalize(center), out Vector3 right, out Vector3 down))
                 return;
-            float halfHeight = day ? 24f : 14f;
+            float halfHeight = day ? 42f : 25f;
             DrawSkyQuad(gd, tex, center, right * (halfHeight * tex.Width / frameH),
                 -down * halfHeight, Color.White, frame.Top / (float)tex.Height, frame.Bottom / (float)tex.Height);
         }
@@ -602,25 +625,25 @@ namespace Terrarium3D
                             continue;
                         float drift = (float)(Main.GameUpdateCount * 0.008 % 760);
                         float x = (i * 95f + drift + 760f - playerX * 0.03f % 760f) % 760f - 380f;
-                        float width = 36f + i % 3 * 12f;
+                        float width = (36f + i % 3 * 12f) * 1.65f;
                         DrawSkyQuad(gd, cloud, eye + (curved
-                            ? new Vector3(MathF.Cos(x / 760f * MathF.Tau) * 245f, 55f + i * 31 % 58,
-                                MathF.Sin(x / 760f * MathF.Tau) * 245f)
-                            : new Vector3(x, 55f + i * 31 % 58, side * 245f)),
+                            ? new Vector3(MathF.Cos(x / 760f * MathF.Tau) * 420f, (55f + i * 31 % 58) * (420f / 245f),
+                                MathF.Sin(x / 760f * MathF.Tau) * 420f)
+                            : new Vector3(x * 1.65f, (55f + i * 31 % 58) * (420f / 245f), side * 420f)),
                             (curved ? new Vector3(-MathF.Sin(x / 760f * MathF.Tau), 0, MathF.Cos(x / 760f * MathF.Tau)) : right)
                                 * (width / 2), Vector3.Up * (width * cloud.Height / cloud.Width / 2), tint);
                     }
                 }
                 if (curved)
                 {
-                    DrawLayer(layers.Far, 165f, 0.06f, 136f, 0.34f);
-                    DrawLayer(layers.Near >= 0 ? layers.Near : layers.Mid, 125f, 0.17f, 86f, layers.Near >= 0 ? 0.06f : 0.16f);
+                    DrawLayer(layers.Far, 310f, 0.06f, 255f, 0.34f);
+                    DrawLayer(layers.Near >= 0 ? layers.Near : layers.Mid, 245f, 0.17f, 168f, layers.Near >= 0 ? 0.06f : 0.16f);
                 }
                 else
                 {
-                    DrawLayer(layers.Far, classic ? 185f : 145f, 0.06f, classic ? 111f : 148f, 0.34f);
-                    DrawLayer(layers.Mid, classic ? 148f : 108f, 0.13f, classic ? 82f : 118f, 0.16f);
-                    DrawLayer(layers.Near, classic ? 115f : 78f, 0.22f, classic ? 60f : 95f, 0.06f);
+                    DrawLayer(layers.Far, classic ? 320f : 270f, 0.06f, classic ? 192f : 276f, 0.34f);
+                    DrawLayer(layers.Mid, classic ? 265f : 215f, 0.13f, classic ? 147f : 235f, 0.16f);
+                    DrawLayer(layers.Near, classic ? 220f : 170f, 0.22f, classic ? 115f : 207f, 0.06f);
                 }
 
                 void DrawLayer(int id, float distance, float scroll, float height, float mist)
@@ -646,7 +669,7 @@ namespace Terrarium3D
                     float u = (frame % 2) * span, v = (frame / 2) * span;
                     float width = height * (tex.Width / (float)tex.Height);
                     float bottom = eye.Y - distance * (classic ? 0.095f : curved ? 0.23f : 0.32f);
-                    float extent = MathF.Sqrt(400f * 400f - distance * distance);
+                    float extent = MathF.Sqrt(640f * 640f - distance * distance);
                     float repeats = curved ? Math.Max(1, MathF.Round(MathF.Tau * distance / width)) : 2 * extent / width;
                     float offset = (playerX * scroll / width) % 1f;
                     int count = 0;
@@ -816,7 +839,7 @@ namespace Terrarium3D
             _glassTexture = null;
             _grassTopTex?.Dispose();
             _grassTopTex = null;
-            _chunks.Clear();
+            ClearChunks();
             _crown = null;
             _tileTextures.Clear();
         }
@@ -940,14 +963,23 @@ namespace Terrarium3D
             }
         }
 
-        private void RebuildIfNeeded(Player3D player, bool diorama)
+        private void ClearChunks()
+        {
+            _visibleChunks.Clear();
+            foreach (var chunk in _chunks.Values)
+                chunk.Dispose();
+            _chunks.Clear();
+            _dirtyLightChunks.Clear();
+        }
+
+        private void RebuildIfNeeded(GraphicsDevice gd, Player3D player, bool diorama)
         {
             int px = (int)MathF.Floor(player.Position.X);
             int py = (int)MathF.Floor(-player.Position.Y);
             int depth = World3D.Depth;
             if (depth <= 0 || Main.maxTilesX <= 0 || Main.maxTilesY <= 0)
             {
-                _chunks.Clear();
+                ClearChunks();
                 return;
             }
 
@@ -1001,8 +1033,7 @@ namespace Terrarium3D
             World3D.CollectNearbyLightProps(px, py, 12, _placedTorchLights);
             if (globalChanged)
             {
-                _chunks.Clear();
-                _dirtyLightChunks.Clear();
+                ClearChunks();
             }
 
             int minChunkX = FloorDiv(px - ViewRadiusX, ChunkWidth);
@@ -1013,7 +1044,28 @@ namespace Terrarium3D
             {
                 if (chunkX < minChunkX - 1 || chunkX > maxChunkX + 1
                     || yBand < minBand || yBand > maxBand)
-                    _chunks.Remove((chunkX, yBand));
+                {
+                    if (_chunks.Remove((chunkX, yBand), out var evicted))
+                        evicted.Dispose();
+                    _dirtyLightChunks.Remove((chunkX, yBand));
+                }
+            }
+
+            int DistanceSquared((int ChunkX, int YBand) key)
+            {
+                int dx = key.ChunkX * ChunkWidth + ChunkWidth / 2 - px;
+                int dy = key.YBand * ChunkHeight + ChunkHeight / 2 - py;
+                return dx * dx + dy * dy;
+            }
+
+            void Refresh((int ChunkX, int YBand) key)
+            {
+                var replacement = BuildChunk(gd, key.ChunkX, key.YBand, DistanceSquared(key) > 88 * 88,
+                    underground, crown, biomeBg, diorama);
+                _chunks.TryGetValue(key, out var old);
+                _chunks[key] = replacement;
+                old?.Dispose();
+                _dirtyLightChunks.Remove(key);
             }
 
             // Rebuild the edit and its face/AO neighbours before budgeting streaming work.
@@ -1025,9 +1077,9 @@ namespace Terrarium3D
                 {
                     for (int yb = FloorDiv(ty - 1, ChunkHeight); yb <= lastY; yb++)
                     {
-                        bool cached = _chunks.Remove((cx, yb));
+                        bool cached = _chunks.ContainsKey((cx, yb));
                         if (cached || (cx >= minChunkX && cx <= maxChunkX && yb >= minBand && yb <= maxBand))
-                            _chunks[(cx, yb)] = BuildChunk(cx, yb, underground, crown, biomeBg, diorama);
+                            Refresh((cx, yb));
                     }
                 }
             }
@@ -1035,21 +1087,12 @@ namespace Terrarium3D
             var missing = new List<(int ChunkX, int YBand)>();
             for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++)
                 for (int yBand = minBand; yBand <= maxBand; yBand++)
-                    if (!_chunks.ContainsKey((chunkX, yBand)))
+                    if (!_chunks.TryGetValue((chunkX, yBand), out var existing)
+                        || (existing.IsDistant && DistanceSquared((chunkX, yBand)) <= 72 * 72))
                         missing.Add((chunkX, yBand));
-            missing.Sort((a, b) =>
-            {
-                int ax = a.ChunkX * ChunkWidth + ChunkWidth / 2 - px;
-                int ay = a.YBand * ChunkHeight + ChunkHeight / 2 - py;
-                int bx = b.ChunkX * ChunkWidth + ChunkWidth / 2 - px;
-                int by = b.YBand * ChunkHeight + ChunkHeight / 2 - py;
-                return (ax * ax + ay * ay).CompareTo(bx * bx + by * by);
-            });
-            // First frame / world edits are instant; walking only builds
-            // up to MaxChunkBuildsPerFrame newly entering chunks.
-            int budget = _chunks.Count == 0 || globalChanged ? int.MaxValue : MaxChunkBuildsPerFrame;
-            for (int i = 0; i < missing.Count && i < budget; i++)
-                _chunks[missing[i]] = BuildChunk(missing[i].ChunkX, missing[i].YBand, underground, crown, biomeBg, diorama);
+            missing.Sort((a, b) => DistanceSquared(a).CompareTo(DistanceSquared(b)));
+            for (int i = 0; i < missing.Count && i < MaxChunkBuildsPerFrame; i++)
+                Refresh(missing[i]);
 
             // Refresh up to 2 light-dirty chunks in-place so old geometry never disappears.
             if (_dirtyLightChunks.Count > 0)
@@ -1062,17 +1105,20 @@ namespace Terrarium3D
                         _dirtyLightChunks.Remove(key);
                         continue;
                     }
-                    _chunks[key] = BuildChunk(key.ChunkX, key.YBand, underground, crown, biomeBg, diorama);
-                    _dirtyLightChunks.Remove(key);
+                    Refresh(key);
                     if (++refreshed >= 2)
                         break;
                 }
             }
         }
 
-        private ChunkMesh BuildChunk(int chunkX, int yBand, bool underground, Texture2D crown, Texture2D biomeBg, bool diorama)
+        private static bool IsDistantClutter(ushort type) => type is TileID.Plants or TileID.Plants2
+            or TileID.JunglePlants or TileID.JunglePlants2 or TileID.CorruptPlants or TileID.CrimsonPlants
+            or TileID.HallowedPlants or TileID.HallowedPlants2 or TileID.DyePlants or TileID.Cobweb or TileID.Pots;
+
+        private ChunkMesh BuildChunk(GraphicsDevice gd, int chunkX, int yBand, bool distant, bool underground, Texture2D crown, Texture2D biomeBg, bool diorama)
         {
-            var chunk = new ChunkMesh();
+            var chunk = new ChunkMesh { IsDistant = distant };
             int minTx = Math.Max(0, chunkX * ChunkWidth);
             int maxTx = Math.Min(Main.maxTilesX - 1, chunkX * ChunkWidth + ChunkWidth - 1);
             int minTy = Math.Max(0, yBand * ChunkHeight);
@@ -1218,7 +1264,7 @@ namespace Terrarium3D
                         if (!World3D.TryGetTileType(tx, ty, z, out ushort tileType)
                             && !World3D.TryGetPlatformType(tx, ty, z, out tileType))
                             continue;
-                        if (tileType == TileID.MinecartTrack)
+                        if (tileType == TileID.MinecartTrack || (distant && IsDistantClutter(tileType)))
                             continue;
                         bool platform = TileID.Sets.Platforms[tileType];
                         if (!platform && (Main.tileSolidTop[tileType] || IsFurniture(tileType)))
@@ -1274,7 +1320,7 @@ namespace Terrarium3D
                     {
                         if (!World3D.TryGetOverride(tx, ty, oz, out ushort propType))
                             continue;
-                        if (propType == TileID.MinecartTrack)
+                        if (propType == TileID.MinecartTrack || (distant && IsDistantClutter(propType)))
                             continue;
                         if (propType is TileID.ClosedDoor or TileID.OpenDoor)
                         {
@@ -1336,7 +1382,7 @@ namespace Terrarium3D
                         continue;
                     }
 
-                    if (!t.HasTile || TileID.Sets.Platforms[t.TileType])
+                    if (!t.HasTile || TileID.Sets.Platforms[t.TileType] || (distant && IsDistantClutter(t.TileType)))
                         continue;
                     bool furniture = IsFurniture(t.TileType)
                         || (t.TileType != TileID.Trees && Main.tileFrameImportant[t.TileType]
@@ -1400,27 +1446,36 @@ namespace Terrarium3D
                 }
             }
 
-            foreach (KeyValuePair<ushort, List<VertexPositionColorTexture>> kv in localBuckets)
+            try
             {
-                if (kv.Value.Count > 0)
-                    chunk.Buckets[kv.Key] = kv.Value.ToArray();
-            }
+                foreach (var (type, faces) in localBuckets)
+                    if (faces.Count > 0)
+                        chunk.Buckets[type] = chunk.Upload(gd, faces);
 
-            foreach (KeyValuePair<ushort, List<VertexPositionColorTexture>> kv in localPropBuckets)
+                foreach (var (type, faces) in localPropBuckets)
+                {
+                    if (type == TileID.Trees)
+                        chunk.Trunks = faces.ToArray();
+                    else if (faces.Count > 0)
+                        chunk.PropBuckets[type] = chunk.Upload(gd, faces);
+                }
+
+                foreach (var (texture, faces) in walls)
+                    if (faces.Count > 0)
+                        chunk.Walls[texture] = chunk.Upload(gd, faces);
+
+                chunk.Models = models.ToArray();
+                chunk.TreeTopVerts = treeTopVerts.ToArray();
+                chunk.GrassTopVerts = chunk.Upload(gd, grassTopVerts);
+                chunk.BiomeWallBackVerts = chunk.Upload(gd, biomeBackVerts);
+                chunk.BiomeWallFrontVerts = chunk.Upload(gd, biomeFrontVerts);
+                return chunk;
+            }
+            catch
             {
-                if (kv.Value.Count > 0)
-                    chunk.PropBuckets[kv.Key] = kv.Value.ToArray();
+                chunk.Dispose();
+                throw;
             }
-
-            foreach (var (texture, faces) in walls)
-                chunk.Walls[texture] = faces.ToArray();
-
-            chunk.Models = models.ToArray();
-            chunk.TreeTopVerts = treeTopVerts.Count > 0 ? treeTopVerts.ToArray() : Array.Empty<VertexPositionColorTexture>();
-            chunk.GrassTopVerts = grassTopVerts.Count > 0 ? grassTopVerts.ToArray() : Array.Empty<VertexPositionColorTexture>();
-            chunk.BiomeWallBackVerts = biomeBackVerts.Count > 0 ? biomeBackVerts.ToArray() : Array.Empty<VertexPositionColorTexture>();
-            chunk.BiomeWallFrontVerts = biomeFrontVerts.Count > 0 ? biomeFrontVerts.ToArray() : Array.Empty<VertexPositionColorTexture>();
-            return chunk;
         }
 
         private Color Warm(Color shade, int x, int y, float z)
@@ -1458,15 +1513,32 @@ namespace Terrarium3D
             gd.SamplerStates[0] = SamplerState.PointWrap;
             gd.RasterizerState = RasterizerState.CullNone;
             _effect.Texture = _biomeBg;
-            foreach (ChunkMesh chunk in _chunks.Values)
+            foreach (ChunkMesh chunk in _visibleChunks)
             {
-                if (chunk.BiomeWallBackVerts.Length > 0)
-                    DrawBoxes(gd, chunk.BiomeWallBackVerts, chunk.BiomeWallBackVerts.Length);
-                if (!diorama && chunk.BiomeWallFrontVerts.Length > 0)
-                    DrawBoxes(gd, chunk.BiomeWallFrontVerts, chunk.BiomeWallFrontVerts.Length);
+                if (chunk.BiomeWallBackVerts != null)
+                    DrawBuffer(gd, _effect, chunk.BiomeWallBackVerts);
+                if (!diorama && chunk.BiomeWallFrontVerts != null)
+                    DrawBuffer(gd, _effect, chunk.BiomeWallFrontVerts);
             }
             gd.SamplerStates[0] = SamplerState.PointClamp;
             gd.RasterizerState = RasterizerState.CullCounterClockwise;
+        }
+
+        private static void DrawBuffer(GraphicsDevice gd, Effect effect, VertexBuffer buffer)
+        {
+            try
+            {
+                gd.SetVertexBuffer(buffer);
+                foreach (EffectPass pass in effect.CurrentTechnique.Passes)
+                {
+                    pass.Apply();
+                    gd.DrawPrimitives(PrimitiveType.TriangleList, 0, buffer.VertexCount / 3);
+                }
+            }
+            finally
+            {
+                gd.SetVertexBuffer(null);
+            }
         }
 
         private void DrawBoxes(GraphicsDevice gd, VertexPositionColorTexture[] vertices, int count)

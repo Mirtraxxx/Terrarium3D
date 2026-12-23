@@ -22,6 +22,10 @@ public static class Checks
         ("packaging", Packaging),
         ("bench-fill", BenchFill),
         ("bench-crater", BenchCrater),
+        ("flight-vanilla", MovementChecks.FlightMatchesVanilla),
+        ("boots-vanilla", MovementChecks.BootsMatchVanilla),
+        ("fast-collision", MovementChecks.FastMovementCollides),
+        ("frame-rate", MovementChecks.FrameRateIndependent),
     };
 
     private const int ChunkW = 18, ChunkH = 34;

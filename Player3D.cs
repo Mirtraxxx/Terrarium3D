@@ -23,6 +23,10 @@ public class Player3D
     // onto the integer voxel boundary and the wall still overlaps the AABB.
     private const float Eps = 0.002f;
     private const float Skin = 0.003f;
+    // Vanilla rules below work in px/tick at 60 ticks/s with +Y down, as Terraria.Player does.
+    private const float Tick = 1f / 60f;
+    private const float Px = 3.75f;          // 1 px/tick in tiles/s
+    private const float MaxSubStep = 0.4f;   // tiles; keeps top speeds from skipping collisions
 
     public Vector3 Position;
     public Vector3 Velocity;
@@ -39,21 +43,31 @@ public class Player3D
     private float _extraJumpThrustTimer;
     private MobilityJumpKind _extraJumpThrustKind;
     private float _thrustPulseTimer;
-    private float _wingFuel, _wingFuelMax;
-    private bool _canUseFlight;
-    private bool _isWingFlying;
-    private float _flightSoundTimer, _flightTrailTimer;
+    // Wing / rocket boot state, same meaning as the Terraria.Player fields of the same name.
+    private float _wingTime, _wingTimeMax;
+    private int _rocketTime, _rocketTimeMax, _rocketBoots, _wingsLogic;
+    private int _jumpTicks, _rocketDelay, _rocketSoundDelay, _runSoundDelay;
+    private bool _releaseJump = true, _rocketRelease = true, _canRocket, _flapSound;
+    private int _wingFrame, _wingFrameCounter;
+    private float _extraJumpDuration;
+    private float _flightTrailTimer;
+    private float _accumulator;
+    private Vector3 _pendingDash;
     private float _dashTimer, _dashCooldown, _dashBounceTimer, _dashTrailTimer;
     private Vector3 _dashDir;
     private int _dashTypeActive;
     private bool _dashBashDone;
     private int _dashLastHitNpc;
     private float _fallPeakY;
-    private float _runTimer, _runSpeed;
 
-    public float WingFuelFraction => _wingFuelMax > 0.01f ? Math.Clamp(_wingFuel / _wingFuelMax, 0f, 1f) : 0f;
-    public bool HasFlightGear => _wingFuelMax > 0.01f;
+    private float FlightTimeMax => _wingsLogic > 0 ? _wingTimeMax + (_rocketBoots > 0 ? _rocketTimeMax * 6 : 0)
+        : _rocketBoots > 0 ? _rocketTimeMax : 0f;
+    private float FlightTimeLeft => _wingsLogic > 0 ? _wingTime + (_rocketBoots > 0 ? _rocketTime * 6 : 0) : _rocketTime;
+    public float WingFuelFraction => FlightTimeMax > 0f ? Math.Clamp(FlightTimeLeft / FlightTimeMax, 0f, 1f) : 0f;
+    public bool HasFlightGear => FlightTimeMax > 0f;
     public bool IsAirborneFlightActive => !OnGround && HasFlightGear;
+    // Boots at sprint speed: Terraria's own run sound replaces the 3D footsteps.
+    public bool IsBootRunning { get; private set; }
 
     public int CurrentLayer => Math.Clamp((int)MathF.Floor(Position.Z) + 1, 1, World3D.Depth);
 
@@ -65,6 +79,12 @@ public class Player3D
         FacingYaw = Yaw;
         Pitch = 0f;
         OnGround = false;
+        _accumulator = 0f;
+        _pendingDash = Vector3.Zero;
+        _jumpTicks = _rocketDelay = _rocketTime = 0;
+        _wingTime = 0f;
+        _releaseJump = _rocketRelease = true;
+        _canRocket = false;
     }
 
     public void SyncToTerraria(Player player)
@@ -88,7 +108,7 @@ public class Player3D
             TurnFacingToward(MathF.Atan2(-wish.X, -wish.Z), dt);
         else
             TurnFacingToward(Yaw, dt);
-        UpdatePhysics(dt, wish, jump, sprint, dropThrough, local, dashWish, dropThrough || forwardInput < 0f, forwardInput > 0f && Pitch > 0.45f);
+        Simulate(dt, wish, jump, sprint, dropThrough, local, dashWish, dropThrough || forwardInput < 0f, forwardInput > 0f && Pitch > 0.45f);
     }
 
     // Diorama (2.5D side-view) movement: direct world X/Z input independent of
@@ -103,7 +123,19 @@ public class Player3D
             wish.Normalize();
         if (wish.Length() > 0.05f)
             TurnFacingToward(MathF.Atan2(-wish.X, -wish.Z), dt);
-        UpdatePhysics(dt, wish, jump, sprint, dropThrough, local, dashWish, dropThrough || moveZ > 0f, moveZ < 0f && Pitch > 0.45f);
+        Simulate(dt, wish, jump, sprint, dropThrough, local, dashWish, dropThrough || moveZ > 0f, moveZ < 0f && Pitch > 0.45f);
+    }
+
+    // Fixed 60 Hz steps, so the result does not depend on the frame rate.
+    private void Simulate(float dt, Vector3 wish, bool jump, bool sprint, bool dropThrough, Player local, Vector3 dashWish, bool ropeDown, bool ropeUpByLook)
+    {
+        if (dashWish.LengthSquared() > 0.01f)
+            _pendingDash = dashWish;
+        for (_accumulator += dt; _accumulator >= Tick - 1e-5f; _accumulator -= Tick)
+        {
+            UpdatePhysics(Tick, wish, jump, sprint, dropThrough, local, _pendingDash, ropeDown, ropeUpByLook);
+            _pendingDash = Vector3.Zero;
+        }
     }
 
     private void UpdatePhysics(float dt, Vector3 wish, bool jump, bool sprint, bool dropThrough, Player local, Vector3 dashWish, bool ropeDown, bool ropeUpByLook)
@@ -112,25 +144,17 @@ public class Player3D
         _prevJump = jump;
         bool onRope = IsTouchingRope();
         float effectiveJump = ComputeEffectiveJump(local);
-        ComputeFlightGear(local, out bool hasWings, out bool hasRockets, out float maxFuel);
+        _wingsLogic = local?.wingsLogic ?? 0;
+        _wingTimeMax = _wingsLogic > 0 ? local.wingTimeMax : 0;
+        _rocketBoots = local?.rocketBoots ?? 0;
+        _rocketTimeMax = local?.rocketTimeMax ?? 0;
+        if (_wingsLogic == 0) _wingTime = 0f;
+        if (_rocketBoots == 0) _rocketTime = _rocketDelay = 0;
+        bool hasGear = _wingsLogic > 0 || _rocketBoots > 0;
         if (OnGround || onRope)
-        {
             RefreshExtraJumps(local);
-            _wingFuel = maxFuel;
-            _wingFuelMax = maxFuel;
-            _canUseFlight = false;
-            _isWingFlying = false;
-        }
-        else if (!jump)
-        {
-            _canUseFlight = true;
-        }
-        if (!OnGround && !onRope && !HasAnyExtraJumpAvailable() && Velocity.Y <= 4f)
-            _canUseFlight = true;
 
-        float speed = ComputeHorizontalSpeed(dt, wish, sprint, local, hasWings);
-        Velocity.X = wish.X * speed;
-        Velocity.Z = wish.Z * speed;
+        UpdateHorizontal(wish, jump, sprint, dropThrough, local);
 
         if (OnGround)
             _coyoteTimer = 0.08f;
@@ -146,7 +170,6 @@ public class Player3D
         if (SandboxHooks.FlyMode)
         {
             Velocity.Y = jump ? 12f : dropThrough ? -12f : 0f;
-            _isWingFlying = false;
         }
         else if (onRope)
         {
@@ -158,18 +181,28 @@ public class Player3D
                 Velocity.Y = 7.5f;
             else
                 Velocity.Y = 0f;
-            _isWingFlying = false;
+            // Ropes restore flight time, as in vanilla.
+            _wingTime = _wingTimeMax;
+            _rocketTime = _rocketTimeMax;
+            _jumpTicks = _rocketDelay = 0;
+            _releaseJump = !jump;
+            _canRocket = _rocketRelease = false;
+        }
+        else if (hasGear)
+        {
+            UpdateGearVertical(dt, wish, jump, jumpJustPressed, dropThrough, ropeUpByLook, local, effectiveJump);
         }
         else
         {
-            bool flying = false;
+            _jumpTicks = 0;
+            _releaseJump = !jump;
             if (jump && _coyoteTimer > 0f && (jumpJustPressed || local == null || local.autoJump))
             {
                 Velocity.Y = effectiveJump;
                 OnGround = false;
                 _coyoteTimer = 0f;
             }
-            else if (jumpJustPressed && !OnGround && _coyoteTimer <= 0f && !SandboxHooks.FlyMode && TryExtraJump(local, effectiveJump))
+            else if (jumpJustPressed && !OnGround && _coyoteTimer <= 0f && TryExtraJump(local, effectiveJump))
             {
                 // Extra jump consumed; gravity still applies below.
             }
@@ -178,70 +211,29 @@ public class Player3D
                 if (jump)
                 {
                     Velocity.Y = MathF.Max(Velocity.Y, _extraJumpThrustKind == MobilityJumpKind.Sandstorm ? 17.5f : 15.5f);
-                    _thrustPulseTimer -= dt;
-                    if (_thrustPulseTimer <= 0f)
-                    {
-                        _thrustPulseTimer = 0.09f;
-                        MobilityVfx3D.SpawnDoubleJump(Position, _extraJumpThrustKind);
-                    }
-                    _extraJumpThrustTimer -= dt;
+                    PulseExtraJumpVfx(dt);
                 }
                 else
                     _extraJumpThrustTimer = 0f;
-            }
-            else if (jump && !OnGround && _extraJumpThrustTimer <= 0f && _canUseFlight && !HasAnyExtraJumpAvailable())
-            {
-                if (_wingFuel > 0f)
-                {
-                    float climbSpeed = hasWings && local != null
-                        ? Math.Clamp(11.5f + local.wingTimeMax * 0.038f, 13f, 20f)
-                        : 13f;
-                    Velocity.Y = MathF.Min(climbSpeed, Velocity.Y + (Gravity + 52f) * dt);
-                    _wingFuel = MathF.Max(0f, _wingFuel - dt);
-                    _fallPeakY = Position.Y;
-                    _isWingFlying = true;
-                    flying = true;
-                    _flightSoundTimer -= dt;
-                    if (_flightSoundTimer <= 0f)
-                    {
-                        _flightSoundTimer = hasWings ? 0.26f : 0.22f;
-                        if (local != null)
-                            SoundEngine.PlaySound(hasWings ? SoundID.Item32 : SoundID.Item13, local.Center);
-                    }
-                    _flightTrailTimer -= dt;
-                    if (_flightTrailTimer <= 0f)
-                    {
-                        _flightTrailTimer = 0.045f;
-                        MobilityVfx3D.SpawnFlightTrail(Position, Velocity, hasWings, hasRockets && !hasWings);
-                    }
-                }
-                else if (hasWings)
-                {
-                    // Wing slow-fall glide: out of wing time, still holding Space.
-                    if (Velocity.Y < -6.2f)
-                        Velocity.Y = -6.2f;
-                    _fallPeakY = Position.Y;
-                    _isWingFlying = true;
-                }
             }
             else if (!jump && Velocity.Y > 9.5f)
             {
                 // Variable jump height (tap = short hop, hold Space = full ~6.2 block Terraria leap).
                 Velocity.Y = MathF.Max(9.5f, Velocity.Y - Gravity * 1.4f * dt);
             }
-            if (!flying)
-                Velocity.Y -= Gravity * dt;
-            if (!flying && !(_extraJumpThrustTimer > 0f))
-                _isWingFlying = false;
+            Velocity.Y -= Gravity * dt;
         }
 
         UpdateDash(dt, local);
 
         float prevY = Position.Y;
         bool wasOnGround = OnGround;
-        MoveAxis(ref Velocity.X, dt, axis: 0, wasOnGround);
-        MoveAxis(ref Velocity.Z, dt, axis: 2, wasOnGround);
-        MoveAxis(ref Velocity.Y, dt, axis: 1, wasOnGround);
+        float rise = Velocity.Y;
+        Move(ref Velocity.X, dt, axis: 0, wasOnGround);
+        Move(ref Velocity.Z, dt, axis: 2, wasOnGround);
+        Move(ref Velocity.Y, dt, axis: 1, wasOnGround);
+        if (rise > 0f && Velocity.Y == 0f)
+            _jumpTicks = 0; // head hit a ceiling
         if (!dropThrough && Velocity.Y <= 0f)
             TryLandOnPlatform(prevY);
 
@@ -258,11 +250,6 @@ public class Player3D
                 }
             }
             RefreshExtraJumps(local);
-            ComputeFlightGear(local, out _, out _, out float landedFuel);
-            _wingFuel = landedFuel;
-            _wingFuelMax = landedFuel;
-            _canUseFlight = false;
-            _isWingFlying = false;
         }
         if (OnGround)
             _fallPeakY = Position.Y;
@@ -287,11 +274,273 @@ public class Player3D
         return effectiveJump;
     }
 
-    private static void ComputeFlightGear(Player local, out bool hasWings, out bool hasRockets, out float maxFuel)
+    // Terraria.Player.Update with wings or rocket boots equipped, in vanilla's order: JumpMovement,
+    // flight time, WingMovement, rocket boots, then boost / slow fall / glide / gravity.
+    private void UpdateGearVertical(float dt, Vector3 wish, bool jump, bool jumpJustPressed, bool down, bool up, Player local, float effectiveJump)
     {
-        hasWings = local != null && local.wingTimeMax > 0;
-        hasRockets = local != null && local.rocketBoots > 0 && local.rocketTimeMax > 0;
-        maxFuel = (hasWings ? local.wingTimeMax / 60f : 0f) + (hasRockets ? local.rocketTimeMax / 60f : 0f);
+        // The ceiling case: airborne with no vertical speed is not "standing" (vanilla leaves 0.01 there).
+        bool grounded = OnGround || (_coyoteTimer > 0f && jumpJustPressed);
+        float vy = grounded ? 0f : Velocity.Y == 0f ? 0.01f : -Velocity.Y / Px;
+        float jumpSpeed = Player.jumpSpeed;
+        bool justJumped = false;
+
+        if (!jump)
+        {
+            _jumpTicks = 0;
+            _releaseJump = _rocketRelease = true;
+            _extraJumpThrustTimer = 0f;
+        }
+        else
+        {
+            if (_jumpTicks > 0)
+            {
+                if (vy == 0f) _jumpTicks = 0;
+                else { vy = -jumpSpeed; _jumpTicks--; }
+            }
+            else if (grounded && (_releaseJump || local.autoJump))
+            {
+                vy = -jumpSpeed;
+                _jumpTicks = Player.jumpHeight;
+                _canRocket = _rocketRelease = false;
+                _coyoteTimer = 0f;
+                OnGround = false;
+                justJumped = true;
+            }
+            else if (!grounded && _releaseJump && TryExtraJump(local, effectiveJump))
+            {
+                // Vanilla extra jumps hold jumpSpeed for a fraction of a normal jump.
+                vy = -jumpSpeed;
+                _jumpTicks = (int)(Player.jumpHeight * _extraJumpDuration);
+                _canRocket = _rocketRelease = false;
+            }
+            _releaseJump = false;
+            if (_extraJumpThrustTimer > 0f)
+                PulseExtraJumpVfx(dt);
+        }
+
+        if (vy > -jumpSpeed && vy != 0f)
+            _canRocket = true;
+        if ((vy == 0f && _releaseJump) || (local.autoJump && justJumped))
+            _wingTime = _wingTimeMax;
+
+        bool hovering = down && jump && _wingTime > 0f;
+        bool flying = _wingsLogic > 0 && jump && _wingTime > 0f && _jumpTicks == 0 && vy != 0f;
+        if (hovering && _wingsLogic is 22 or 28 or 29 or 30 or 32 or 33 or 35 or 37 or 45)
+            flying = true;
+
+        // Modded wing hooks read the vanilla player, which otherwise stands still in 3D mode.
+        Vector2 savedVelocity = local.velocity;
+        local.velocity = new Vector2(Velocity.X / Px, vy);
+        bool customWings = false;
+        try { customWings = ItemLoader.WingUpdate(local, flying); } catch { }
+        if (flying)
+            WingMovement(ref vy, wish, jump, down, up, local);
+        if (_wingsLogic > 0)
+            AnimateWings(flying, customWings, vy, local);
+        local.velocity = savedVelocity;
+
+        if (_wingsLogic > 0 && _rocketBoots != 0 && vy != 0f && _rocketTime != 0)
+        {
+            int bonus = _rocketTime * 6;
+            _wingTime = MathF.Min(_wingTime + bonus, _wingTimeMax + bonus);
+            _rocketTime = 0;
+        }
+        if (vy == 0f || (local.autoJump && justJumped) || local.empressBrooch)
+            _rocketTime = _rocketTimeMax;
+        if ((_wingTime == 0f || _wingsLogic == 0) && _rocketBoots != 0 && jump && _rocketDelay == 0
+            && _canRocket && _rocketRelease && !HasAnyExtraJumpAvailable())
+        {
+            if (_rocketTime > 0)
+            {
+                _rocketTime--;
+                _rocketDelay = 10;
+                if (_rocketSoundDelay <= 0)
+                    PlayRocketSound(local);
+            }
+            else
+                _canRocket = false;
+        }
+        if (_rocketSoundDelay > 0)
+            _rocketSoundDelay--;
+
+        bool boosting = _rocketDelay > 0;
+        bool gliding = false;
+        if (boosting)
+        {
+            _rocketDelay--;
+            vy -= 0.1f;
+            if (vy > 0f) vy -= 0.5f;
+            else if (vy > -jumpSpeed * 0.5f) vy -= 0.1f;
+            if (vy < -jumpSpeed * 1.5f) vy = -jumpSpeed * 1.5f;
+        }
+        else if (!flying)
+        {
+            if (local.slowFall && !down)
+                vy += Player.defaultGravity / (up ? 10f : 3f);
+            else if (_wingsLogic > 0 && jump && vy > 0f)
+            {
+                gliding = true;
+                float gravityMultiplier = 1f / 3f, maxSpeedMultiplier = 1f / 3f;
+                bool apply = true;
+                try { apply = ItemLoader.WingGlidingSpeeds(local, ref gravityMultiplier, ref maxSpeedMultiplier); } catch { }
+                if (apply)
+                {
+                    vy += local.gravity * gravityMultiplier;
+                    if (vy > local.maxFallSpeed * maxSpeedMultiplier && !down)
+                        vy = local.maxFallSpeed * maxSpeedMultiplier;
+                }
+            }
+            else
+                vy += local.gravity;
+        }
+        vy = MathF.Min(vy, local.maxFallSpeed);
+        if (local.slowFall && !down)
+            vy = MathF.Min(vy, local.maxFallSpeed / (up ? 5f : 3f));
+
+        if (_wingsLogic is 22 or 28 or 30 or 31 or 33 or 35 or 37 or 45 && hovering)
+        {
+            vy *= _wingsLogic == 45 ? 0.8f : 0.9f;
+            if (vy > -2f && vy < 1f) vy = 1e-5f;
+            if (_wingsLogic == 37)
+            {
+                vy *= 0.92f;
+                if (vy > -2f && vy < 1f) vy = 1e-5f;
+            }
+        }
+        Velocity.Y = -vy * Px;
+
+        if (flying || boosting || gliding)
+        {
+            _fallPeakY = Position.Y;
+            _flightTrailTimer -= dt;
+            if ((flying || boosting) && _flightTrailTimer <= 0f)
+            {
+                _flightTrailTimer = 0.045f;
+                MobilityVfx3D.SpawnFlightTrail(Position, Velocity, flying, boosting && !flying);
+            }
+        }
+    }
+
+    // Terraria.Player.WingMovement.
+    private void WingMovement(ref float vy, Vector3 wish, bool jump, bool down, bool up, Player local)
+    {
+        float jumpSpeed = Player.jumpSpeed;
+        if (_wingsLogic == 4 && up)
+        {
+            vy -= 0.2f;
+            if (vy > 0f) vy -= 1f;
+            else if (vy > -jumpSpeed) vy -= 0.2f;
+            if (vy < -jumpSpeed * 3f) vy = -jumpSpeed * 3f;
+            _wingTime -= 2f;
+        }
+        else
+        {
+            float ascentWhenFalling = 0.5f, ascentWhenRising = 0.1f, maxCanAscend = 0.5f, maxAscent = 1.5f, constantAscend = 0.1f;
+            switch (_wingsLogic)
+            {
+                case 26 or 37:
+                    ascentWhenFalling = 0.75f; ascentWhenRising = 0.15f; maxCanAscend = 1f; maxAscent = 2.5f; constantAscend = 0.125f;
+                    break;
+                case 8 or 11 or 24 or 27 or 22:
+                    maxAscent = 1.66f;
+                    break;
+                case 21 or 12 or 20 or 23:
+                    maxAscent = 1.805f;
+                    break;
+                case 44:
+                    ascentWhenFalling = 0.85f; ascentWhenRising = 0.15f; maxCanAscend = 1f; maxAscent = 2.75f; constantAscend = 0.125f;
+                    break;
+                case 45:
+                    ascentWhenFalling = 0.95f; ascentWhenRising = 0.15f; maxCanAscend = 1f; maxAscent = 4.5f;
+                    break;
+                case 29 or 32:
+                    ascentWhenFalling = 0.85f; ascentWhenRising = 0.15f; maxCanAscend = 1f; maxAscent = 3f; constantAscend = 0.135f;
+                    break;
+                case 30 or 31:
+                    maxCanAscend = 1f; maxAscent = 2.45f;
+                    if (!down) constantAscend = 0.15f;
+                    break;
+            }
+            if (_wingsLogic is 44 or 45 && up)
+            {
+                vy -= 0.4f;
+                if (vy > 0f) vy -= 1f;
+                else if (vy > -jumpSpeed) vy -= 0.2f;
+                if (vy < -jumpSpeed * 3f) vy = -jumpSpeed * 3f;
+            }
+            try { ItemLoader.VerticalWingSpeeds(local, ref ascentWhenFalling, ref ascentWhenRising, ref maxCanAscend, ref maxAscent, ref constantAscend); } catch { }
+            vy -= constantAscend;
+            if (vy > 0f) vy -= ascentWhenFalling;
+            else if (vy > -jumpSpeed * maxCanAscend) vy -= ascentWhenRising;
+            if (vy < -jumpSpeed * maxAscent) vy = -jumpSpeed * maxAscent;
+            bool hoverStill = down && wish.LengthSquared() < 0.0025f && _wingsLogic is 22 or 28 or 30 or 31 or 37 or 45;
+            _wingTime -= hoverStill ? 0.5f : 1f;
+        }
+        if (local.empressBrooch && _wingTime != 0f)
+            _wingTime = _wingTimeMax;
+        _wingTime = MathF.Max(0f, _wingTime);
+    }
+
+    // Flap sound timing follows vanilla's own wing animation frames (modded wings decide in WingUpdate).
+    private void AnimateWings(bool flying, bool customWings, float vy, Player local)
+    {
+        if (local.wings == 45)
+            return; // vanilla plays these even while standing
+        int frame = local.wingFrame, counter = local.wingFrameCounter, jumpTicks = local.jump;
+        bool controlJump = local.controlJump;
+        local.wingFrame = _wingFrame;
+        local.wingFrameCounter = _wingFrameCounter;
+        local.jump = _jumpTicks;
+        local.controlJump = !_releaseJump;
+        try { local.WingFrame(flying, customWings); } catch { }
+        _wingFrame = local.wingFrame;
+        _wingFrameCounter = local.wingFrameCounter;
+        local.wingFrame = frame;
+        local.wingFrameCounter = counter;
+        local.jump = jumpTicks;
+        local.controlJump = controlJump;
+
+        if (customWings || !flying || local.wings is 0 or 4 or 22 or 24 or 28 or 30 or 33)
+            return;
+        if (_wingFrame != (local.wings is 43 or 44 ? 4 : 3))
+            _flapSound = false;
+        else
+        {
+            if (!_flapSound)
+                PlayAt(SoundID.Item32, local);
+            _flapSound = true;
+        }
+    }
+
+    private void PlayRocketSound(Player local)
+    {
+        if (local.vanityRocketBoots is 1 or 5)
+        {
+            _rocketSoundDelay = 30;
+            PlayAt(SoundID.Item13, local);
+        }
+        else if (local.vanityRocketBoots is 2 or 3 or 4)
+        {
+            _rocketSoundDelay = 15;
+            PlayAt(SoundID.Item24, local);
+        }
+    }
+
+    private static void PlayAt(SoundStyle style, Player local)
+    {
+        try { SoundEngine.PlaySound(style, local.Center); }
+        catch { /* Audio is cosmetic and may be unavailable. */ }
+    }
+
+    private void PulseExtraJumpVfx(float dt)
+    {
+        _thrustPulseTimer -= dt;
+        if (_thrustPulseTimer <= 0f)
+        {
+            _thrustPulseTimer = 0.09f;
+            MobilityVfx3D.SpawnDoubleJump(Position, _extraJumpThrustKind);
+        }
+        _extraJumpThrustTimer -= dt;
     }
 
     private void RefreshExtraJumps(Player local)
@@ -321,6 +570,7 @@ public class Player3D
         if (_availSandstorm)
         {
             _availSandstorm = false;
+            _extraJumpDuration = 3f;
             Velocity.Y = MathF.Max(Velocity.Y, effectiveJump * 0.88f);
             _extraJumpThrustTimer = 0.40f;
             _extraJumpThrustKind = MobilityJumpKind.Sandstorm;
@@ -333,6 +583,7 @@ public class Player3D
         if (_availBlizzard)
         {
             _availBlizzard = false;
+            _extraJumpDuration = 1.5f;
             Velocity.Y = MathF.Max(Velocity.Y, effectiveJump * 0.90f);
             _extraJumpThrustTimer = 0.22f;
             _extraJumpThrustKind = MobilityJumpKind.Blizzard;
@@ -345,6 +596,7 @@ public class Player3D
         if (_availFart)
         {
             _availFart = false;
+            _extraJumpDuration = 2f;
             Velocity.Y = effectiveJump * 1.18f;
             _fallPeakY = Position.Y;
             if (local != null) SoundEngine.PlaySound(SoundID.Item16, local.Center);
@@ -354,6 +606,7 @@ public class Player3D
         if (_availTsunami)
         {
             _availTsunami = false;
+            _extraJumpDuration = 1.25f;
             Velocity.Y = effectiveJump * 1.05f;
             _fallPeakY = Position.Y;
             if (local != null) SoundEngine.PlaySound(SoundID.DoubleJump, local.Center);
@@ -363,6 +616,7 @@ public class Player3D
         if (_availCloud)
         {
             _availCloud = false;
+            _extraJumpDuration = 0.75f;
             Velocity.Y = effectiveJump * 0.96f;
             _fallPeakY = Position.Y;
             if (local != null) SoundEngine.PlaySound(SoundID.DoubleJump, local.Center);
@@ -372,32 +626,110 @@ public class Player3D
         return false;
     }
 
-    private float ComputeHorizontalSpeed(float dt, Vector3 wish, bool sprint, Player local, bool hasWings)
+    private void UpdateHorizontal(Vector3 wish, bool jump, bool sprint, bool down, Player local)
     {
-        if (SandboxHooks.FlyMode)
-        {
-            _runTimer = 0f;
-            _runSpeed = 18f;
-            return 18f;
-        }
-        float moveMult = local != null ? Math.Clamp(local.moveSpeed, 0.7f, 1.85f) : 1f;
-        float baseSpeed = sprint && (TerrariumConfig.Instance?.AllowSprint ?? true)
-            ? SprintSpeed * Math.Clamp(moveMult, 0.9f, 1.45f)
-            : WalkSpeed * moveMult;
+        IsBootRunning = false;
+        if (_runSoundDelay > 0)
+            _runSoundDelay--;
         bool moving = wish.Length() > 0.05f;
-        _runTimer = moving ? _runTimer + dt : 0f;
-        float speed = baseSpeed;
-        if (local != null && local.accRunSpeed > 4f && moving && (sprint || _runTimer > 0.25f))
+        // Running shoes anywhere, or wings in the air, move the vanilla way. Otherwise: instant walk/sprint.
+        bool boots = local != null && local.accRunSpeed > 4f;
+        bool winged = _wingsLogic > 0 && !OnGround;
+        if (SandboxHooks.FlyMode || !(boots || winged))
         {
-            float target = Math.Clamp(local.accRunSpeed * 2.25f * Math.Clamp(moveMult, 0.85f, 1.4f), 13.5f, 22.5f);
-            _runSpeed = _runSpeed < target ? MathF.Min(target, _runSpeed + 30f * dt) : MathF.Max(target, _runSpeed - 40f * dt);
-            speed = _runSpeed;
+            float speed = 18f;
+            if (!SandboxHooks.FlyMode)
+            {
+                float moveMult = local != null ? Math.Clamp(local.moveSpeed, 0.7f, 1.85f) : 1f;
+                speed = sprint && (TerrariumConfig.Instance?.AllowSprint ?? true)
+                    ? SprintSpeed * Math.Clamp(moveMult, 0.9f, 1.45f)
+                    : WalkSpeed * moveMult;
+            }
+            Velocity.X = wish.X * speed;
+            Velocity.Z = wish.Z * speed;
+            return;
         }
-        else
-            _runSpeed = baseSpeed;
-        if (_isWingFlying && !OnGround && hasWings && local != null)
-            speed *= 1.25f + 0.13f * Math.Clamp(local.wingTimeMax / 180f, 0f, 1f);
-        return speed;
+
+        float max = local.maxRunSpeed, acc = local.accRunSpeed, accel = local.runAcceleration, slow = local.runSlowdown;
+        // The still vanilla player counts as standing for Magiluminescence; undo that in the air.
+        if (!OnGround && local.hasMagiluminescence)
+        {
+            accel /= 1.75f; max /= 1.15f; acc /= 1.15f; slow /= 1.75f;
+        }
+        if (winged)
+            WingRunSpeeds(local, jump && down && _wingTime > 0f, ref acc, ref accel, ref slow);
+        if (local.chilled)
+            acc = max;
+
+        var velocity = new Vector2(Velocity.X, Velocity.Z) / Px;
+        float current = velocity.Length();
+        if (moving)
+        {
+            Vector2 dir = Vector2.Normalize(new Vector2(wish.X, wish.Z));
+            // Looking around keeps the speed; only a turn of 90 degrees or more sheds it.
+            float along = Vector2.Dot(velocity, dir);
+            float p = along > 0.01f * current ? current : along;
+            if (p < max)
+            {
+                if (p < -slow) p += slow;
+                p += accel;
+            }
+            else if (p < acc)
+            {
+                if (OnGround || _wingsLogic > 0)
+                    p += accel * (_wingsLogic > 0 ? 0.4f : 0.2f);
+            }
+            else
+                p = MathF.Max(0f, p - (OnGround ? slow : slow * 0.5f));
+            velocity = dir * p;
+            if (OnGround && boots && p > (acc + max) * 0.5f)
+                RunSound(local);
+        }
+        else if (current > 0f)
+            velocity *= MathF.Max(0f, current - (OnGround ? slow : slow * 0.5f)) / current;
+        Velocity.X = velocity.X * Px;
+        Velocity.Z = velocity.Y * Px;
+    }
+
+    // Terraria.Player.WingAirLogicTweaks, including modded HorizontalWingSpeeds.
+    private void WingRunSpeeds(Player local, bool hoverDown, ref float acc, ref float accel, ref float slow)
+    {
+        float savedAcc = local.accRunSpeed, savedAccel = local.runAcceleration;
+        try
+        {
+            var stats = local.GetWingStats(_wingsLogic);
+            if (stats.HasDownHoverStats && hoverDown)
+            {
+                if (stats.DownHoverSpeedOverride != -1f)
+                    acc = stats.DownHoverSpeedOverride;
+                accel *= stats.DownHoverAccelerationMult;
+            }
+            else
+            {
+                if (stats.AccRunSpeedOverride != -1f && stats.AccRunSpeedOverride > acc)
+                    acc = stats.AccRunSpeedOverride;
+                accel *= stats.AccRunAccelerationMult;
+            }
+            if (_wingsLogic == 45)
+                slow *= 6f;
+            local.accRunSpeed = acc;
+            local.runAcceleration = accel;
+            ItemLoader.HorizontalWingSpeeds(local);
+            acc = local.accRunSpeed;
+            accel = local.runAcceleration;
+        }
+        catch { }
+        local.accRunSpeed = savedAcc;
+        local.runAcceleration = savedAccel;
+    }
+
+    private void RunSound(Player local)
+    {
+        IsBootRunning = true;
+        if (_runSoundDelay > 0)
+            return;
+        _runSoundDelay = local.hermesStepSound.IntendedCooldown;
+        PlayAt(local.hermesStepSound.Style ?? SoundID.Run, local);
     }
 
     private void TryStartDash(float dt, Player local, Vector3 dashWish)
@@ -587,6 +919,17 @@ public class Player3D
         return false;
     }
 
+    private void Move(ref float velocity, float dt, int axis, bool onGround)
+    {
+        int steps = Math.Max(1, (int)MathF.Ceiling(MathF.Abs(velocity) * dt / MaxSubStep));
+        for (int i = 0; i < steps; i++)
+        {
+            MoveAxis(ref velocity, dt / steps, axis, onGround);
+            if (velocity == 0f)
+                break; // blocked
+        }
+    }
+
     private void MoveAxis(ref float velocity, float dt, int axis, bool onGround)
     {
         if (velocity == 0f && axis != 1)
@@ -622,7 +965,8 @@ public class Player3D
                 if (clear && HasSolidSupportAt(steppedY))
                 {
                     _steppedThisTick = true;
-                    _stepCooldown = 0.14f;
+                    // Above sprint speed, stairs come faster than the cooldown and would act as walls.
+                    _stepCooldown = MathF.Abs(velocity) > SprintSpeed + 0.5f ? 0f : 0.14f;
                     return;
                 }
             }

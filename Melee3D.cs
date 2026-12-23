@@ -629,6 +629,7 @@ public static class Melee3D
         }
         if (e.Kind == Kind.Wave)
         {
+            if (e.Type == ItemID.TerraBlade) return;
             Vector3 side = (e.Right + e.Up * e.Side) * .7071f;
             Vector3 last = p - e.Aim - side * 1.6f;
             for (int i = 1; i <= 16; i++)

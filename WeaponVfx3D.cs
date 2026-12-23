@@ -16,7 +16,7 @@ public static class WeaponVfx3D
     {
         public Kind Type;
         public Vector3 Position, Direction;
-        public float Age, Life, Speed;
+        public float Age, Life, Speed, Roll;
         public int Sprite;
     }
 
@@ -29,6 +29,7 @@ public static class WeaponVfx3D
     private static BasicEffect _effect;
     private static Vector3 _eye, _right, _up;
     private static float _time;
+    private static bool _reverseWave;
 
     private static Vector3 Unit(Vector3 v, Vector3 fallback) =>
         v.LengthSquared() > 0.000001f ? Vector3.Normalize(v) : fallback;
@@ -52,7 +53,9 @@ public static class WeaponVfx3D
     {
         speed = Math.Max(1, speed);
         Add(new Fx { Type = Kind.Wave, Position = origin, Direction = Unit(dir, Vector3.Forward),
+            Roll = _reverseWave ? -0.42f : 0.42f,
             Speed = speed, Life = Math.Min(3f, 105f / speed), Sprite = ProjectileID.TerraBlade2Shot });
+        _reverseWave = !_reverseWave;
     }
 
     public static void SpawnDaedalusVolley(Vector3 skyOrigin, Vector3 targetPos, Vector3 dir, int arrowItemType)
@@ -114,6 +117,7 @@ public static class WeaponVfx3D
     public static void Reset()
     {
         Active.Clear();
+        _reverseWave = false;
         _count = 0;
         _time = 0;
     }
@@ -228,31 +232,60 @@ public static class WeaponVfx3D
                 return;
             }
             Flush(gd);
-            // The mask occupies the right side of each 170x170 frame. Center the arc on the hit position.
-            Vector3 projected = _right * Vector3.Dot(dir, _right) + _up * Vector3.Dot(dir, _up);
-            Vector3 forward = projected.LengthSquared() < 0.04f
-                ? Radial(_right, _up, 1.28f) : Vector3.Normalize(projected);
-            Vector3 span = _up * Vector3.Dot(forward, _right) - _right * Vector3.Dot(forward, _up);
-            Vector3 lead = Unit(forward + dir * 0.65f, forward);
-            Vector3 origin = p - lead * 1.65f;
+            float launch = MathHelper.SmoothStep(0f, 1f, fx.Age / 0.07f);
+            float scale = MathHelper.Lerp(0.55f, 1f, launch);
+            float distance = Vector3.Distance(_eye, p);
+            float visibility = MathHelper.SmoothStep(0f, 1f, distance / 1.6f);
+            float fade = visibility * MathHelper.SmoothStep(0f, 1f, (fx.Life - fx.Age) / 0.25f);
+            p += dir * (1.2f * (1f - launch) * (1f - visibility));
+
+            Basis(dir, out var u, out var v);
+            Vector3 span = Radial(u, v, fx.Roll);
+            // Pitch the blade plane 30 degrees so the curve stays visible down the flight axis.
+            Vector3 lead = dir * 0.8660254f + Vector3.Cross(span, dir) * 0.5f;
+            // Frame 3's central rim spans pixels 164-165 of the 170-pixel mask.
+            float rimRadius = 2.48f * scale;
+            Vector3 origin = p - lead * (rimRadius * 80f / 85f);
 
             void Layer(int frame, float radius, float offset, Color tint)
             {
-                Vector3 center = origin + lead * offset;
+                Vector3 center = origin + lead * (offset * scale);
                 Vector3 x = lead * radius, y = span * radius;
                 Quad(center - x + y, center + x + y, center + x - y, center - x - y,
                     tint, tint, frame / 4f, (frame + 1) / 4f);
             }
 
-            Layer(0, 2.56f, -0.24f, new Color(28, 165, 220) * 0.65f);
-            Layer(0, 2.48f, -0.04f, new Color(55, 245, 110) * 0.90f);
-            Layer(3, 2.48f, 0f, new Color(220, 255, 235));
-            Flush(gd, tex);
+            gd.SamplerStates[0] = SamplerState.LinearClamp;
+            try
+            {
+                // Linear filtering interpolates opaque texels with transparent black.
+                // Premultiply the tints too, so edge coverage is applied only once.
+                gd.BlendState = BlendState.AlphaBlend;
+                Layer(0, 2.56f * scale, -0.24f, new Color(18, 115, 215) * (190f / 255f * fade));
+                Layer(0, rimRadius, -0.04f, new Color(38, 225, 95) * (225f / 255f * fade));
+                Flush(gd, tex);
+                gd.BlendState = BlendState.Additive;
+                Layer(3, rimRadius, 0f, new Color(210, 255, 230) * (0.85f * fade));
+                Flush(gd, tex);
+            }
+            finally
+            {
+                gd.BlendState = BlendState.Additive;
+                gd.SamplerStates[0] = SamplerState.PointClamp;
+            }
+
             for (int i = 0; i < 4; i++)
             {
                 float angle = (i - 1.5f) * 0.46f;
                 float pulse = 0.5f + 0.5f * MathF.Sin(_time * 18f + i * 2.4f);
-                Star(origin + Radial(lead, span, angle) * 2.42f, 0.10f + 0.13f * pulse, Color.White);
+                Vector3 glint = origin + Radial(lead, span, angle) * (rimRadius * 80f / 85f);
+                float size = (0.10f + 0.13f * pulse) * scale;
+                for (int ray = 0; ray < 4; ray++)
+                {
+                    Vector3 tip = Radial(_right, _up, ray * MathHelper.PiOver2) * size;
+                    Vector3 wing = Radial(_right, _up, (ray + 1) * MathHelper.PiOver2) * (size * 0.11f);
+                    Quad(glint - wing, glint + wing, glint + tip, glint + tip, Color.White * fade, Color.Transparent);
+                }
             }
             return;
         }

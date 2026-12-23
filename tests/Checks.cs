@@ -36,6 +36,9 @@ public static class Checks
         ("mount-vanilla", MountChecks.MatchesVanilla),
         ("mount-drill", MountChecks.Drill),
         ("mount-lifecycle", MountChecks.Lifecycle),
+        ("mesh-faces", RendererChecks.MeshFaces),
+        ("mesh-bomb", RendererChecks.MeshBomb),
+        ("bench-walk", RendererChecks.BenchWalk),
     };
 
     private const int ChunkW = 18, ChunkH = 34;

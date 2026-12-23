@@ -62,6 +62,7 @@ public static class Checks
         ("open-door", OpenDoor),
         ("mod-windows", WindowChecks.CheatSheet),
         ("projectile-depth", ProjectileChecks.Run),
+        ("ranged-mobs", RangedChecks.Run),
         ("hell", Hell),
         ("dungeon-entrance", DungeonEntranceChecks.Run),
         ("sky-islands", SkyIslandChecks.Run),

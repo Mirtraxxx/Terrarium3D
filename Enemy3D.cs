@@ -14,7 +14,7 @@ namespace Terrarium3D;
 // heading through X and Z, and syncs npc.Bottom / npc.velocity back so
 // Terraria's FindFrame animation (slime squish, zombie walk, eye rotation,
 // bird flap) stays alive. Allocation-free per tick: one struct array.
-public static class Enemy3D
+public static partial class Enemy3D
 {
     private const float Gravity = 28f;
     // Same float32 ULP issue as Player3D: ULP at X in [8192, 16384) is
@@ -46,6 +46,11 @@ public static class Enemy3D
         public Vector3 DashDir; // locked charge vector (Eye) / horizontal heading of the last leap (King Slime)
         public float TeleportZ; // depth of King Slime's teleport; vanilla keeps x and y in localAI
         public bool Summoned; // released by King Slime: fights from the start
+        // Mobs running vanilla's ranged AI (Enemy3D.Ranged.cs).
+        public float HeadingX, HeadingZ; // last way to the player in X/Z
+        public bool CollideX, CollideY;
+        public Vector3 OldVel; // before the voxels stopped it
+        public Vector3 Spot; // where a caster teleports
     }
 
     private static readonly MobState[] States = new MobState[Main.maxNPCs];
@@ -193,6 +198,8 @@ public static class Enemy3D
                 }
                 halfW = npc.width / 32f;
             }
+            else if (IsRanged(npc))
+                MoveRanged(ref s, npc, dt, halfW, height, wasOnGround);
             else if (IsFlyer(npc))
             {
                 SteerFlyer(ref s, npc, player, dt);
@@ -288,6 +295,14 @@ public static class Enemy3D
         s.HomeX = s.Pos.X;
         s.BossPhase = 0; s.BossCounter = 0; s.BossTimer = 0f; s.DashDir = Vector3.Zero;
         s.TeleportZ = 0f; s.Summoned = false;
+        ClearRanged(ref s);
+    }
+
+    private static void ClearRanged(ref MobState s)
+    {
+        s.HeadingX = s.HeadingZ = 0f;
+        s.CollideX = s.CollideY = false;
+        s.OldVel = s.Spot = Vector3.Zero;
     }
 
     // PreAI replaces the vanilla AI, and with it the rule that puts a town NPC back
@@ -690,6 +705,7 @@ public static class Enemy3D
             States[idx].BossPhase = 0; States[idx].BossCounter = 0;
             States[idx].BossTimer = 0f; States[idx].DashDir = Vector3.Zero;
             States[idx].TeleportZ = 0f; States[idx].Summoned = false;
+            ClearRanged(ref States[idx]);
             return idx;
         }
         catch { return -1; }
@@ -1277,9 +1293,8 @@ public class Enemy3DGlobalNPC : GlobalNPC
     {
         // Stop vanilla 2D straight-line AI; our 3D physics drives the mob.
         // FindFrame still runs from synced npc.velocity / direction.
-        if (TerrariumSystem.Active3D && Enemy3D.IsControlling(npc))
-            return false;
-        return true;
+        // Ranged mobs keep vanilla's AI, translated in Enemy3D.Ranged.cs.
+        return !TerrariumSystem.Active3D || !Enemy3D.IsControlling(npc) || Enemy3D.RunsVanillaAI(npc);
     }
 
     public override bool CanHitPlayer(NPC npc, Player target, ref int cooldownSlot)

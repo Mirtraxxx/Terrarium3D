@@ -106,8 +106,15 @@ public static class Projectile3D
         switch (entity)
         {
             case NPC npc:
-                s.Z = Enemy3D.GetZ(npc);
                 s.Npc = true;
+                // Shot by vanilla's swung AI: already aimed, only needs swinging back.
+                if (Enemy3D.PlaceShot(npc, p, out float z, out float vz))
+                {
+                    s.Z = z;
+                    s.Vz = vz;
+                    break;
+                }
+                s.Z = Enemy3D.GetZ(npc);
                 s.Aim = source is not EntitySource_Death && npc.life > 0; // death bursts have no aim
                 break;
             case Projectile parent when parent != p:
@@ -294,7 +301,7 @@ public static class Projectile3D
         }
     }
 
-    private static bool Overlaps(Vector2 position, int width, int height, int z, bool platforms)
+    internal static bool Overlaps(Vector2 position, int width, int height, int z, bool platforms)
     {
         int x1 = (int)MathF.Ceiling((position.X + width) / 16f) - 1;
         int y1 = (int)MathF.Ceiling((position.Y + height) / 16f) - 1;

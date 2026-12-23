@@ -31,6 +31,8 @@ public static class Headless
             Main.liquid[i] = new Liquid();
         for (int i = 0; i < Main.liquidBuffer.Length; i++)
             Main.liquidBuffer[i] = new LiquidBuffer();
+        for (int i = 0; i < Main.item.Length; i++)
+            Main.item[i] = new Item();
 
         // The real KillTile / PlaceTile need loaded mod hooks, items and dust.
         // Replace them with the only part the voxel rules can see.

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
@@ -9,9 +10,9 @@ using Terraria.ModLoader.IO;
 namespace Terrarium3D;
 
 /// <summary>
-/// Placing a tile from the inventory uses up the item, as in vanilla. Vanilla
-/// tiles (HomeZ) and crafting stations drop their own item; for every other
-/// placed voxel the item is remembered here and dropped when it is removed.
+/// Placing a tile from the inventory uses up the item, and every removed voxel
+/// drops one, on all layers. Vanilla drops its own tiles (HomeZ); this class
+/// drops the rest, remembering placed items because voxels store no style.
 /// </summary>
 public static class Placing3D
 {
@@ -53,13 +54,56 @@ public static class Placing3D
         return true;
     }
 
-    // Called by World3D whenever a voxel is removed or replaced.
-    internal static void Drop(int tx, int ty, int z)
+    private delegate void VanillaDrops(int x, int y, Tile tile, out int item, out int stack,
+        out int secondItem, out int secondStack, bool includeLargeObjectDrops);
+
+    private static readonly VanillaDrops GetVanillaDrops = typeof(WorldGen)
+        .GetMethod("KillTile_GetItemDrops", BindingFlags.NonPublic | BindingFlags.Static)
+        .CreateDelegate<VanillaDrops>();
+
+    // Called by World3D just before a voxel that vanilla will not drop is
+    // removed: the item that was placed there, else what its tile drops.
+    internal static void Drop(int tx, int ty, int z, int tileType)
     {
-        if (PlacedItems.Count == 0 || !PlacedItems.Remove((tx, ty, z), out int type))
-            return;
+        var (item, stack) = Take(tx, ty, z, tileType);
         Item3D.RecordDropHint(tx + 0.5f, -ty - 0.5f, z + 0.5f);
-        int index = Item.NewItem(new EntitySource_TileBreak(tx, ty), tx * 16, ty * 16, 16, 16, type);
+        Spawn(tx, ty, item, stack);
+    }
+
+    // tileType -1: only a placed item counts.
+    internal static (int Item, int Stack) Take(int tx, int ty, int z, int tileType)
+    {
+        if (PlacedItems.Remove((tx, ty, z), out int placed))
+            return (placed, 1);
+        if (tileType < 0)
+            return (0, 0);
+        if (Crafting3D.IsStationTile(tileType) && Crafting3D.TryFindAt(tx, ty, z, out var station))
+            return (TileLoader.GetItemDropFromTypeAndStyle(tileType, station.Style), 1);
+        if (tileType >= TileID.Count)
+            return (TileLoader.GetItemDropFromTypeAndStyle(tileType), 1);
+
+        // Vanilla reads the type from a map cell, so lend it this one.
+        Tile cell = Main.tile[tx, ty];
+        var (active, type, frameX, frameY) = (cell.HasTile, cell.TileType, cell.TileFrameX, cell.TileFrameY);
+        try
+        {
+            cell.HasTile = true;
+            (cell.TileType, cell.TileFrameX, cell.TileFrameY) = ((ushort)tileType, 0, 0);
+            GetVanillaDrops(tx, ty, cell, out int item, out int stack, out _, out _, false);
+            return (item, stack);
+        }
+        finally
+        {
+            cell.HasTile = active;
+            (cell.TileType, cell.TileFrameX, cell.TileFrameY) = (type, frameX, frameY);
+        }
+    }
+
+    internal static void Spawn(int tx, int ty, int item, int stack)
+    {
+        if (item <= 0 || stack <= 0)
+            return;
+        int index = Item.NewItem(new EntitySource_TileBreak(tx, ty), tx * 16, ty * 16, 16, 16, item, stack);
         Main.item[index].TryCombiningIntoNearbyItems(index);
     }
 

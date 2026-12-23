@@ -220,10 +220,17 @@ internal static class CraftingChecks
         Checks.Assert(!Placing3D.Place(player, stone, 120, y, z) && stone.stack == 1, "a refused placement consumed stone");
         Checks.Assert(Placing3D.Place(player, stone, 124, y, z) && stone.IsAir, "last stone not consumed");
         Checks.Assert(World3D.MineBlock(120, y, z) && Dropped(ItemID.StoneBlock) == 1, "mined stone not returned");
-        Checks.Assert(World3D.PlaceBlock(120, y, z, TileID.Stone) && World3D.MineBlock(120, y, z)
-            && Dropped(ItemID.StoneBlock) == 1, "stone returned twice");
-        World3D.CarveSphereCrater(124, y, z, 2f);
+        World3D.CarveSphereCrater(124, y, z, 0.5f);
         Checks.Assert(Dropped(ItemID.StoneBlock) == 2, "bombed stone not returned");
+
+        // Blocks nobody placed drop on every layer too, with vanilla's drop.
+        int natural = z + 5;
+        Checks.Assert(World3D.MineBlock(120, floor + 1, natural) && Dropped(ItemID.StoneBlock) == 3, "natural stone gave nothing");
+        World3D.PlaceBlock(120, y, z, TileID.Grass);
+        Checks.Assert(World3D.MineBlock(120, y, z) && Dropped(ItemID.DirtBlock) == 1, "grass did not drop dirt");
+        int stoneBefore = Dropped(ItemID.StoneBlock);
+        int carved = World3D.CarveSphereCrater(140, floor + 2, World3D.HomeZ + 30, 1.5f);
+        Checks.Assert(carved > 1 && Dropped(ItemID.StoneBlock) == stoneBefore + carved, "bombed natural stone lost");
 
         Item torch = Hold(ItemID.IceTorch, TileID.Torches, 9, 1);
         Checks.Assert(Placing3D.Place(player, torch, 128, y, z) && torch.IsAir, "torch not consumed");

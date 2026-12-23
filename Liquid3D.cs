@@ -27,6 +27,9 @@ public static class Liquid3D
 
         public void Quad(Vector3 origin, Vector3 across, Vector3 up, Color color)
         {
+            // Premultiplied, as BasicEffect's fog expects: otherwise a fogged surface is scaled by alpha twice
+            // and shows darker than the fog around it.
+            color = Color.FromNonPremultiplied(color.R, color.G, color.B, color.A);
             if (Count + 6 > Vertices.Length)
                 Array.Resize(ref Vertices, Math.Max(1536, Vertices.Length * 2));
 
@@ -876,6 +879,8 @@ public static class Liquid3D
                 : ridge < 0.13f ? Color.White : ridge < 0.27f ? new Color(218, 242, 255, 250)
                 : wave > 0 ? new Color(167, 213, 246, 230) : new Color(180, 224, 255, 238);
         }
+        for (int i = 0; i < pixels.Length; i++)
+            pixels[i] = Color.FromNonPremultiplied(pixels[i].R, pixels[i].G, pixels[i].B, pixels[i].A);
         Texture2D texture = new(gd, 32, 32);
         texture.SetData(pixels);
         return texture;
@@ -940,7 +945,7 @@ public static class Liquid3D
         Texture texture = gd.Textures[0];
         try
         {
-            gd.BlendState = BlendState.NonPremultiplied;
+            gd.BlendState = BlendState.AlphaBlend;
             gd.DepthStencilState = DepthStencilState.DepthRead;
             gd.RasterizerState = RasterizerState.CullNone;
             gd.SamplerStates[0] = SamplerState.PointWrap;

@@ -66,6 +66,7 @@ public static class Checks
         ("dungeon-entrance", DungeonEntranceChecks.Run),
         ("sky-islands", SkyIslandChecks.Run),
         ("ocean", OceanChecks.Run),
+        ("grapple", GrappleChecks.Run),
     };
 
     // Opening a door must only clear the doorway: the walls beside it in depth

@@ -27,6 +27,7 @@ install: `-p:tML=<folder>\`.
 | mod-windows | an open Cheat Sheet window counts as UI, so the mouse is released; a closed or closing one does not |
 | mesh-palms | palms are drawn with vanilla's frames, lean and crown, scattered over the depth, and an axe fells them where they are drawn |
 | bench-walk | main-thread ms per frame of the chunk cache while walking and bombing |
+| sky-islands | round sky islands: watertight bowl water, HomeZ fidelity, house pavilion, dig/save-load stability, z-aware swimming |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 

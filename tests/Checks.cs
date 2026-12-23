@@ -44,6 +44,7 @@ public static class Checks
         ("old-man", TownChecks.OldMan),
         ("open-door", OpenDoor),
         ("mod-windows", WindowChecks.CheatSheet),
+        ("sky-islands", SkyIslandChecks.Run),
     };
 
     // Opening a door must only clear the doorway: the walls beside it in depth

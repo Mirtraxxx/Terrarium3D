@@ -626,6 +626,7 @@ public static class World3D
 
     public static void Reset()
     {
+        SkyIsland3D.Reset();
         ClearOverrides();
         RecordWorldChange();
     }
@@ -1183,9 +1184,24 @@ public static class World3D
             return true;
         }
 
+
         public bool Solid(in Env e, int z, out ushort tileType)
         {
             tileType = 0;
+            if (e.Depth >= 60 && SkyIsland3D.TryFind(tx, ty, out var island)
+                && !island.IsHouseCell(tx, ty, z))
+            {
+                if (z != e.HomeZ)
+                    return island.Solid(tx, ty, z, out tileType);
+                Tile lt = Main.tile[tx, ty];
+                if (lt.HasTile && lt.TileType < Main.tileSolid.Length && lt.TileType < Main.tileSolidTop.Length
+                    && Main.tileSolid[lt.TileType] && !Main.tileSolidTop[lt.TileType])
+                {
+                    tileType = lt.TileType;
+                    return true;
+                }
+                return false;
+            }
             // Organic relief only touches outer layers; HomeZ +/- 1 stays 100%
             // faithful to the vanilla 2D slice so the floor near home never breaks.
             int fromHome = Math.Abs(z - e.HomeZ);

@@ -103,6 +103,9 @@ public static class Liquid3D
         int x = (int)MathF.Floor(worldPos.X);
         int y = (int)MathF.Floor(-worldPos.Y);
         int z = (int)MathF.Floor(worldPos.Z);
+        if (SkyIsland3D.IsInsideIsland(x, y))
+            return SkyIsland3D.TryGetWater(x, y, z, out liquidType, out float skyFill)
+                && worldPos.Y <= -y - 1f + skyFill && !World3D.IsSolid(x, y, z);
         return TryGetLiquidAt(x, y, out liquidType, out float fill)
             && worldPos.Y <= -y - 1f + fill && !World3D.IsSolid(x, y, z);
     }
@@ -114,6 +117,14 @@ public static class Liquid3D
         for (int y = (int)MathF.Floor(-p.Y - 0.001f); y >= MathF.Floor(-p.Y - Player3D.Height + 0.001f); y--)
         for (int x = (int)MathF.Floor(p.X - r); x <= MathF.Floor(p.X + r); x++)
         {
+            if (SkyIsland3D.IsInsideIsland(x, y))
+            {
+                for (int z = (int)MathF.Floor(p.Z - r); z <= MathF.Floor(p.Z + r); z++)
+                    if (SkyIsland3D.TryGetWater(x, y, z, out liquidType, out float skyFill)
+                        && p.Y < -y - 1f + skyFill && !World3D.IsSolid(x, y, z))
+                        return true;
+                continue;
+            }
             if (!TryGetLiquidAt(x, y, out liquidType, out float fill) || p.Y >= -y - 1f + fill)
                 continue;
             for (int z = (int)MathF.Floor(p.Z - r); z <= MathF.Floor(p.Z + r); z++)
@@ -309,16 +320,17 @@ public static class Liquid3D
         for (int x = minX; x <= maxX; x++)
         {
             Tile t = Main.tile[x, y];
-            if (t.LiquidAmount == 0)
+            bool skyWater = SkyIsland3D.ColumnHasWater(x, y);
+            if (t.LiquidAmount == 0 && !skyWater)
                 continue;
             Want(x, y);
             if (t.LiquidAmount / 255f >= 0.98f && y > 0 && Main.tile[x, y - 1].LiquidAmount / 255f >= 0.98f)
                 Want(x, y - 1);
-            if (y + 1 < Main.maxTilesY && Main.tile[x, y + 1].LiquidAmount == 0)
+            if (y + 1 < Main.maxTilesY && Main.tile[x, y + 1].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x, y + 1))
                 Want(x, y + 1);
-            if (x > 0 && Main.tile[x - 1, y].LiquidAmount == 0)
+            if (x > 0 && Main.tile[x - 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x - 1, y))
                 Want(x - 1, y);
-            if (x + 1 < Main.maxTilesX && Main.tile[x + 1, y].LiquidAmount == 0)
+            if (x + 1 < Main.maxTilesX && Main.tile[x + 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x + 1, y))
                 Want(x + 1, y);
         }
 
@@ -411,13 +423,23 @@ public static class Liquid3D
         for (int x = Math.Max(0, cx - 56); x <= Math.Min(Main.maxTilesX - 1, cx + 56); x++)
         {
             Tile t = Main.tile[x, y];
-            if (t.LiquidAmount == 0)
+            bool island = SkyIsland3D.IsInsideIsland(x, y);
+            bool skyWater = island && SkyIsland3D.ColumnHasWater(x, y);
+            if (t.LiquidAmount == 0 && !skyWater)
                 continue;
             int type = t.LiquidType;
             float fill = t.LiquidAmount / 255f;
+            if (t.LiquidAmount == 0)
+            {
+                // Dry on HomeZ but wet off HomeZ: use the first wet layer.
+                bool found = false;
+                for (int z = 0; z < World3D.Depth; z++)
+                    if (SkyIsland3D.TryGetWater(x, y, z, out type, out fill)) { found = true; break; }
+                if (!found) continue;
+            }
             unchecked
             {
-                hash = (hash * 1099511628211UL) ^ (ulong)((uint)(x * 7349 + y * 9173 + type * 256 + t.LiquidAmount + 1));
+                hash = (hash * 1099511628211UL) ^ (ulong)((uint)(x * 7349 + y * 9173 + type * 256 + (int)MathF.Round(fill * 255f) + 1));
             }
 
             Mesh mesh = type == LiquidID.Lava ? Molten : Clear;
@@ -449,9 +471,9 @@ public static class Liquid3D
                 top = true;
             else if (!top && Main.tile[x, y - 1].LiquidAmount / 255f < 0.98f)
                 top = true;
-            bool belowDry = y + 1 >= Main.maxTilesY || Main.tile[x, y + 1].LiquidAmount == 0;
-            bool leftDry = x <= 0 || Main.tile[x - 1, y].LiquidAmount == 0;
-            bool rightDry = x + 1 >= Main.maxTilesX || Main.tile[x + 1, y].LiquidAmount == 0;
+            bool belowDry = y + 1 >= Main.maxTilesY || (Main.tile[x, y + 1].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x, y + 1));
+            bool leftDry = x <= 0 || (Main.tile[x - 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x - 1, y));
+            bool rightDry = x + 1 >= Main.maxTilesX || (Main.tile[x + 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x + 1, y));
 
             // Above column only matters when !top: the top face then appears
             // exactly where the tile above is solid. When top, mask bit 1 is
@@ -465,7 +487,7 @@ public static class Liquid3D
                 for (int z = 0; z < zLimit; z++)
                     if (!aboveOpen[z])
                         aboveAllOpen = false;
-                if (!belowDry && !leftDry && !rightDry && aboveAllOpen)
+                if (!island && !belowDry && !leftDry && !rightDry && aboveAllOpen)
                 {
                     // Interior pool tile: mask is always 0, so only the
                     // front/back edge quads at z=0 / z=depth-1 can appear.
@@ -498,7 +520,7 @@ public static class Liquid3D
             for (int z = 0; z <= zLimit; z++)
             {
                 int mask = 0;
-                if (z < zLimit && open[z])
+                if (z < zLimit && open[z] && (!island || SkyIsland3D.TryGetWater(x, y, z, out _, out _)))
                 {
                     if (top || !aboveOpen[z]) mask |= 1;
                     if (belowDry && belowOpen[z]) mask |= 2;

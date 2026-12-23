@@ -35,6 +35,7 @@ install: `-p:tML=<folder>\`.
 | bench-walk | main-thread ms per frame of the chunk cache while walking and bombing |
 | hell | Hell is a vast volcanic cavern open at HomeZ ± 40 and sealed at the z edges, ruined towers stand alone (interior ± 10, shell ± 11), lava spans the depth, and HomeZ matches vanilla |
 | sky-islands | round sky islands: watertight bowl water, HomeZ fidelity, house pavilion, dig/save-load stability, z-aware swimming |
+| ocean | Ocean seabed varies in 3D relief at shoreline and deep floor, deep water stays open across the depth, HomeZ +/- 1 matches vanilla, no underwater air pockets, liquid cached == full, inland pools untouched |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 

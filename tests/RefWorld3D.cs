@@ -66,6 +66,88 @@ public static class RefWorld3D
     public static int HellRoomZMin => Math.Max(1, HomeZ - Math.Min(HellRoomHalfSpan, Depth / 2 - 2));
     public static int HellRoomZMax => Math.Min(Depth - 2, HomeZ + Math.Min(HellRoomHalfSpan, Depth / 2 - 2));
     public static int HellShellHalf => Math.Min(HellRoomHalfSpan, Depth / 2 - 2) + 1;
+    // Ocean band: horizontal beach strip (vanilla WorldGen.beachDistance
+    // 380, capped at a sixth of the world) and the altitude band from y=40
+    // to the rock layer. Real oceans run 30-55 tiles below worldSurface.
+    internal static bool IsOceanBand(int tx, int ty)
+    {
+        int beach = Math.Min(380, Main.maxTilesX / 6);
+        if (tx >= beach && tx < Main.maxTilesX - beach)
+            return false;
+        int rock = (int)Main.rockLayer;
+        int surface = (int)Main.worldSurface;
+        if (rock <= surface)
+            rock = surface + 40;
+        return ty >= 40 && ty < rock;
+    }
+
+    // Ocean relief delta for (tx, z): two octaves of smooth noise over
+    // (tx, z), scaled to [-3, +4], tapered smoothly over fromHome 2..6.
+    private static int OceanDelta(int tx, int ty, int z)
+    {
+        if (Depth < 60 || !(TerrariumConfig.Instance?.OrganicDepth ?? true)
+            || Math.Abs(z - HomeZ) < 2 || IsRoomWallTile(tx, ty) || IsSkyZone(tx, ty))
+            return 0;
+        float taper = Math.Clamp((Math.Abs(z - HomeZ) - 2f) / 4f, 0f, 1f);
+        taper = taper * taper * (3f - 2f * taper);
+        float broad = SmoothNoise(tx * 0.035f, 0f, z * 0.045f);
+        float detail = SmoothNoise(tx * 0.11f, 0f, z * 0.10f);
+        float n = Math.Clamp((0.62f * broad + 0.38f * detail - 0.5f) * 2f + 0.5f, 0f, 1f);
+        return (int)MathF.Round((-3f + 7f * n) * taper);
+    }
+
+    // Ocean column: in the beach band, not a room wall or sky, with ocean
+    // evidence (sand or water) within +/-4 rows or +/-1 x.
+    private static bool IsOceanColumn(int tx, int ty)
+    {
+        if (!IsOceanBand(tx, ty) || IsRoomWallTile(tx, ty) || IsSkyZone(tx, ty))
+            return false;
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -4; dy <= 4; dy++)
+            {
+                int cx = tx + dx, cy = ty + dy;
+                if (cx < 0 || cx >= Main.maxTilesX || cy < 0 || cy >= Main.maxTilesY)
+                    continue;
+                Tile n = Main.tile[cx, cy];
+                if (n.HasTile && n.TileType is TileID.Sand or TileID.HardenedSand or TileID.ShellPile)
+                    return true;
+                if (n.LiquidAmount > 0 && n.LiquidType == LiquidID.Water)
+                    return true;
+            }
+        return false;
+    }
+
+    // Topmost solid ocean sand within 4 rows below this column.
+    private static bool OceanSandBelow(int tx, int ty, out int dy, out ushort sandType)
+    {
+        for (dy = 1; dy <= 4; dy++)
+        {
+            if (ty + dy >= Main.maxTilesY)
+                break;
+            Tile below = Main.tile[tx, ty + dy];
+            if (below.HasTile && below.TileType is TileID.Sand or TileID.HardenedSand or TileID.ShellPile)
+            {
+                sandType = below.TileType;
+                return true;
+            }
+        }
+        sandType = 0;
+        return false;
+    }
+
+    // First row above (1..3) that is air or water, 0 if none.
+    private static int OceanUpDist(int tx, int ty)
+    {
+        for (int dy = 1; dy <= 3; dy++)
+        {
+            if (ty - dy < 0)
+                break;
+            Tile above = Main.tile[tx, ty - dy];
+            if (!above.HasTile || (above.LiquidAmount > 0 && above.LiquidType == LiquidID.Water))
+                return dy;
+        }
+        return 0;
+    }
 
     private static bool IsHellRuinedWall(ushort w)
         => w is WallID.ObsidianBrick or WallID.ObsidianBrickUnsafe
@@ -834,6 +916,30 @@ public static class RefWorld3D
                 }
                 return false;
             }
+            // Ocean relief: raise sandbars / shoreline into air and water
+            // above the seabed (delta > 0), and keep deep ocean water
+            // open across z = 1..Depth-2 instead of the +/-16 cavern
+            // squeeze (sealed only at the z edges).
+            if (IsOceanColumn(tx, ty))
+            {
+                int delta = OceanDelta(tx, ty, z);
+                if (delta > 0 && z >= 1 && z <= Depth - 2
+                    && OceanSandBelow(tx, ty, out int dy, out ushort sand) && dy <= delta)
+                {
+                    tileType = sand;
+                    return true;
+                }
+                if (Depth > 40 && ty >= (int)Main.worldSurface + 2 && ty < UnderworldY
+                    && HasLiquidNeighbor(tx, ty))
+                {
+                    if (z == 0 || z == Depth - 1)
+                    {
+                        tileType = TileID.Sand;
+                        return true;
+                    }
+                    return false;
+                }
+            }
             // Cozy room envelope: air tiles with a natural/underground wall
             // are sealed solid outside [RoomZMin, RoomZMax]; the interior
             // stays open. Vault the top inner corners under a ceiling.
@@ -1019,6 +1125,17 @@ public static class RefWorld3D
         }
 
         ushort type = t.TileType;
+        // Ocean dips: carve ocean sand within 3 rows of water/air above
+        // when delta < 0, never punching through (two solid below).
+        if (type is TileID.Sand or TileID.HardenedSand or TileID.ShellPile
+            && IsOceanColumn(tx, ty) && z >= 1 && z <= Depth - 2)
+        {
+            int delta = OceanDelta(tx, ty, z);
+            int upDist = OceanUpDist(tx, ty);
+            if (delta < 0 && upDist != 0 && upDist <= -delta
+                && IsSolidPlane(tx, ty + 1) && IsSolidPlane(tx, ty + 2))
+                return false;
+        }
 
         // ClosedDoor: solid only at the doorway (HomeZ +/- 1). Flanks get
         // solid jambs inside rooms; on the surface they stay open so the

@@ -52,6 +52,7 @@ public static class Liquid3D
     private static readonly bool[] _colBelow = new bool[128];
     private static readonly bool[] _colLeft = new bool[128];
     private static readonly bool[] _colRight = new bool[128];
+    private static readonly bool[] _colDip = new bool[128];
     private static BasicEffect effect;
     private static Texture2D ripples, magma;
     private static Color[] ripplePixels, magmaPixels;
@@ -98,6 +99,32 @@ public static class Liquid3D
         return true;
     }
 
+    // A carved ocean dip: the 2D tile is dry sand, but World3D carved it
+    // open at this z and water sits 1..3 rows above through open voxels.
+    private static bool TryGetOceanDipWater(int x, int y, int z, out float fillHeight)
+    {
+        fillHeight = 0;
+        int depth = World3D.Depth;
+        if (z < 1 || z > depth - 2 || !World3D.IsOceanBand(x, y)
+            || x < 0 || x >= Main.maxTilesX || y < 0 || y >= Main.maxTilesY
+            || Main.tile[x, y].LiquidAmount != 0 || World3D.IsSolid(x, y, z))
+            return false;
+        for (int dy = 1; dy <= 3; dy++)
+        {
+            if (y - dy < 0)
+                break;
+            if (World3D.IsSolid(x, y - dy, z))
+                break;
+            Tile above = Main.tile[x, y - dy];
+            if (above.LiquidAmount > 0 && above.LiquidType == LiquidID.Water)
+            {
+                fillHeight = 1f;
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static bool IsPointSubmerged(Vector3 worldPos, out int liquidType)
     {
         int x = (int)MathF.Floor(worldPos.X);
@@ -106,8 +133,17 @@ public static class Liquid3D
         if (SkyIsland3D.IsInsideIsland(x, y))
             return SkyIsland3D.TryGetWater(x, y, z, out liquidType, out float skyFill)
                 && worldPos.Y <= -y - 1f + skyFill && !World3D.IsSolid(x, y, z);
-        return TryGetLiquidAt(x, y, out liquidType, out float fill)
-            && worldPos.Y <= -y - 1f + fill && !World3D.IsSolid(x, y, z);
+        if (TryGetLiquidAt(x, y, out liquidType, out float fill)
+            && worldPos.Y <= -y - 1f + fill && !World3D.IsSolid(x, y, z))
+            return true;
+        if (TryGetOceanDipWater(x, y, z, out float dipFill)
+            && worldPos.Y <= -y - 1f + dipFill)
+        {
+            liquidType = LiquidID.Water;
+            return true;
+        }
+        liquidType = LiquidID.Water;
+        return false;
     }
 
     public static bool IsPlayerInLiquid(Player3D player, out int liquidType)
@@ -125,7 +161,19 @@ public static class Liquid3D
                         return true;
                 continue;
             }
-            if (!TryGetLiquidAt(x, y, out liquidType, out float fill) || p.Y >= -y - 1f + fill)
+            if (!TryGetLiquidAt(x, y, out liquidType, out float fill))
+            {
+                // Carved ocean dip: dry in 2D, water above through open z.
+                if (p.Y < -y)
+                    for (int z = (int)MathF.Floor(p.Z - r); z <= MathF.Floor(p.Z + r); z++)
+                        if (TryGetOceanDipWater(x, y, z, out _))
+                        {
+                            liquidType = LiquidID.Water;
+                            return true;
+                        }
+                continue;
+            }
+            if (p.Y >= -y - 1f + fill)
                 continue;
             for (int z = (int)MathF.Floor(p.Z - r); z <= MathF.Floor(p.Z + r); z++)
                 if (!World3D.IsSolid(x, y, z))
@@ -308,8 +356,12 @@ public static class Liquid3D
             }
             // Liquid appearing or leaving only reaches its neighbours, except on
             // a sky island, whose shape depends on holding any liquid at all.
-            for (int dy = -WetReach; dy <= WetReach; dy++)
-            for (int dx = -WetReach; dx <= WetReach; dx++)
+            // Ocean columns see water up to +/-4 rows (evidence) and dip
+            // water up to 3 rows above, so use that reach for every
+            // liquid change (a poured tile just above y=40 still feeds
+            // dip columns below it).
+            for (int dy = -4; dy <= 4; dy++)
+            for (int dx = -1; dx <= 1; dx++)
                 Invalidate(x + dx, y + dy, false);
             InvalidateSky(x, y, x, y);
         }
@@ -322,7 +374,19 @@ public static class Liquid3D
             Tile t = Main.tile[x, y];
             bool skyWater = SkyIsland3D.ColumnHasWater(x, y);
             if (t.LiquidAmount == 0 && !skyWater)
+            {
+                // Ocean dip columns are dry in 2D but carved open in 3D.
+                // Their face masks read the four neighbours too.
+                if (World3D.IsOceanBand(x, y))
+                {
+                    Want(x, y);
+                    Want(x - 1, y);
+                    Want(x + 1, y);
+                    Want(x, y - 1);
+                    Want(x, y + 1);
+                }
                 continue;
+            }
             Want(x, y);
             if (t.LiquidAmount / 255f >= 0.98f && y > 0 && Main.tile[x, y - 1].LiquidAmount / 255f >= 0.98f)
                 Want(x, y - 1);
@@ -332,6 +396,10 @@ public static class Liquid3D
                 Want(x - 1, y);
             if (x + 1 < Main.maxTilesX && Main.tile[x + 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x + 1, y))
                 Want(x + 1, y);
+            // Carved dips sit 1..3 rows below ocean water.
+            if (t.LiquidType == LiquidID.Water && World3D.IsOceanBand(x, y))
+                for (int dy = 1; dy <= 3; dy++)
+                    Want(x, y + dy);
         }
 
         // Fetch the stale columns as rectangles.
@@ -426,7 +494,81 @@ public static class Liquid3D
             bool island = SkyIsland3D.IsInsideIsland(x, y);
             bool skyWater = island && SkyIsland3D.ColumnHasWater(x, y);
             if (t.LiquidAmount == 0 && !skyWater)
+            {
+                // Carved ocean dip: dry sand in 2D, open water in 3D at
+                // the z bits unblocked from water 1..3 rows above.
+                if (!World3D.IsOceanBand(x, y))
+                    continue;
+                bool hasWaterAbove = false;
+                for (int dy = 1; dy <= 3 && y - dy >= 0; dy++)
+                    if (Main.tile[x, y - dy].LiquidAmount > 0
+                        && Main.tile[x, y - dy].LiquidType == LiquidID.Water)
+                    {
+                        hasWaterAbove = true;
+                        break;
+                    }
+                if (!hasWaterAbove)
+                    continue;
+                int dipType = LiquidID.Water;
+                float dipFill = 1f;
+                Color dipTint = Tint(dipType, water);
+                if (dipType != LiquidID.Lava)
+                {
+                    Color light = World3D.GetTileLight(x, y, underground ? 0.32f : 0.5f);
+                    dipTint = new Color(dipTint.ToVector3() * light.ToVector3());
+                }
+                dipTint.A = 107;
+                Color dipSide = dipTint;
+                dipSide.A = 64;
+                Color dipEdge = dipSide;
+                dipEdge.A = (byte)(dipSide.A * (diorama ? 0.48f : 0.72f));
+                float dipBottom = -y - 1f;
+                Vector3 dipRise = Vector3.UnitY * dipFill;
+                bool dipBelowDry = y + 1 >= Main.maxTilesY || Main.tile[x, y + 1].LiquidAmount == 0;
+                bool dipLeftDry = x <= 0 || Main.tile[x - 1, y].LiquidAmount == 0;
+                bool dipRightDry = x + 1 >= Main.maxTilesX || Main.tile[x + 1, y].LiquidAmount == 0;
+                Span<bool> dipAbove = _colAbove;
+                ReadColumn(x, y - 1, dipAbove, zLimit);
+                Span<bool> dipSelf = _colSelf;
+                ReadColumn(x, y, dipSelf, zLimit);
+                Span<bool> dipBelow = _colBelow;
+                if (dipBelowDry)
+                    ReadColumn(x, y + 1, dipBelow, zLimit);
+                Span<bool> dipLeft = _colLeft;
+                if (dipLeftDry)
+                    ReadColumn(x - 1, y, dipLeft, zLimit);
+                Span<bool> dipRight = _colRight;
+                if (dipRightDry)
+                    ReadColumn(x + 1, y, dipRight, zLimit);
+                for (int z = 0; z < zLimit; z++)
+                    _colDip[z] = dipSelf[z] && TryGetOceanDipWater(x, y, z, out _);
+                int dipStart = 0, dipPrevious = 0;
+                for (int z = 0; z <= zLimit; z++)
+                {
+                    int mask = 0;
+                    if (z < zLimit && _colDip[z])
+                    {
+                        if (!dipAbove[z]) mask |= 1;
+                        if (dipBelowDry && dipBelow[z]) mask |= 2;
+                        if (dipLeftDry && dipLeft[z]) mask |= 4;
+                        if (dipRightDry && dipRight[z]) mask |= 8;
+                        if (z == 0 || z == zLimit - 1)
+                            Clear.Quad(new Vector3(x, dipBottom, z == 0 ? 0 : zLimit),
+                                Vector3.UnitX, dipRise, dipEdge);
+                    }
+                    if (mask == dipPrevious)
+                        continue;
+                    Vector3 p = new(x, dipBottom, dipStart);
+                    Vector3 span = Vector3.UnitZ * (z - dipStart);
+                    if ((dipPrevious & 1) != 0) Clear.Quad(p + dipRise, Vector3.UnitX, span, dipTint);
+                    if ((dipPrevious & 2) != 0) Clear.Quad(p, Vector3.UnitX, span, dipSide);
+                    if ((dipPrevious & 4) != 0) Clear.Quad(p, span, dipRise, dipSide);
+                    if ((dipPrevious & 8) != 0) Clear.Quad(p + Vector3.UnitX, span, dipRise, dipSide);
+                    dipStart = z;
+                    dipPrevious = mask;
+                }
                 continue;
+            }
             int type = t.LiquidType;
             float fill = t.LiquidAmount / 255f;
             if (t.LiquidAmount == 0)

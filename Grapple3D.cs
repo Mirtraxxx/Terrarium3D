@@ -600,7 +600,7 @@ public static partial class Grapple3D
     {
         ("W", "andar"), ("A", "andar"), ("S", "andar"), ("D", "andar"), ("Space", "pular"),
         ("LeftShift", "correr"), ("RightShift", "correr"), ("LeftControl", "descer"), ("C", "descer"),
-        ("K", "camera"), ("LeftAlt", "smart cursor"), ("Tab", "smart cursor"), ("F", "tocha rapida"),
+        (TerrariumSystem.CameraKey().ToString(), "camera"), ("LeftAlt", "smart cursor"), ("Tab", "smart cursor"), ("F", "tocha rapida"),
         ("G", "voltar a camada do meio"), ("R", "montaria e carrinho"), ("X", "dash"),
         ("Up", "olhar"), ("Down", "olhar"), ("Left", "olhar"), ("Right", "olhar"),
         ("Mouse1", "atacar e minerar"), ("Mouse2", "usar e colocar blocos"),

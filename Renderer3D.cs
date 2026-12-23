@@ -1,0 +1,2444 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
+using Terraria;
+using Terraria.GameContent;
+using Terraria.ID;
+
+namespace Terrarium3D
+{
+    /// <summary>
+    /// FNA 3D renderer for the Terrarium3D voxel bubble.
+    /// Tile (tx, ty, z) occupies [tx, tx+1] x [-(ty+1), -ty] x [z, z+1] (+Y up).
+    /// Quads are wound so (p1-p0) x (p2-p0) points inward, i.e. vertices are
+    /// clockwise when viewed from outside, which is what
+    /// RasterizerState.CullCounterClockwise keeps.
+    /// </summary>
+    public sealed class Renderer3D : IDisposable
+    {
+        private const float GlassTileRepeat = 8f; // glass texture covers 8 tiles
+        // Long-range view: 176 tiles wide, 88 tall. X-strip chunks keep
+        // distant terrain cached while only entering chunks are built.
+        private const int ViewRadiusX = 88;
+        private const int ViewRadiusY = 44;
+        private const int ChunkWidth = 16;
+        private const int ChunkHeight = 32;
+        private const int MaxChunkBuildsPerFrame = 3;
+
+        private sealed class ChunkMesh
+        {
+            public Dictionary<ushort, VertexPositionColorTexture[]> Buckets = new();
+            public Dictionary<ushort, VertexPositionColorTexture[]> PropBuckets = new();
+            public Dictionary<Texture2D, VertexPositionColorTexture[]> Walls = new();
+            public VertexPositionColorTexture[] GrassTopVerts = Array.Empty<VertexPositionColorTexture>();
+            public VertexPositionColorTexture[] TreeTopVerts = Array.Empty<VertexPositionColorTexture>();
+            public VertexPositionColorTexture[] Models = Array.Empty<VertexPositionColorTexture>();
+            public VertexPositionColorTexture[] BiomeWallBackVerts = Array.Empty<VertexPositionColorTexture>();
+            public VertexPositionColorTexture[] BiomeWallFrontVerts = Array.Empty<VertexPositionColorTexture>();
+        }
+
+        private readonly Dictionary<(int ChunkX, int YBand), ChunkMesh> _chunks = new();
+        private readonly HashSet<(int ChunkX, int YBand)> _dirtyLightChunks = new();
+        private readonly Dictionary<ushort, Texture2D> _tileTextures = new Dictionary<ushort, Texture2D>();
+
+        private Texture2D _crown;
+        private readonly List<VertexPositionColorTexture> _avatar = new(720);
+        private readonly VertexPositionColorTexture[] _avatarBuffer = new VertexPositionColorTexture[720];
+        private bool _holdingLight;
+        private Vector3 _lightOrigin;
+        private readonly List<Vector3> _placedTorchLights = new();
+        private BasicEffect _effect;
+        private AlphaTestEffect _propEffect;
+        private Texture2D _whiteTexture;
+        private Texture2D _glassTexture;
+        private Texture2D _grassTopTex;
+        private Texture2D _biomeBg;
+        private VertexPositionColorTexture[] _skyDomeVerts;
+        private Color _skyTint;
+        private VertexPositionColorTexture[] _starVerts;
+
+        private int _lastVersion;
+        private int _lastDepth;
+        private int _lastRoomDepth;
+        private bool _underground;
+        private ulong _refreshLightAt;
+        private float PropFloor => _underground ? 0.04f : 0.35f;
+        internal static float WallZ => World3D.Depth - 0.04f;
+
+        public void Draw(GraphicsDevice gd, Player3D player, Raycast3D.HitResult? target)
+        {
+            if (gd == null || player == null)
+                return;
+
+            int depth = World3D.Depth;
+            if (depth <= 0)
+                return;
+            EnsureTextures(gd);
+            EnsureEffect(gd);
+            CameraMode camMode = TerrariumSystem.CurrentCameraMode;
+            bool diorama = camMode == CameraMode.Diorama25D;
+            bool thirdPerson = camMode == CameraMode.ThirdPersonBehind;
+            RebuildIfNeeded(player, diorama);
+
+            Vector3 eye = player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+            Vector3 forward = new Vector3(
+                -MathF.Sin(player.Yaw) * MathF.Cos(player.Pitch),
+                MathF.Sin(player.Pitch),
+                -MathF.Cos(player.Yaw) * MathF.Cos(player.Pitch));
+            if (forward.LengthSquared() < 1e-12f)
+                forward = new Vector3(0f, 0f, -1f);
+            else
+                forward.Normalize();
+
+            if (thirdPerson)
+            {
+                TerrariumSystem.GetChaseCamera(player, out eye, out forward);
+                if (forward.LengthSquared() < 1e-12f)
+                    forward = new Vector3(0f, 0f, -1f);
+                else
+                    forward.Normalize();
+            }
+            else if (diorama)
+            {
+                eye = new Vector3(player.Position.X, player.Position.Y + 6.5f, -19.5f);
+                forward = player.Position + Vector3.Up * 1.8f - eye;
+                if (forward.LengthSquared() < 1e-12f)
+                    forward = new Vector3(0f, 0f, 1f);
+                else
+                    forward.Normalize();
+            }
+
+            BlendState savedBlend = gd.BlendState;
+            DepthStencilState savedDepth = gd.DepthStencilState;
+            RasterizerState savedRasterizer = gd.RasterizerState;
+            SamplerState savedSampler = gd.SamplerStates[0];
+
+            try
+            {
+                _effect.World = Matrix.Identity;
+                float fov = thirdPerson ? 66f : diorama ? 56f
+                    : Math.Clamp(TerrariumConfig.Instance?.FieldOfView ?? 75f, 60f, 100f);
+                _effect.Projection = Matrix.CreatePerspectiveFieldOfView(
+                    MathHelper.ToRadians(fov), gd.Viewport.AspectRatio, 0.1f, 450f);
+                _effect.View = Matrix.CreateLookAt(eye, eye + forward, Vector3.Up);
+
+                // TerrariumSystem already drew the static real biome
+                // background; clear only depth so it stays behind the glass.
+                GetBiomeColors(out _, out Color fogColor, out _);
+                gd.Clear(ClearOptions.DepthBuffer, Color.Transparent, 1f, 0);
+                if (!_underground)
+                    DrawSkyDome(gd, eye, player.Position.X, diorama);
+
+                // Surface: crisp to ~77 tiles, only the outer edge blends.
+                // Caves: black fog pushed out so torch light matters.
+                float fogStart = _underground ? 38f : ViewRadiusX * 0.88f;
+                float fogEnd = _underground ? 74f : ViewRadiusX * 1.15f;
+                Vector3 fogVec = _underground ? Vector3.Zero : fogColor.ToVector3();
+
+                // Opaque tile buckets, per chunk.
+                gd.BlendState = BlendState.Opaque;
+                gd.DepthStencilState = DepthStencilState.Default;
+                gd.RasterizerState = RasterizerState.CullCounterClockwise;
+                gd.SamplerStates[0] = SamplerState.PointClamp;
+                _effect.FogEnabled = true;
+                _effect.FogStart = fogStart;
+                _effect.FogEnd = fogEnd;
+                _effect.FogColor = fogVec;
+
+                foreach (ChunkMesh chunk in _chunks.Values)
+                {
+                    foreach (KeyValuePair<ushort, VertexPositionColorTexture[]> kv in chunk.Buckets)
+                    {
+                        if (!_tileTextures.TryGetValue(kv.Key, out Texture2D tex) || tex == null)
+                            continue;
+                        VertexPositionColorTexture[] verts = kv.Value;
+                        if (verts == null || verts.Length == 0)
+                            continue;
+                        _effect.Texture = tex;
+                        foreach (EffectPass pass in _effect.CurrentTechnique.Passes)
+                        {
+                            pass.Apply();
+                            gd.DrawUserPrimitives(PrimitiveType.TriangleList, verts, 0, verts.Length / 3);
+                        }
+                    }
+                    // Procedural lush grass tops (all biome grasses).
+                    if (chunk.GrassTopVerts.Length > 0 && _grassTopTex is { IsDisposed: false })
+                    {
+                        _effect.Texture = _grassTopTex;
+                        foreach (EffectPass pass in _effect.CurrentTechnique.Passes)
+                        {
+                            pass.Apply();
+                            gd.DrawUserPrimitives(PrimitiveType.TriangleList, chunk.GrassTopVerts, 0, chunk.GrassTopVerts.Length / 3);
+                        }
+                    }
+                    _effect.Texture = _whiteTexture;
+                    DrawBoxes(gd, chunk.Models, chunk.Models.Length);
+                }
+                DrawBiomeWalls(gd, diorama);
+                if (thirdPerson || diorama)
+                    DrawAvatar(gd, player);
+                if (Minecart3D.IsRiding)
+                    DrawMinecart(gd, player, !thirdPerson && !diorama);
+
+                // Pass-through cutout props (trees, plants, grass, ...).
+                // Live entities also need current matrices when the prop mesh is empty.
+                {
+                    _propEffect.World = Matrix.Identity;
+                    _propEffect.Projection = _effect.Projection;
+                    _propEffect.View = _effect.View;
+                    _propEffect.FogEnabled = true;
+                    _propEffect.FogStart = fogStart;
+                    _propEffect.FogEnd = fogEnd;
+                    _propEffect.FogColor = fogVec;
+                    gd.BlendState = BlendState.AlphaBlend;
+                    gd.DepthStencilState = DepthStencilState.Default;
+                    gd.RasterizerState = RasterizerState.CullNone;
+                    gd.SamplerStates[0] = SamplerState.PointClamp;
+                    foreach (ChunkMesh chunk in _chunks.Values)
+                    {
+                        foreach (var (texture, vertices) in chunk.Walls)
+                        {
+                            if (texture.IsDisposed)
+                                continue;
+                            _propEffect.Texture = texture;
+                            foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
+                            {
+                                pass.Apply();
+                                gd.DrawUserPrimitives(PrimitiveType.TriangleList, vertices, 0, vertices.Length / 3);
+                            }
+                        }
+                        foreach (KeyValuePair<ushort, VertexPositionColorTexture[]> kv in chunk.PropBuckets)
+                        {
+                            if (!_tileTextures.TryGetValue(kv.Key, out Texture2D tex) || tex == null)
+                                continue;
+                            VertexPositionColorTexture[] verts = kv.Value;
+                            if (verts == null || verts.Length == 0)
+                                continue;
+                            _propEffect.Texture = tex;
+                            foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
+                            {
+                                pass.Apply();
+                                gd.DrawUserPrimitives(PrimitiveType.TriangleList, verts, 0, verts.Length / 3);
+                            }
+                        }
+                        // Real Terraria treetops (crossed cutout pair).
+                        if (chunk.TreeTopVerts.Length > 0 && _crown is { IsDisposed: false })
+                        {
+                            _propEffect.Texture = _crown;
+                            foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
+                            {
+                                pass.Apply();
+                                gd.DrawUserPrimitives(PrimitiveType.TriangleList, chunk.TreeTopVerts, 0, chunk.TreeTopVerts.Length / 3);
+                            }
+                        }
+                    }
+                }
+
+                // Live NPCs & enemies as cutout 3D billboards.
+                DrawNpcs(gd, player, forward);
+
+                // Live dropped items as bobbing 3D billboards.
+                DrawItems(gd, player, forward);
+
+                // Live projectiles as 3D cutout billboards.
+                DrawProjectiles(gd, player, forward);
+
+                // 3D melee slashes, beams, boomerangs, flails, and held character weapon.
+                Melee3D.DrawWorldEffects(gd, _effect.View, _effect.Projection, Main.LocalPlayer, player, thirdPerson || diorama);
+
+                // 3D magic sparks, bolts, arrows, bullets, throwables, and explosions.
+                RangedMagic3D.DrawWorldProjectiles(gd, _effect.View, _effect.Projection);
+
+                // Crystal-clear 3D water, lava, honey, and shimmer volumes.
+                Liquid3D.DrawWorldLiquids(gd, _effect.View, _effect.Projection, player, diorama, _underground);
+
+                // Glass walls at z = 0 and z = Depth.
+                if (TerrariumConfig.Instance?.ShowGlassWalls == true)
+                {
+                    _effect.FogEnabled = false;
+                    gd.BlendState = BlendState.NonPremultiplied;
+                    gd.DepthStencilState = DepthStencilState.DepthRead;
+                    gd.RasterizerState = RasterizerState.CullNone;
+                    gd.SamplerStates[0] = SamplerState.PointWrap;
+                    _effect.Texture = _glassTexture;
+                    DrawGlassWalls(gd, player);
+                }
+
+                // Yellow wireframe around the targeted voxel.
+                if (target.HasValue)
+                {
+                    _effect.FogEnabled = false;
+                    gd.BlendState = BlendState.Opaque;
+                    gd.DepthStencilState = DepthStencilState.Default;
+                    gd.RasterizerState = RasterizerState.CullNone;
+                    gd.SamplerStates[0] = SamplerState.PointClamp;
+                    _effect.Texture = _whiteTexture;
+                    DrawTargetWireframe(gd, target.Value);
+                }
+            }
+            finally
+            {
+                gd.BlendState = savedBlend;
+                gd.DepthStencilState = savedDepth;
+                gd.RasterizerState = savedRasterizer;
+                gd.SamplerStates[0] = savedSampler;
+            }
+        }
+
+        // True 3D world-locked sky dome: gradient sphere, stars, sun/moon.
+        // World is only a translation to the eye, so the dome rotates with
+        // the world under Yaw/Pitch and can never be walked out of.
+        private void DrawSkyDome(GraphicsDevice gd, Vector3 eye, float playerX, bool diorama)
+        {
+            if (_effect == null || _whiteTexture == null)
+                return;
+            bool day = Main.dayTime;
+            if (_skyDomeVerts == null || _skyTint != Main.ColorOfTheSkies)
+            {
+                _skyDomeVerts = BuildSkyDome(Main.ColorOfTheSkies);
+                _skyTint = Main.ColorOfTheSkies;
+            }
+            if (_starVerts == null)
+                _starVerts = BuildStars();
+            gd.BlendState = BlendState.Opaque;
+            gd.DepthStencilState = DepthStencilState.None;
+            gd.RasterizerState = RasterizerState.CullNone;
+            _effect.FogEnabled = false;
+            _effect.Texture = _whiteTexture;
+            _effect.World = Matrix.CreateTranslation(eye);
+            DrawBoxes(gd, _skyDomeVerts, _skyDomeVerts.Length);
+            if (!day)
+                DrawBoxes(gd, _starVerts, _starVerts.Length);
+            gd.BlendState = BlendState.AlphaBlend;
+            gd.SamplerStates[0] = SamplerState.PointClamp;
+            DrawSunMoon(gd, day);
+            _effect.World = Matrix.Identity;
+            DrawSurfaceSky(gd, eye, playerX, diorama);
+            gd.BlendState = BlendState.Opaque;
+            gd.DepthStencilState = DepthStencilState.Default;
+            gd.RasterizerState = RasterizerState.CullCounterClockwise;
+            gd.SamplerStates[0] = SamplerState.PointClamp;
+        }
+        private static VertexPositionColorTexture[] BuildSkyDome(Color zenith)
+        {
+            const int longitudeSegments = 24;
+            const int latitudeBands = 10;
+            const float radius = 320f;
+            Color horizon = Color.Lerp(zenith, Color.White, zenith.B / 1020f);
+            float phiMax = MathF.Acos(-0.35f); // y = radius * cos(phi); -0.35 is below horizon
+            var verts = new List<VertexPositionColorTexture>(longitudeSegments * latitudeBands * 6);
+            Vector3 Point(float phi, float theta)
+            {
+                float sinPhi = MathF.Sin(phi);
+                return new Vector3(
+                    radius * sinPhi * MathF.Cos(theta),
+                    radius * MathF.Cos(phi),
+                    radius * sinPhi * MathF.Sin(theta));
+            }
+            Color Shade(float phi) => Color.Lerp(horizon, zenith, Math.Clamp(MathF.Cos(phi), 0f, 1f));
+            for (int band = 0; band < latitudeBands; band++)
+            {
+                float phi0 = phiMax * band / latitudeBands;
+                float phi1 = phiMax * (band + 1) / latitudeBands;
+                Color color0 = Shade(phi0);
+                Color color1 = Shade(phi1);
+                for (int lon = 0; lon < longitudeSegments; lon++)
+                {
+                    float theta0 = MathF.Tau * lon / longitudeSegments;
+                    float theta1 = MathF.Tau * (lon + 1) / longitudeSegments;
+                    Vector3 p00 = Point(phi0, theta0);
+                    Vector3 p01 = Point(phi0, theta1);
+                    Vector3 p10 = Point(phi1, theta0);
+                    Vector3 p11 = Point(phi1, theta1);
+                    verts.Add(new VertexPositionColorTexture(p00, color0, Vector2.Zero));
+                    verts.Add(new VertexPositionColorTexture(p01, color0, Vector2.Zero));
+                    verts.Add(new VertexPositionColorTexture(p11, color1, Vector2.Zero));
+                    verts.Add(new VertexPositionColorTexture(p00, color0, Vector2.Zero));
+                    verts.Add(new VertexPositionColorTexture(p11, color1, Vector2.Zero));
+                    verts.Add(new VertexPositionColorTexture(p10, color1, Vector2.Zero));
+                    // Seal the dome below the mountains even when looking along the X axis.
+                    if (band == latitudeBands - 1)
+                    {
+                        Color ground = MountainGround(zenith);
+                        verts.Add(new VertexPositionColorTexture(p10, ground, Vector2.Zero));
+                        verts.Add(new VertexPositionColorTexture(p11, ground, Vector2.Zero));
+                        verts.Add(new VertexPositionColorTexture(new Vector3(0f, p10.Y, 0f), ground, Vector2.Zero));
+                    }
+                }
+            }
+            return verts.ToArray();
+        }
+
+        private static VertexPositionColorTexture[] BuildStars()
+        {
+            const int count = 320;
+            const float radius = 300f;
+            const float goldenAngle = 2.399963f; // pi * (3 - sqrt(5))
+            Color[] palette =
+            {
+                new Color(255, 255, 255),
+                new Color(180, 210, 255),
+                new Color(255, 230, 170),
+            };
+            var rng = new Random(173);
+            var verts = new List<VertexPositionColorTexture>(count * 6);
+            for (int i = 0; i < count; i++)
+            {
+                float yFactor = 0.04f + 0.96f * ((i + 0.5f) / count);
+                float horiz = MathF.Sqrt(Math.Max(0f, 1f - yFactor * yFactor));
+                float theta = i * goldenAngle;
+                Vector3 dir = new Vector3(horiz * MathF.Cos(theta), yFactor, horiz * MathF.Sin(theta));
+                Vector3 center = dir * radius;
+                float size = 1.0f + rng.NextSingle() * 1.4f; // 1.0..2.4
+                float half = size * 0.5f;
+                Color baseColor = palette[rng.Next(palette.Length)];
+                float brightness = 0.4f + rng.NextSingle() * 0.6f;
+                Color color = new Color(baseColor.ToVector3() * brightness);
+                if (!TryBillboardBasis(dir, out Vector3 u, out Vector3 v))
+                    continue;
+                Vector3 a = center - u * half - v * half;
+                Vector3 b = center + u * half - v * half;
+                Vector3 c = center + u * half + v * half;
+                Vector3 d = center - u * half + v * half;
+                verts.Add(new VertexPositionColorTexture(a, color, Vector2.Zero));
+                verts.Add(new VertexPositionColorTexture(b, color, Vector2.Zero));
+                verts.Add(new VertexPositionColorTexture(c, color, Vector2.Zero));
+                verts.Add(new VertexPositionColorTexture(a, color, Vector2.Zero));
+                verts.Add(new VertexPositionColorTexture(c, color, Vector2.Zero));
+                verts.Add(new VertexPositionColorTexture(d, color, Vector2.Zero));
+            }
+            return verts.ToArray();
+        }
+
+        private static bool TryBillboardBasis(Vector3 dir, out Vector3 u, out Vector3 v)
+        {
+            Vector3 reference = Math.Abs(dir.Y) > 0.99f ? Vector3.UnitX : Vector3.Up;
+            u = Vector3.Cross(dir, reference);
+            if (u.LengthSquared() < 1e-8f)
+            {
+                u = Vector3.Zero;
+                v = Vector3.Zero;
+                return false;
+            }
+            u.Normalize();
+            v = Vector3.Cross(dir, u);
+            if (v.LengthSquared() < 1e-8f)
+            {
+                v = Vector3.Zero;
+                return false;
+            }
+            v.Normalize();
+            return true;
+        }
+
+        private readonly VertexPositionColorTexture[] _skyQuad = new VertexPositionColorTexture[6];
+
+        private void DrawSkyQuad(GraphicsDevice gd, Texture2D tex, Vector3 center,
+            Vector3 right, Vector3 up, Color tint, float top = 0f, float bottom = 1f, float left = 0f, float end = 1f)
+        {
+            _skyQuad[0] = new(center - right + up, tint, new Vector2(left, top));
+            _skyQuad[1] = new(center + right + up, tint, new Vector2(end, top));
+            _skyQuad[2] = new(center + right - up, tint, new Vector2(end, bottom));
+            _skyQuad[3] = _skyQuad[0];
+            _skyQuad[4] = _skyQuad[2];
+            _skyQuad[5] = new(center - right - up, tint, new Vector2(left, bottom));
+            _effect.Texture = tex;
+            DrawBoxes(gd, _skyQuad, 6);
+        }
+
+        private void DrawSunMoon(GraphicsDevice gd, bool day)
+        {
+            if (!day && TextureAssets.Moon is not { Length: > 0 })
+                return;
+            var asset = day ? TextureAssets.Sun :
+                TextureAssets.Moon[Math.Clamp(Main.moonType, 0, TextureAssets.Moon.Length - 1)];
+            if (asset?.IsLoaded != true || asset.Value is not { IsDisposed: false } tex)
+                return;
+            int frameH = day ? tex.Height : tex.Height / 8;
+            Rectangle frame = new(0, day ? 0 : Main.moonPhase * frameH, tex.Width, frameH);
+            float angle = (float)(Main.time / (day ? 54000.0 : 32400.0) * Math.PI);
+            Vector3 center = new(-MathF.Cos(angle) * 285f, MathF.Sin(angle) * 240f + 20f, 110f);
+            if (!TryBillboardBasis(Vector3.Normalize(center), out Vector3 right, out Vector3 down))
+                return;
+            float halfHeight = day ? 24f : 14f;
+            DrawSkyQuad(gd, tex, center, right * (halfHeight * tex.Width / frameH),
+                -down * halfHeight, Color.White, frame.Top / (float)tex.Height, frame.Bottom / (float)tex.Height);
+        }
+
+        // DrawSurfaceBG keeps mountain pairs separate from the foreground sets.
+        private static (int Far, int Mid, int Near) SurfaceLayers()
+        {
+            static (int, int, int) Set(int[] layers, int far = -1, int mid = -1)
+            {
+                int last = layers[2] >= 0 ? layers[2] : layers[1];
+                if (far < 0)
+                    return (layers[0], layers[1], layers[2]);
+                if (mid >= 0)
+                    return (far, mid, last >= 0 ? last : layers[0]);
+                return (far, layers[0], last);
+            }
+
+            return Main.GetPreferredBGStyleForPlayer() switch
+            {
+                1 => Set(Main.corruptBG, 24),
+                2 or 5 => Set(Main.desertBG, WorldGen.desertBG == 4 ? -1 : 23),
+                3 => Set(Main.jungleBG),
+                4 => (Main.oceanBG, -1, -1),
+                6 => Set(Main.hallowBG, WorldGen.hallowBG == 3 ? 246 : -1),
+                7 => Set(Main.snowBG, Main.snowMntBG[0], Main.snowMntBG[1]),
+                8 => Set(Main.crimsonBG, WorldGen.crimsonBG == 5 ? -1 : 24),
+                10 => Set(Main.treeBGSet2, Main.treeMntBGSet2[0], Main.treeMntBGSet2[1]),
+                11 => Set(Main.treeBGSet3, Main.treeMntBGSet3[0], Main.treeMntBGSet3[1]),
+                12 => Set(Main.treeBGSet4, Main.treeMntBGSet4[0], Main.treeMntBGSet4[1]),
+                _ => Set(Main.treeBGSet1, Main.treeMntBGSet1[0], Main.treeMntBGSet1[1])
+            };
+        }
+
+        private static Color MountainGround(Color sky) => new Color(
+            Math.Max(34, (int)sky.R) * 0.16f / 255f,
+            Math.Max(34, (int)sky.G) * 0.21f / 255f,
+            Math.Max(48, (int)sky.B) * 0.24f / 255f);
+
+        private void DrawSurfaceSky(GraphicsDevice gd, Vector3 eye, float playerX, bool diorama)
+        {
+            Color sky = Main.ColorOfTheSkies;
+            Color tint = new(Math.Max(34, (int)sky.R), Math.Max(34, (int)sky.G), Math.Max(48, (int)sky.B));
+            float bottom = Math.Min(eye.Y - 40f, -(float)Main.worldSurface + 10f);
+            var layers = SurfaceLayers();
+            for (int side = 1; side >= (diorama ? 1 : -1); side -= 2)
+            {
+                Vector3 right = -side * Vector3.UnitX;
+                if (TextureAssets.Cloud is { Length: > 0 } clouds)
+                {
+                    for (int i = 0; i < 8; i++)
+                    {
+                        var asset = clouds[(i * 3 + (side < 0 ? 1 : 0)) % clouds.Length];
+                        if (asset?.IsLoaded != true || asset.Value is not { IsDisposed: false } cloud)
+                            continue;
+                        float drift = (float)(Main.GameUpdateCount * 0.008 % 760);
+                        float x = (i * 95f + drift + 760f - playerX * 0.03f % 760f) % 760f - 380f;
+                        float width = 36f + i % 3 * 12f;
+                        DrawSkyQuad(gd, cloud, eye + new Vector3(x, 55f + i * 31 % 58, side * 245f),
+                            right * (width / 2), Vector3.Up * (width * cloud.Height / cloud.Width / 2), tint);
+                    }
+                }
+                DrawLayer(layers.Far, 220f, 0.06f, 112f);
+                DrawLayer(layers.Mid, 175f, 0.13f, 85f);
+                DrawLayer(layers.Near, 135f, 0.22f, 66f);
+
+                void DrawLayer(int id, float distance, float scroll, float height)
+                {
+                    if (id == 173) // Forest animation uses four separate textures.
+                        id = 251 + (int)(Main.GameUpdateCount / 10 % 4);
+                    if ((uint)id >= TextureAssets.Background.Length)
+                        return;
+                    var asset = TextureAssets.Background[id];
+                    if (asset?.IsLoaded != true)
+                    {
+                        try { Main.instance?.LoadBackground(id); }
+                        catch (Microsoft.Xna.Framework.Content.ContentLoadException) { return; }
+                        asset = TextureAssets.Background[id];
+                    }
+                    if (asset?.IsLoaded != true || asset.Value is not { IsDisposed: false } tex)
+                        return;
+
+                    // Animated surface backgrounds use a 2x2 sheet (Main.GetBackgroundRect).
+                    int ticks = id switch { 235 => 20, 219 or 220 or 221 or 271 or 272 or 273 => 15, 281 => 5, _ => 0 };
+                    int frame = ticks == 0 ? 0 : (int)(Main.GameUpdateCount / ticks % 4);
+                    float span = ticks == 0 ? 1f : 0.5f;
+                    float u = (frame % 2) * span, v = (frame / 2) * span;
+                    float width = height * (tex.Width / (float)tex.Height);
+                    float z = eye.Z + side * distance;
+                    // Include the partial texture repeat at each end of the skirt.
+                    const float extent = 450f;
+                    DrawSkyQuad(gd, _whiteTexture, new Vector3(eye.X, bottom - extent / 2, z),
+                        right * (extent + width), Vector3.Up * (extent / 2), MountainGround(sky));
+                    float start = eye.X - extent - (playerX * scroll % width + width) % width;
+                    for (float x = start; x < eye.X + extent; x += width)
+                        DrawSkyQuad(gd, tex, new Vector3(x + width / 2, bottom + height / 2, z),
+                            right * (width / 2), Vector3.Up * (height / 2), tint,
+                            v + span * 0.005f, v + span * 0.995f, u, u + span);
+                }
+            }
+        }
+
+        internal static bool IsUnderground(Player player)
+        {
+            if (player == null || Main.maxTilesX <= 0 || Main.maxTilesY <= 0)
+                return false;
+            int x = Math.Clamp((int)(player.Center.X / 16f), 0, Main.maxTilesX - 1);
+            int y = Math.Clamp((int)(player.Center.Y / 16f), 0, Main.maxTilesY - 1);
+            int surface = (int)Main.worldSurface;
+            return player.ZoneDirtLayerHeight || player.ZoneRockLayerHeight || player.ZoneUnderworldHeight
+                || player.ZoneGlowshroom || y >= surface + 4;
+        }
+
+        public static void GetBiomeColors(out Color topColor, out Color fogColor, out string biomeName)
+        {
+            Player player = Main.LocalPlayer;
+            if (player == null)
+            {
+                topColor = Main.ColorOfTheSkies;
+                fogColor = topColor;
+                biomeName = "Superficie";
+                return;
+            }
+
+            bool underground = IsUnderground(player);
+            if (player.ZoneUnderworldHeight)
+            {
+                topColor = fogColor = new Color(55, 22, 18);
+                biomeName = "Submundo";
+            }
+            else if (player.ZoneGlowshroom)
+            {
+                topColor = new Color(32, 62, 128);
+                fogColor = new Color(20, 38, 86);
+                biomeName = "Cogumelos";
+            }
+            else if (player.ZoneCorrupt)
+            {
+                topColor = fogColor = new Color(38, 22, 58);
+                biomeName = "Corrupcao";
+            }
+            else if (player.ZoneCrimson)
+            {
+                topColor = fogColor = new Color(62, 18, 22);
+                biomeName = "Carmesim";
+            }
+            else if (player.ZoneJungle)
+            {
+                topColor = fogColor = underground ? new Color(20, 48, 26) : new Color(96, 168, 120);
+                biomeName = "Selva";
+            }
+            else if (player.ZoneSnow)
+            {
+                topColor = fogColor = underground ? new Color(26, 42, 62) : new Color(140, 180, 215);
+                biomeName = "Neve";
+            }
+            else if (player.ZoneDesert)
+            {
+                topColor = fogColor = underground ? new Color(78, 56, 30) : new Color(200, 170, 115);
+                biomeName = "Deserto";
+            }
+            else if (player.ZoneHallow)
+            {
+                topColor = fogColor = underground ? new Color(45, 30, 72) : new Color(165, 145, 210);
+                biomeName = "Consagrado";
+            }
+            else if (player.ZoneRockLayerHeight)
+            {
+                topColor = new Color(6, 6, 10);
+                fogColor = new Color(2, 2, 4);
+                biomeName = "Cavernas";
+            }
+            else if (underground)
+            {
+                topColor = new Color(10, 7, 6);
+                fogColor = new Color(3, 2, 2);
+                biomeName = "Subterraneo";
+            }
+            else
+            {
+                topColor = Main.ColorOfTheSkies;
+                if (!Main.dayTime)
+                    topColor *= 0.65f;
+                fogColor = topColor;
+                biomeName = "Superficie";
+            }
+            if (underground)
+                fogColor = Color.Lerp(Color.Black, fogColor, 0.45f);
+        }
+
+        public void Dispose()
+        {
+            _effect?.Dispose();
+            _effect = null;
+            _propEffect?.Dispose();
+            _propEffect = null;
+            _whiteTexture?.Dispose();
+            _whiteTexture = null;
+            _glassTexture?.Dispose();
+            _glassTexture = null;
+            _grassTopTex?.Dispose();
+            _grassTopTex = null;
+            _chunks.Clear();
+            _crown = null;
+            _tileTextures.Clear();
+        }
+
+        private void EnsureEffect(GraphicsDevice gd)
+        {
+            if (_effect == null)
+            {
+                _effect = new BasicEffect(gd)
+                {
+                    VertexColorEnabled = true,
+                    LightingEnabled = false,
+                    TextureEnabled = true,
+                    World = Matrix.Identity,
+                };
+            }
+
+            if (_propEffect == null)
+            {
+                _propEffect = new AlphaTestEffect(gd)
+                {
+                    VertexColorEnabled = true,
+                    ReferenceAlpha = 128,
+                    AlphaFunction = CompareFunction.Greater,
+                    FogEnabled = true,
+                    World = Matrix.Identity,
+                };
+            }
+        }
+
+        private void EnsureTextures(GraphicsDevice gd)
+        {
+            if (_whiteTexture == null)
+            {
+                _whiteTexture = new Texture2D(gd, 1, 1);
+                _whiteTexture.SetData(new[] { Color.White });
+            }
+
+            if (_grassTopTex == null)
+            {
+                // Tiny organic grass sheet: five Terraria emerald/leaf shades
+                // with subtle per-pixel jitter. No grid lines, PointClamped.
+                const int size = 16;
+                Color[] palette =
+                {
+                    new Color(0x3a, 0x9d, 0x3a),
+                    new Color(0x48, 0xb3, 0x44),
+                    new Color(0x33, 0x8f, 0x34),
+                    new Color(0x56, 0xc4, 0x4e),
+                    new Color(0x2e, 0x7f, 0x30),
+                };
+                Color[] pixels = new Color[size * size];
+                for (int y = 0; y < size; y++)
+                {
+                    for (int x = 0; x < size; x++)
+                    {
+                        int hash = (x * 73856093) ^ (y * 19349663);
+                        hash ^= hash >> 13;
+                        hash *= 0x5bd1e995;
+                        hash ^= hash >> 15;
+                        Color baseCol = palette[(hash & 0x7fffffff) % palette.Length];
+                        float jitter = 0.92f + ((hash >> 4) & 0xF) * (0.16f / 15f);
+                        pixels[y * size + x] = new Color(baseCol.ToVector3() * jitter);
+                    }
+                }
+                _grassTopTex = new Texture2D(gd, size, size);
+                _grassTopTex.SetData(pixels);
+            }
+
+            if (_glassTexture == null && TerrariumConfig.Instance?.ShowGlassWalls == true)
+            {
+                const int size = 128;
+                const int tilePx = size / 8; // 16 px per tile; texture spans 8 tiles
+                Color[] pixels = new Color[size * size];
+                for (int y = 0; y < size; y++)
+                {
+                    for (int x = 0; x < size; x++)
+                    {
+                        Color c;
+                        if (x == 0 || y == 0)
+                        {
+                            c = new Color(210, 235, 255, 60); // subtle border every 8 tiles
+                        }
+                        else if (x % tilePx == 0 || y % tilePx == 0)
+                        {
+                            c = new Color(255, 255, 255, 24); // faint 1-tile grid
+                        }
+                        else
+                        {
+                            c = new Color(130, 200, 255, 10); // crystal-clear blue tint
+                        }
+                        pixels[y * size + x] = c;
+                    }
+                }
+                _glassTexture = new Texture2D(gd, size, size);
+                _glassTexture.SetData(pixels);
+            }
+        }
+
+        private static int FloorDiv(int value, int divisor)
+        {
+            int q = value / divisor;
+            if (value % divisor != 0 && ((value < 0) != (divisor < 0)))
+                q--;
+            return q;
+        }
+
+        private void InvalidateNearChunks(int px, int py)
+        {
+            // Mark chunks within ~14 tiles for in-place light refresh WITHOUT
+            // removing them from _chunks — prevents any 1-frame terrain/tree flicker.
+            int minChunkX = FloorDiv(px - 14, ChunkWidth);
+            int maxChunkX = FloorDiv(px + 14, ChunkWidth);
+            int minBand = FloorDiv(py - 14, ChunkHeight);
+            int maxBand = FloorDiv(py + 14, ChunkHeight);
+            foreach (var key in _chunks.Keys)
+            {
+                if (key.ChunkX >= minChunkX && key.ChunkX <= maxChunkX
+                    && key.YBand >= minBand && key.YBand <= maxBand)
+                    _dirtyLightChunks.Add(key);
+            }
+        }
+
+        private void RebuildIfNeeded(Player3D player, bool diorama)
+        {
+            int px = (int)MathF.Floor(player.Position.X);
+            int py = (int)MathF.Floor(-player.Position.Y);
+            int depth = World3D.Depth;
+            if (depth <= 0 || Main.maxTilesX <= 0 || Main.maxTilesY <= 0)
+            {
+                _chunks.Clear();
+                return;
+            }
+
+            bool underground = IsUnderground(Main.LocalPlayer);
+            Texture2D crown = GetCrown();
+            Texture2D biomeBg = TerrariumSystem.GetUndergroundBiomeTexture(Main.LocalPlayer);
+            bool holding = TerrariumSystem.IsHoldingLightSource();
+            Vector3 lightOrigin = player.Position + Vector3.Up * Player3D.EyeHeight;
+            int roomDepth = World3D.RoomDepth;
+            bool versionChanged = World3D.Version != _lastVersion;
+            bool globalChanged = depth != _lastDepth || roomDepth != _lastRoomDepth
+                || underground != _underground || crown != _crown || biomeBg != _biomeBg
+                || (versionChanged && !World3D.LastEditSingleTile);
+            bool singleEdit = versionChanged && World3D.LastEditSingleTile && _chunks.Count > 0;
+            // Terraria propagates light several ticks after a torch edit.
+            if (globalChanged || singleEdit)
+                _refreshLightAt = Main.GameUpdateCount + 12;
+            else if (_refreshLightAt != ulong.MaxValue && Main.GameUpdateCount >= _refreshLightAt)
+            {
+                _refreshLightAt = ulong.MaxValue;
+                InvalidateNearChunks(px, py);
+            }
+            else if ((underground || !Main.dayTime) && (holding != _holdingLight
+                || (holding && Vector3.DistanceSquared(lightOrigin, _lightOrigin) >= 12.25f)))
+            {
+                InvalidateNearChunks(px, py);
+            }
+
+            _underground = underground;
+            _crown = crown;
+            _biomeBg = biomeBg;
+            _holdingLight = holding;
+            _lightOrigin = lightOrigin;
+            _lastVersion = World3D.Version;
+            _lastDepth = depth;
+            _lastRoomDepth = roomDepth;
+            _placedTorchLights.Clear();
+            World3D.CollectNearbyLightProps(px, py, 12, _placedTorchLights);
+            if (globalChanged)
+            {
+                _chunks.Clear();
+                _dirtyLightChunks.Clear();
+            }
+
+            int minChunkX = FloorDiv(px - ViewRadiusX, ChunkWidth);
+            int maxChunkX = FloorDiv(px + ViewRadiusX, ChunkWidth);
+            int minBand = FloorDiv(py - ViewRadiusY, ChunkHeight);
+            int maxBand = FloorDiv(py + ViewRadiusY, ChunkHeight);
+            foreach (var (chunkX, yBand) in _chunks.Keys.ToArray())
+            {
+                if (chunkX < minChunkX - 1 || chunkX > maxChunkX + 1
+                    || yBand < minBand || yBand > maxBand)
+                    _chunks.Remove((chunkX, yBand));
+            }
+
+            // Rebuild the edit and its face/AO neighbours before budgeting streaming work.
+            if (singleEdit && !globalChanged)
+            {
+                int tx = World3D.LastEditTx, ty = World3D.LastEditTy;
+                int lastX = FloorDiv(tx + 1, ChunkWidth), lastY = FloorDiv(ty + 1, ChunkHeight);
+                for (int cx = FloorDiv(tx - 1, ChunkWidth); cx <= lastX; cx++)
+                {
+                    for (int yb = FloorDiv(ty - 1, ChunkHeight); yb <= lastY; yb++)
+                    {
+                        bool cached = _chunks.Remove((cx, yb));
+                        if (cached || (cx >= minChunkX && cx <= maxChunkX && yb >= minBand && yb <= maxBand))
+                            _chunks[(cx, yb)] = BuildChunk(cx, yb, underground, crown, biomeBg, diorama);
+                    }
+                }
+            }
+
+            var missing = new List<(int ChunkX, int YBand)>();
+            for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++)
+                for (int yBand = minBand; yBand <= maxBand; yBand++)
+                    if (!_chunks.ContainsKey((chunkX, yBand)))
+                        missing.Add((chunkX, yBand));
+            missing.Sort((a, b) =>
+            {
+                int ax = a.ChunkX * ChunkWidth + ChunkWidth / 2 - px;
+                int ay = a.YBand * ChunkHeight + ChunkHeight / 2 - py;
+                int bx = b.ChunkX * ChunkWidth + ChunkWidth / 2 - px;
+                int by = b.YBand * ChunkHeight + ChunkHeight / 2 - py;
+                return (ax * ax + ay * ay).CompareTo(bx * bx + by * by);
+            });
+            // First frame / world edits are instant; walking only builds
+            // up to MaxChunkBuildsPerFrame newly entering chunks.
+            int budget = _chunks.Count == 0 || globalChanged ? int.MaxValue : MaxChunkBuildsPerFrame;
+            for (int i = 0; i < missing.Count && i < budget; i++)
+                _chunks[missing[i]] = BuildChunk(missing[i].ChunkX, missing[i].YBand, underground, crown, biomeBg, diorama);
+
+            // Refresh up to 2 light-dirty chunks in-place so old geometry never disappears.
+            if (_dirtyLightChunks.Count > 0)
+            {
+                int refreshed = 0;
+                foreach (var key in _dirtyLightChunks.ToArray())
+                {
+                    if (!_chunks.ContainsKey(key))
+                    {
+                        _dirtyLightChunks.Remove(key);
+                        continue;
+                    }
+                    _chunks[key] = BuildChunk(key.ChunkX, key.YBand, underground, crown, biomeBg, diorama);
+                    _dirtyLightChunks.Remove(key);
+                    if (++refreshed >= 2)
+                        break;
+                }
+            }
+        }
+
+        private ChunkMesh BuildChunk(int chunkX, int yBand, bool underground, Texture2D crown, Texture2D biomeBg, bool diorama)
+        {
+            var chunk = new ChunkMesh();
+            int minTx = Math.Max(0, chunkX * ChunkWidth);
+            int maxTx = Math.Min(Main.maxTilesX - 1, chunkX * ChunkWidth + ChunkWidth - 1);
+            int minTy = Math.Max(0, yBand * ChunkHeight);
+            int maxTy = Math.Min(Main.maxTilesY - 1, yBand * ChunkHeight + ChunkHeight - 1);
+            int depth = World3D.Depth;
+            if (minTx > maxTx || minTy > maxTy || depth <= 0)
+                return chunk;
+
+            var walls = new Dictionary<Texture2D, List<VertexPositionColorTexture>>();
+            var wallTextures = new Dictionary<ushort, Texture2D>();
+            var rectCache = new Dictionary<ushort, UVRect>();
+            var localBuckets = new Dictionary<ushort, List<VertexPositionColorTexture>>();
+            var localPropBuckets = new Dictionary<ushort, List<VertexPositionColorTexture>>();
+            var models = new List<VertexPositionColorTexture>();
+            var treeTopVerts = new List<VertexPositionColorTexture>();
+            var grassTopVerts = new List<VertexPositionColorTexture>();
+            var biomeBackVerts = new List<VertexPositionColorTexture>();
+            var biomeFrontVerts = new List<VertexPositionColorTexture>();
+            Color grassTint = GrassTint();
+
+            for (int ty = minTy; ty <= maxTy; ty++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    Color tileLight = World3D.GetTileLight(tx, ty, underground ? 0.03f : 0.35f);
+                    Tile t = Main.tile[tx, ty];
+                    if (biomeBg is { IsDisposed: false, Width: > 0, Height: > 0 }
+                        && ty >= (int)Main.worldSurface)
+                    {
+                        // World-locked 16px-per-tile UVs; PointWrap tiles seamlessly.
+                        UVRect biomeUv = new(
+                            tx * 16f / biomeBg.Width, ty * 16f / biomeBg.Height,
+                            (tx + 1) * 16f / biomeBg.Width, (ty + 1) * 16f / biomeBg.Height);
+                        float zBackBiome = depth + 0.03f;
+                        if (!World3D.IsSolid(tx, ty, depth - 1))
+                        {
+                            Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * 0.48f;
+                            shade = Warm(shade, tx, ty, zBackBiome);
+                            shade.A = 255;
+                            EmitQuad(biomeBackVerts, new(tx, -ty - 1, zBackBiome), new(tx + 1, -ty - 1, zBackBiome),
+                                new(tx + 1, -ty, zBackBiome), new(tx, -ty, zBackBiome),
+                                Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, biomeUv);
+                        }
+                        float zFrontBiome = -0.03f;
+                        if (!World3D.IsSolid(tx, ty, 0))
+                        {
+                            Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * 0.48f;
+                            shade = Warm(shade, tx, ty, zFrontBiome);
+                            shade.A = 255;
+                            EmitQuad(biomeFrontVerts, new(tx + 1, -ty - 1, zFrontBiome), new(tx, -ty - 1, zFrontBiome),
+                                new(tx, -ty, zFrontBiome), new(tx + 1, -ty, zFrontBiome),
+                                Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, shade, biomeUv);
+                        }
+                    }
+                    if (t.WallType != WallID.None)
+                    {
+                        // Suppress floating sky ribbons: Living walls above the
+                        // surface with no solid LivingWood enclosure on >=2 sides.
+                        bool skyRibbon = ty < (int)Main.worldSurface
+                            && t.WallType is WallID.LivingLeaf or WallID.LivingWood or WallID.LivingWoodUnsafe
+                            && CountSolidLivingNeighbors(tx, ty) < 2;
+                        if (!skyRibbon)
+                        {
+                            if (!wallTextures.TryGetValue(t.WallType, out Texture2D wall))
+                                wallTextures[t.WallType] = wall = LoadWallTexture(t.WallType);
+                            if (wall != null)
+                            {
+                                if (!walls.TryGetValue(wall, out var faces))
+                                    walls[wall] = faces = new();
+                                Rectangle crop = new(t.WallFrameX + 8, t.WallFrameY + 8, 16, 16);
+                                if (!Fits(wall, crop))
+                                    crop = new Rectangle(0, 0, 16, 16);
+                                UVRect wallUv = FrameUv(wall, crop);
+                                bool isRoom = World3D.IsRoomWallTile(tx, ty);
+                                float zFront, zBack;
+                                int frontVoxel, backVoxel;
+                                if (isRoom)
+                                {
+                                    // Flush inside the cozy room, not 18 apart.
+                                    zFront = World3D.RoomZMin + 0.04f;
+                                    zBack = World3D.RoomZMax + 0.96f;
+                                    frontVoxel = World3D.RoomZMin - 1;
+                                    backVoxel = World3D.RoomZMax + 1;
+                                }
+                                else
+                                {
+                                    zFront = 0.04f;
+                                    zBack = WallZ;
+                                    frontVoxel = 0;
+                                    backVoxel = depth - 1;
+                                }
+                                if (!World3D.IsSolid(tx, ty, backVoxel))
+                                {
+                                    Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.35f) * 0.72f;
+                                    shade = Warm(shade, tx, ty, zBack);
+                                    shade.A = 255;
+                                    bool contactBack = !IsExposed(tx, ty + 1, backVoxel);
+                                    EmitQuad(faces, new(tx, -ty - 1, zBack), new(tx + 1, -ty - 1, zBack),
+                                        new(tx + 1, -ty, zBack), new(tx, -ty, zBack),
+                                        Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, wallUv, contactBack);
+                                }
+                                if (!diorama && !World3D.IsSolid(tx, ty, frontVoxel))
+                                {
+                                    Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.35f) * 0.72f;
+                                    shade = Warm(shade, tx, ty, zFront);
+                                    shade.A = 255;
+                                    bool contactFront = !IsExposed(tx, ty + 1, frontVoxel);
+                                    EmitQuad(faces, new(tx + 1, -ty - 1, zFront), new(tx, -ty - 1, zFront),
+                                        new(tx, -ty, zFront), new(tx + 1, -ty, zFront),
+                                        Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, shade, wallUv, contactFront);
+                                }
+                            }
+                        }
+                    }
+                    for (int z = 0; z < depth; z++)
+                    {
+                        // Platforms are excluded by the normal solid reader. Overrides
+                        // can also return a platform directly from that reader.
+                        if (!World3D.TryGetTileType(tx, ty, z, out ushort tileType)
+                            && !World3D.TryGetPlatformType(tx, ty, z, out tileType))
+                            continue;
+                        if (tileType == TileID.MinecartTrack)
+                            continue;
+                        bool platform = TileID.Sets.Platforms[tileType];
+                        if ((!platform && (Main.tileSolidTop[tileType] || IsFurniture(tileType))) || !TryGetTileTextureCached(tileType, out Texture2D tex))
+                            continue;
+                        Color lit = Warm(tileLight, tx, ty, z + 0.5f);
+                        if (platform)
+                        {
+                            int row = t.HasTile && t.TileType == tileType ? t.TileFrameY : 0;
+                            if (row < 0 || row + 8 > tex.Height)
+                                row = 0;
+                            if (tex.Width >= 16 && tex.Height >= 8)
+                            {
+                                if (!localPropBuckets.TryGetValue(tileType, out var slabs))
+                                    localPropBuckets[tileType] = slabs = new List<VertexPositionColorTexture>();
+                                EmitPlatformSlab(slabs, tx, ty, z, FrameUv(tex, new Rectangle(0, row, 16, 8)), lit);
+                            }
+                            continue;
+                        }
+
+                        if (!rectCache.TryGetValue(tileType, out UVRect rect))
+                        {
+                            rect = ComputeTileRect(tex);
+                            rectCache[tileType] = rect;
+                        }
+
+                        if (!localBuckets.TryGetValue(tileType, out List<VertexPositionColorTexture> bucket))
+                        {
+                            bucket = new List<VertexPositionColorTexture>();
+                            localBuckets[tileType] = bucket;
+                        }
+
+                        EmitVoxelFaces(bucket, tx, ty, z, rect, tileType, tex, lit, grassTopVerts, grassTint);
+                    }
+
+                    // 3D placed props on any Z layer (PlaceProp overrides).
+                    // HomeZ vanilla tiles are drawn above; skip only the exact
+                    // duplicate when the vanilla tile is the same prop.
+                    for (int oz = 0; oz < depth; oz++)
+                    {
+                        if (!World3D.TryGetOverride(tx, ty, oz, out ushort propType))
+                            continue;
+                        if (propType == TileID.MinecartTrack)
+                            continue;
+                        if (propType is TileID.ClosedDoor or TileID.OpenDoor)
+                        {
+                            if (oz != World3D.HomeZ || !t.HasTile || t.TileType is not (TileID.ClosedDoor or TileID.OpenDoor))
+                                EmitDoor(models, tx, ty, oz, propType == TileID.OpenDoor, 0, 0, tileLight);
+                            continue;
+                        }
+                        if (propType < Main.tileSolid.Length && propType < Main.tileSolidTop.Length
+                            && Main.tileSolid[propType] && !Main.tileSolidTop[propType])
+                            continue; // solid cube already drawn in the z loop
+                        if (propType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[propType])
+                            continue; // platform already drawn in the z loop
+                        if (oz == World3D.HomeZ && t.HasTile && t.TileType == propType)
+                            continue;
+                        Color overrideLight = Warm(World3D.GetTileLight(tx, ty, PropFloor), tx, ty, oz + 0.5f);
+                        if (EmitModelAt(models, propType, 0, 0, tx, ty, oz + 0.5f, 0))
+                            continue;
+                        if (!TryGetTileTextureCached(propType, out Texture2D overrideTex))
+                            continue;
+                        int frameSize = propType is TileID.Torches or TileID.Trees ? 20 : 16;
+                        if (!Fits(overrideTex, new Rectangle(0, 0, frameSize, frameSize)))
+                            continue;
+                        if (!localPropBuckets.TryGetValue(propType, out List<VertexPositionColorTexture> overrideBucket))
+                        {
+                            overrideBucket = new List<VertexPositionColorTexture>();
+                            localPropBuckets[propType] = overrideBucket;
+                        }
+                        UVRect overrideRect = FrameUv(overrideTex, new Rectangle(0, 0, frameSize, frameSize));
+                        if (IsFurniture(propType))
+                        {
+                            float fz = oz + 0.5f;
+                            EmitQuad(overrideBucket,
+                                new Vector3(tx, -(ty + 1), fz), new Vector3(tx + 1f, -(ty + 1), fz),
+                                new Vector3(tx + 1f, -ty, fz), new Vector3(tx, -ty, fz),
+                                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f), new Vector2(0f, 0f),
+                                overrideLight, overrideRect);
+                        }
+                        else
+                        {
+                            EmitCrossedProp(overrideBucket, tx, ty, oz + 0.5f, overrideRect, overrideLight, propType == TileID.Trees);
+                        }
+                    }
+
+                    if (t.HasTile && t.TileType is TileID.ClosedDoor or TileID.OpenDoor)
+                    {
+                        bool open = t.TileType == TileID.OpenDoor;
+                        bool below = ty + 1 < Main.maxTilesY && Main.tile[tx, ty + 1].HasTile
+                            && Main.tile[tx, ty + 1].TileType == t.TileType;
+                        bool left = open && tx > 0 && Main.tile[tx - 1, ty].HasTile
+                            && Main.tile[tx - 1, ty].TileType == TileID.OpenDoor;
+                        if (!below && !left)
+                            EmitDoor(models, tx, ty, World3D.HomeZ, open, t.TileFrameX, t.TileFrameY / 54, tileLight);
+                        continue;
+                    }
+
+                    if (t.HasTile && t.TileType == TileID.MinecartTrack)
+                    {
+                        EmitTrack(models, tx, ty, tileLight);
+                        continue;
+                    }
+
+                    if (!t.HasTile || TileID.Sets.Platforms[t.TileType])
+                        continue;
+                    bool furniture = IsFurniture(t.TileType);
+                    if (Main.tileSolid[t.TileType] && !Main.tileSolidTop[t.TileType] && !furniture)
+                        continue;
+
+                    float zCenter = World3D.GetPropZ(tx, ty, t.TileType, out int facingSign);
+                    if (EmitModelAt(models, t.TileType, t.TileFrameX, t.TileFrameY, tx, ty, zCenter, facingSign))
+                        continue;
+
+                    if (TryGetTileTextureCached(t.TileType, out Texture2D propTex)
+                        && ComputeFrameRect(propTex, t, out UVRect propRect))
+                    {
+                        if (!localPropBuckets.TryGetValue(t.TileType, out List<VertexPositionColorTexture> propBucket))
+                        {
+                            propBucket = new List<VertexPositionColorTexture>();
+                            localPropBuckets[t.TileType] = propBucket;
+                        }
+                        Color propLight = Warm(World3D.GetTileLight(tx, ty, PropFloor), tx, ty, zCenter);
+                        if (t.TileType is TileID.MushroomPlants or TileID.ManaCrystal)
+                            propLight = Color.White;
+                        if (furniture)
+                        {
+                            float fz = zCenter;
+                            EmitQuad(propBucket,
+                                new Vector3(tx, -(ty + 1), fz), new Vector3(tx + 1f, -(ty + 1), fz),
+                                new Vector3(tx + 1f, -ty, fz), new Vector3(tx, -ty, fz),
+                                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f), new Vector2(0f, 0f),
+                                propLight, propRect);
+                        }
+                        else
+                        {
+                            EmitCrossedProp(propBucket, tx, ty, zCenter, propRect, propLight, t.TileType == TileID.Trees);
+                        }
+
+                        // Real treetop canopy above the topmost trunk tile.
+                        if (t.TileType == TileID.Trees
+                            && ty > 0 && (!Main.tile[tx, ty - 1].HasTile || Main.tile[tx, ty - 1].TileType != TileID.Trees)
+                            && ty + 1 < Main.maxTilesY && Main.tile[tx, ty + 1].HasTile && Main.tile[tx, ty + 1].TileType == TileID.Trees)
+                        {
+                            // Chunky voxel canopy always; the real treetop
+                            // sprite only when its asset is loaded.
+                            EmitTreeCanopy(models, tx, ty, propLight);
+                            if (crown != null)
+                                EmitTreeTop(treeTopVerts, tx, ty, crown, propLight);
+                        }
+                    }
+                }
+            }
+
+            foreach (KeyValuePair<ushort, List<VertexPositionColorTexture>> kv in localBuckets)
+            {
+                if (kv.Value.Count > 0)
+                    chunk.Buckets[kv.Key] = kv.Value.ToArray();
+            }
+
+            foreach (KeyValuePair<ushort, List<VertexPositionColorTexture>> kv in localPropBuckets)
+            {
+                if (kv.Value.Count > 0)
+                    chunk.PropBuckets[kv.Key] = kv.Value.ToArray();
+            }
+
+            foreach (var (texture, faces) in walls)
+                chunk.Walls[texture] = faces.ToArray();
+
+            chunk.Models = models.ToArray();
+            chunk.TreeTopVerts = treeTopVerts.Count > 0 ? treeTopVerts.ToArray() : Array.Empty<VertexPositionColorTexture>();
+            chunk.GrassTopVerts = grassTopVerts.Count > 0 ? grassTopVerts.ToArray() : Array.Empty<VertexPositionColorTexture>();
+            chunk.BiomeWallBackVerts = biomeBackVerts.Count > 0 ? biomeBackVerts.ToArray() : Array.Empty<VertexPositionColorTexture>();
+            chunk.BiomeWallFrontVerts = biomeFrontVerts.Count > 0 ? biomeFrontVerts.ToArray() : Array.Empty<VertexPositionColorTexture>();
+            return chunk;
+        }
+
+        private Color Warm(Color shade, int x, int y, float z)
+        {
+            Vector3 point = new(x + 0.5f, -y - 0.5f, z);
+            Vector3 total = shade.ToVector3();
+            if (_holdingLight)
+            {
+                float d2 = Vector3.DistanceSquared(_lightOrigin, point);
+                if (d2 < 100f)
+                {
+                    float weight = 1f - MathF.Sqrt(d2) / 10f;
+                    total += new Color(255, 195, 115).ToVector3() * (weight * weight);
+                }
+            }
+            // Placed 3D torches/campfires on any Z layer: warm orange falloff.
+            foreach (Vector3 lightPos in _placedTorchLights)
+            {
+                float d2 = Vector3.DistanceSquared(lightPos, point);
+                if (d2 >= 100f)
+                    continue;
+                float weight = 1f - MathF.Sqrt(d2) / 10f;
+                total += new Color(255, 140, 60).ToVector3() * (weight * weight * 0.85f);
+            }
+            return new Color(total);
+        }
+
+        // Opaque models share one white texture and one static batch. Coordinates
+        // are relative to the center of the footprint, measured from the floor.
+        private void DrawBiomeWalls(GraphicsDevice gd, bool diorama)
+        {
+            if (_effect == null || _biomeBg is not { IsDisposed: false })
+                return;
+            // Fog settings from Draw() are already set on _effect.
+            gd.SamplerStates[0] = SamplerState.PointWrap;
+            gd.RasterizerState = RasterizerState.CullNone;
+            _effect.Texture = _biomeBg;
+            foreach (ChunkMesh chunk in _chunks.Values)
+            {
+                if (chunk.BiomeWallBackVerts.Length > 0)
+                    DrawBoxes(gd, chunk.BiomeWallBackVerts, chunk.BiomeWallBackVerts.Length);
+                if (!diorama && chunk.BiomeWallFrontVerts.Length > 0)
+                    DrawBoxes(gd, chunk.BiomeWallFrontVerts, chunk.BiomeWallFrontVerts.Length);
+            }
+            gd.SamplerStates[0] = SamplerState.PointClamp;
+            gd.RasterizerState = RasterizerState.CullCounterClockwise;
+        }
+
+        private void DrawBoxes(GraphicsDevice gd, VertexPositionColorTexture[] vertices, int count)
+        {
+            if (count == 0)
+                return;
+            foreach (EffectPass pass in _effect.CurrentTechnique.Passes)
+            {
+                pass.Apply();
+                gd.DrawUserPrimitives(PrimitiveType.TriangleList, vertices, 0, count / 3);
+            }
+        }
+
+        private static void Box(List<VertexPositionColorTexture> mesh, Vector3 origin,
+            float x, float y, float z, float width, float height, float depth, Color color,
+            float lean = 0f, bool glowing = false, float rise = 0f, float sideShade = 1f)
+        {
+            Vector3 a = origin + new Vector3(x - width / 2, y, z - depth / 2);
+            Vector3 b = a + new Vector3(width, rise, 0f);
+            Vector3 d = a + Vector3.UnitZ * depth;
+            Vector3 c = d + new Vector3(width, rise, 0f);
+            Vector3 up = new(lean, height, 0f);
+            void Face(Vector3 p, Vector3 q, Vector3 r, Vector3 s, float brightness)
+            {
+                Color tint = glowing ? color : new Color(color.ToVector3() * brightness);
+                EmitQuad(mesh, p, q, r, s, Vector2.Zero, Vector2.Zero, Vector2.Zero, Vector2.Zero, tint, default);
+            }
+            Face(a + up, b + up, c + up, d + up, 1f);
+            Face(d, c, b, a, 0.48f);
+            Face(a, b, b + up, a + up, 0.88f * sideShade);
+            Face(d, d + up, c + up, c, 0.81f * sideShade);
+            Face(a, a + up, d + up, d, 0.68f);
+            Face(b, c, c + up, b + up, 0.74f);
+        }
+
+        private void EmitDoor(List<VertexPositionColorTexture> mesh, int tx, int ty, int z,
+            bool open, int frameX, int style, Color tileLight)
+        {
+            // Local Z starts at the outer edge of the hinge jamb.
+            Vector3 root = new(tx + 0.5f, -(ty + 1), z - 1f);
+            Vector3 light = Warm(tileLight, tx, ty, z + 0.5f).ToVector3();
+            bool MatchesStyle(string itemName) => ItemID.Search.TryGetId(itemName, out int id)
+                && ContentSamples.ItemsByType.TryGetValue(id, out var item) && item.placeStyle == style;
+            Color wood = style switch
+            {
+                1 => new(113, 91, 135), // Ebonwood
+                2 => new(163, 72, 48),  // Rich mahogany
+                3 => new(211, 179, 149),
+                4 => new(136, 74, 82),  // Shadewood
+                7 => new(185, 104, 51), // Living wood
+                _ when MatchesStyle("StoneDoor") || MatchesStyle("GrayBrickDoor") => new(139, 137, 130),
+                10 or 11 => new(119, 111, 109),
+                _ when MatchesStyle("BlueDungeonDoor") => new(95, 117, 163),
+                _ when MatchesStyle("GreenDungeonDoor") => new(104, 136, 115),
+                _ when MatchesStyle("PinkDungeonDoor") => new(162, 106, 128),
+                _ when MatchesStyle("BorealWoodDoor") => new(160, 132, 105),
+                _ => new(186, 113, 56)
+            };
+            Color timber = new(wood.ToVector3() * 0.61f);
+            Color panel = new(wood.ToVector3() * 0.79f);
+            void Part(float x, float y, float dz, float w, float h, float d, Color color) =>
+                Box(mesh, root, x, y, dz, w, h, d, new Color(color.ToVector3() * light));
+
+            Part(0, 0, 0.11f, 0.48f, 2.78f, 0.22f, timber);
+            Part(0, 0, 2.89f, 0.48f, 2.78f, 0.22f, timber);
+            Part(0, 2.78f, 1.5f, 0.48f, 0.22f, 3f, timber);
+            if (style == 7)
+                Part(0, 2.91f, 1.5f, 0.51f, 0.07f, 2.94f, new(109, 144, 64));
+
+            // Rotate the leaf and all its fittings together about the left post.
+            float span = open ? 2.4f : 2.6f;
+            float thickness = open ? 0.22f : 0.24f;
+            float swing = frameX >= 36 ? -1f : 1f;
+            void Leaf(float along, float y, float normal, float width, float height, float depth, Color color)
+            {
+                if (open)
+                    Part(swing * along, y, 0.2f + normal, width, height, depth, color);
+                else
+                    Part(normal, y, 0.2f + along, depth, height, width, color);
+            }
+
+            Leaf(span / 2, 0, 0, span, 2.8f, thickness, panel);
+            for (int side = -1; side <= 1; side += 2)
+            {
+                float face = side * thickness / 2;
+                float trim = face + side * 0.025f;
+                Leaf(0.12f, 0, trim, 0.24f, 2.78f, 0.05f, wood);
+                Leaf(span - 0.12f, 0, trim, 0.24f, 2.78f, 0.05f, wood);
+                Leaf(span / 2, 0, trim, span - 0.48f, 0.18f, 0.05f, wood);
+                Leaf(span / 2, 1.23f, trim, span - 0.48f, 0.24f, 0.05f, wood);
+                Leaf(span / 2, 2.6f, trim, span - 0.48f, 0.18f, 0.05f, wood);
+                for (int i = 1; i < 4; i++)
+                {
+                    float seam = 0.24f + (span - 0.48f) * i / 4;
+                    Leaf(seam, 0.18f, face, 0.023f, 1.05f, 0.024f, timber);
+                    Leaf(seam, 1.47f, face, 0.023f, 1.13f, 0.024f, timber);
+                }
+                Leaf(span - 0.35f, 1.29f, face + side * 0.08f, 0.12f, 0.12f, 0.12f, new(174, 109, 34));
+                Leaf(span - 0.35f, 1.25f, face + side * 0.2f, 0.2f, 0.2f, 0.16f, new(255, 201, 76));
+            }
+        }
+
+        private bool EmitModelAt(List<VertexPositionColorTexture> mesh, ushort type, int fx, int fy, int tx, int ty, float zCenter, int facingSign)
+        {
+            (int width, int height) = type switch
+            {
+                TileID.Containers or TileID.Containers2 or TileID.Pots or TileID.Heart => (2, 2),
+                TileID.WorkBenches or TileID.Anvils => (2, 1),
+                TileID.Tables or TileID.Furnaces or TileID.Campfire => (3, 2),
+                TileID.Chairs => (1, 2),
+                TileID.Torches => (1, 1),
+                _ => (0, 0)
+            };
+            if (width == 0)
+                return false;
+            // Chair styles include extra padding below the seat.
+            int frameHeight = type == TileID.Chairs
+                ? Terraria.ObjectData.TileObjectData.GetTileData(type, 0)?.CoordinateFullHeight ?? 40
+                : 18 * height;
+            if (type != TileID.Torches && (fx % (18 * width) != 0 || fy % frameHeight != 0))
+                return true;
+            if (fy != 0 && type is (TileID.Containers or TileID.Containers2 or TileID.WorkBenches or TileID.Tables))
+                return true;
+
+            Vector3 root = new(tx + width * 0.5f, -ty - height, zCenter);
+            Vector3 light = Warm(World3D.GetTileLight(tx, ty, PropFloor), tx, ty, root.Z).ToVector3();
+            void Part(float x, float y, float z, float w, float h, float d, Color color, float lean = 0f) =>
+                Box(mesh, root, x, y, z, w, h, d, new Color(color.ToVector3() * light), lean);
+            void Glow(float x, float y, float z, float w, float h, float d, Color color) =>
+                Box(mesh, root, x, y, z, w, h, d, color, glowing: true);
+            Color wood = new(180, 106, 53), bark = new(98, 51, 32);
+            Color orange = new(255, 106, 22), yellow = new(255, 235, 122);
+            switch (type)
+            {
+                case TileID.Containers:
+                case TileID.Containers2:
+                    Color body = (fx / 36) switch
+                    {
+                        1 or 2 => new(235, 161, 35),
+                        3 or 4 => new(102, 63, 157),
+                        11 => new(107, 202, 243),
+                        _ => wood
+                    };
+                    Color band = new(body.ToVector3() * 0.48f);
+                    Part(0, 0, 0, 1.8f, 0.82f, 1.2f, body);
+                    Part(0, 0.76f, 0, 1.86f, 0.13f, 1.26f, band);
+                    Part(0, 0.89f, 0, 1.82f, 0.27f, 1.22f, body);
+                    Part(0, 1.16f, 0, 1.65f, 0.14f, 1f, Color.Lerp(body, Color.White, 0.17f));
+                    for (int i = -1; i <= 1; i += 2)
+                    {
+                        Part(i * 0.65f, 0, 0, 0.13f, 1.18f, 1.24f, band);
+                        if (facingSign != 0 && i != facingSign)
+                            continue;
+                        Part(0, 0.6f, i * 0.64f, 0.28f, 0.42f, 0.09f, new(255, 226, 139));
+                        Part(0, 0.72f, i * 0.69f, 0.08f, 0.15f, 0.03f, bark);
+                    }
+                    break;
+                case TileID.Tables:
+                    Part(0, 1.72f, 0, 3, 0.28f, 1.42f, wood);
+                    Part(0, 1.5f, 0, 2.65f, 0.22f, 1.12f, bark);
+                    for (int i = -1; i <= 1; i += 2)
+                        Part(i * 1.07f, 0, 0, 0.31f, 1.5f, 0.97f, wood);
+                    break;
+                case TileID.WorkBenches:
+                case TileID.Chairs:
+                    bool chair = type == TileID.Chairs;
+                    Part(0, 0.75f, 0, width, 0.25f, 1, wood);
+                    for (int i = -1; i <= 1; i += 2)
+                        for (int j = -1; j <= 1; j += 2)
+                            Part(i * (width * 0.5f - 0.17f), 0, j * 0.33f, 0.21f, 0.75f, 0.21f, bark);
+                    if (chair)
+                        Part(fx % 36 == 0 ? 0.4f : -0.4f, 1, 0, 0.2f, 1, 1, wood);
+                    else if (facingSign != 0)
+                        Part(0, 0.58f, facingSign * 0.42f, 1.5f, 0.17f, 0.12f, wood);
+                    break;
+                case TileID.Torches:
+                    // Upright on a floor; lean toward a neighbouring solid wall
+                    // on this Z layer (X lean is what Box() can tilt), else keep
+                    // the vanilla frame lean.
+                    int z = (int)MathF.Floor(zCenter);
+                    float tilt = fx % 66 == 44 ? -0.18f : 0.18f;
+                    if (World3D.IsSolid(tx + 1, ty, z))
+                        tilt = 0.18f;
+                    else if (World3D.IsSolid(tx - 1, ty, z))
+                        tilt = -0.18f;
+                    Part(-tilt, 0, 0, 0.13f, 0.7f, 0.13f, wood, tilt);
+                    Part(0, 0.64f, 0, 0.22f, 0.13f, 0.22f, bark);
+                    if (fx < 66)
+                    {
+                        Glow(0, 0.77f, 0, 0.27f, 0.2f, 0.27f, orange);
+                        Glow(0, 0.92f, 0, 0.16f, 0.2f, 0.16f, yellow);
+                    }
+                    break;
+                case TileID.Campfire:
+                    Part(0, 0, 0, 2.2f, 0.3f, 0.42f, bark);
+                    Part(0, 0.24f, 0, 0.46f, 0.3f, 1.7f, wood);
+                    if (fy == 0)
+                    {
+                        Glow(0, 0.42f, 0, 1.35f, 0.48f, 0.85f, orange);
+                        Glow(0, 0.85f, 0, 0.72f, 0.49f, 0.64f, yellow);
+                        Glow(-0.12f, 1.34f, 0, 0.32f, 0.4f, 0.35f, orange);
+                        Glow(0.52f, 0.9f, 0, 0.22f, 0.32f, 0.27f, yellow);
+                    }
+                    break;
+                case TileID.Heart:
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float size = 0.36f + i * 0.4f;
+                        Glow(0, 0.1f + i * 0.32f, 0, size, 0.32f, size * 0.66f,
+                            new Color(151 + i * 33, 12 + i * 9, 53 + i * 11));
+                    }
+                    for (int i = -1; i <= 1; i += 2)
+                        Glow(i * 0.43f, 1.38f, 0, 0.64f, 0.36f, 0.72f, new(255, 77, 106));
+                    Glow(0.45f, 1.17f, facingSign > 0 ? 0.53f : -0.53f, 0.2f, 0.19f, 0.06f, Color.White);
+                    break;
+                case TileID.Pots:
+                    Color clay = new(198, 98, 64);
+                    Part(0, 0, 0, 0.95f, 0.25f, 0.95f, bark);
+                    Part(0, 0.25f, 0, 1.48f, 0.76f, 1.48f, clay);
+                    Part(0, 1.01f, 0, 1.18f, 0.28f, 1.18f, clay);
+                    Part(0, 1.29f, 0, 0.8f, 0.22f, 0.8f, bark);
+                    Part(0, 1.51f, 0, 1.03f, 0.16f, 1.03f, clay);
+                    Part(0, 1.67f, 0, 0.72f, 0.02f, 0.72f, new(57, 31, 28));
+                    break;
+                case TileID.Furnaces:
+                    Color stone = new(125, 122, 132);
+                    Part(0, 0, 0, 2.9f, 0.3f, 1.6f, stone);
+                    for (int i = -1; i <= 1; i += 2)
+                        Part(i * 1.05f, 0.3f, 0, 0.72f, 1, 1.5f, stone);
+                    Part(0, 0.3f, 0, 1.38f, 1, 0.84f, new(52, 36, 36));
+                    if (facingSign != 0)
+                        Part(0, 0.3f, -facingSign * 0.6f, 1.38f, 1, 0.3f, stone);
+                    Glow(0, 0.31f, facingSign * 0.3f, 1.25f, 0.35f, facingSign == 0 ? 1.3f : 0.7f, orange);
+                    Glow(0, 0.66f, facingSign * 0.3f, 0.69f, 0.22f, facingSign == 0 ? 1.1f : 0.5f, yellow);
+                    Part(0, 1.3f, 0, 2.59f, 0.38f, 1.48f, stone);
+                    Part(0, 1.68f, 0, 1.87f, 0.32f, 1.3f, stone);
+                    break;
+                case TileID.Anvils:
+                    Color iron = new(88, 97, 115);
+                    Part(0, 0, 0, 1.44f, 0.23f, 0.9f, iron);
+                    Part(0, 0.23f, 0, 0.75f, 0.39f, 0.6f, iron);
+                    Part(0, 0.62f, 0, 1.54f, 0.27f, 0.77f, iron);
+                    Part(0.1f, 0.89f, 0, 1.82f, 0.11f, 0.77f, new(158, 172, 192));
+                    break;
+            }
+            return true;
+        }
+
+        private static bool HasTrack(int x, int y)
+        {
+            if ((uint)x >= Main.maxTilesX || (uint)y >= Main.maxTilesY)
+                return false;
+            Tile tile = Main.tile[x, y];
+            return tile.HasTile && tile.TileType == TileID.MinecartTrack;
+        }
+
+        private static float TrackProfile(int x, int y, out float leftY, out bool left, out bool right)
+        {
+            bool lu = HasTrack(x - 1, y - 1), ld = HasTrack(x - 1, y + 1);
+            bool ru = HasTrack(x + 1, y - 1), rd = HasTrack(x + 1, y + 1);
+            left = lu || ld || HasTrack(x - 1, y);
+            right = ru || rd || HasTrack(x + 1, y);
+            float slope = ru || ld ? 1f : rd || lu ? -1f : 0f;
+            leftY = -y + (slope > 0 ? -0.95f : slope < 0 ? 0.05f : -0.82f);
+            return slope;
+        }
+
+        private void EmitTrack(List<VertexPositionColorTexture> mesh, int tx, int ty, Color tileLight)
+        {
+            int z = World3D.HomeZ;
+            float slope = TrackProfile(tx, ty, out float leftY, out bool left, out bool right);
+            Vector3 origin = new(tx, leftY, z + 0.5f);
+            Vector3 light = Warm(tileLight, tx, ty, origin.Z).ToVector3();
+            Color steel = new(new Color(231, 240, 249).ToVector3() * Vector3.Max(light, new Vector3(0.36f)));
+            Color timber = new(new Color(161, 103, 60).ToVector3() * light);
+            Color dark = new(new Color(99, 62, 40).ToVector3() * light);
+            void Beam(float x, float y, float depth, float width, float height, float span, Color tint, float shade = 1f)
+                => Box(mesh, origin, x, y + slope * (x - width / 2), depth, width, height, span,
+                    tint, rise: slope * width, sideShade: shade);
+
+            bool bridge = !World3D.IsSolid(tx, ty + 1, z);
+            for (int side = -1; side <= 1; side += 2)
+            {
+                float rail = side * 0.28f;
+                Beam(0.5f, -0.11f, rail, 1f, 0.11f, 0.09f, steel, 0.57f);
+                if (bridge)
+                {
+                    Beam(0.5f, -0.35f, rail, 1f, 0.15f, 0.16f, dark);
+                    float bottom = -ty - (World3D.IsSolid(tx, ty + 2, z) ? 2f : 3f);
+                    float top = leftY + slope * 0.5f - 0.27f;
+                    Box(mesh, origin, 0.5f, Math.Max(bottom, top - 2f) - leftY, rail, 0.14f,
+                        Math.Min(2f, top - bottom), 0.14f, dark);
+                }
+                if (side < 0 ? !left : !right)
+                {
+                    float end = 0.5f + side * 0.42f;
+                    Beam(end, -0.11f, 0, 0.16f, 0.39f, 0.72f, dark);
+                    Beam(end, 0.28f, 0, 0.16f, 0.07f, 0.76f, steel, 0.52f);
+                }
+            }
+            for (int i = -1; i <= 1; i++)
+                Beam(0.5f + 0.33f * i, -0.2f, 0, 0.15f, 0.09f, 0.8f, timber);
+        }
+
+        private static readonly VertexPositionColorTexture[] CartMesh = BuildCart();
+
+        private static VertexPositionColorTexture[] BuildCart()
+        {
+            var mesh = new List<VertexPositionColorTexture>(1920);
+            Color iron = new(76, 82, 94), rim = new(178, 187, 197);
+            Color oak = new(161, 95, 48), plank = new(190, 126, 70);
+            void Part(float x, float y, float z, float w, float h, float d, Color tint)
+                => Box(mesh, Vector3.Zero, x, y, z, w, h, d, tint);
+
+            // Local origin is the wheel contact point on the track centerline.
+            Part(0, 0.32f, 0, 1.5f, 0.09f, 0.85f, iron);
+            Part(0, 0.41f, 0, 1.34f, 0.04f, 0.69f, oak);
+            for (int side = -1; side <= 1; side += 2)
+            {
+                for (int row = 0; row < 3; row++)
+                {
+                    float y = 0.41f + row * 0.18f;
+                    Color wood = row == 1 ? oak : plank;
+                    Part(0, y, side * 0.385f, 1.5f, 0.18f, 0.08f, wood);
+                    Part(side * 0.71f, y, 0, 0.08f, 0.18f, 0.69f, wood);
+                }
+                Part(0, 0.95f, side * 0.38f, 1.5f, 0.09f, 0.09f, rim);
+                Part(side * 0.705f, 0.95f, 0, 0.09f, 0.09f, 0.67f, rim);
+                Part(side * 0.49f, 0.135f, 0, 0.09f, 0.185f, 0.49f, iron);
+                for (int end = -1; end <= 1; end += 2)
+                {
+                    Part(end * 0.696f, 0.41f, side * 0.38f, 0.12f, 0.54f, 0.104f, iron);
+                    Part(end * 0.696f, 0.82f, side * 0.435f, 0.05f, 0.05f, 0.025f, rim);
+                    float x = end * 0.49f, z = side * 0.28f;
+                    Vector3 near = new(x, 0.16f, z - 0.065f);
+                    Vector3 far = new(x, 0.16f, z + 0.065f);
+                    Vector3 a = new(0.16f, 0, 0);
+                    for (int i = 1; i <= 12; i++)
+                    {
+                        float angle = MathHelper.TwoPi * i / 12f;
+                        Vector3 b = new(0.16f * MathF.Cos(angle), 0.16f * MathF.Sin(angle), 0);
+                        Face(near, near + a, near + b, near, iron);
+                        Face(far, far + b, far + a, far, iron);
+                        Face(near + a, far + a, far + b, near + b, rim);
+                        a = b;
+                    }
+                    Part(x, 0.1f, z, 0.12f, 0.12f, 0.17f, rim);
+                }
+            }
+            return mesh.ToArray();
+
+            void Face(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color tint)
+                => EmitQuad(mesh, a, b, c, d, Vector2.Zero, Vector2.Zero, Vector2.Zero, Vector2.Zero, tint, default);
+        }
+
+        private void DrawMinecart(GraphicsDevice gd, Player3D player, bool firstPerson)
+        {
+            Vector3 origin = player.Position;
+            float pitch = Minecart3D.SlopePitch;
+            int tx = (int)MathF.Floor(origin.X);
+            int ty = (int)MathF.Floor(-origin.Y);
+            float nearest = float.MaxValue;
+            for (int row = ty - 1; row <= ty + 2; row++)
+            {
+                if (!HasTrack(tx, row))
+                    continue;
+                float slope = TrackProfile(tx, row, out float leftY, out _, out _);
+                float railY = leftY + (origin.X - tx) * slope;
+                float distance = MathF.Abs(railY - player.Position.Y);
+                if (distance < nearest)
+                {
+                    nearest = distance;
+                    origin.Y = railY;
+                }
+            }
+
+            // Keep the camera and aiming ray unchanged. Lift the first-person
+            // model so its highest lip stays just below the horizontal sightline.
+            if (firstPerson)
+            {
+                origin.X += 1.04f * MathF.Sin(pitch);
+                origin.Y = player.Position.Y + Player3D.EyeHeight - 0.22f
+                    - 1.04f * MathF.Cos(pitch) - 0.75f * MathF.Abs(MathF.Sin(pitch));
+            }
+
+            _effect.Texture = _whiteTexture;
+            _effect.World = Matrix.CreateRotationZ(pitch) * Matrix.CreateTranslation(origin);
+            DrawBoxes(gd, CartMesh, CartMesh.Length);
+            _effect.World = Matrix.Identity;
+        }
+
+        private void DrawAvatar(GraphicsDevice gd, Player3D player)
+        {
+            Player p = Main.LocalPlayer;
+            if (p == null)
+                return;
+            _avatar.Clear();
+            Vector3 pos = player.Position;
+            // Local forward is -Z (eyes/hair front); rotate offsets around Y
+            // by FacingYaw so (-sin, -cos) matches the character's heading.
+            float cos = MathF.Cos(player.FacingYaw);
+            float sin = MathF.Sin(player.FacingYaw);
+            void AvatarBox(float x, float y, float z, float w, float h, float d, Color c)
+                => Box(_avatar, pos, x * cos + z * sin, y, -x * sin + z * cos, w, h, d, c);
+            float speed = new Vector2(player.Velocity.X, player.Velocity.Z).Length();
+            float stride = player.OnGround
+                ? MathF.Sin(Main.GlobalTimeWrappedHourly * 13f) * Math.Min(1f, speed * 0.3f)
+                : 0.65f;
+            for (int i = -1; i <= 1; i += 2)
+            {
+                float step = i * stride;
+                // Mid-air: both legs tucked/lifted instead of one planted.
+                float lift = player.OnGround ? Math.Max(0, step) * 0.19f : 0.12f;
+                AvatarBox(i * 0.19f, lift, step * 0.17f, 0.32f, 0.2f, 0.51f, p.shoeColor);
+                AvatarBox(i * 0.19f, lift + 0.2f, step * 0.14f, 0.31f, 0.66f - lift, 0.36f, p.pantsColor);
+                AvatarBox(i * 0.46f, 1.12f, -step * 0.18f, 0.22f, 0.52f, 0.35f, p.shirtColor);
+                AvatarBox(i * 0.46f, 0.91f, -step * 0.18f, 0.21f, 0.21f, 0.32f, p.skinColor);
+                AvatarBox(i * 0.16f, 2.01f, -0.35f, 0.1f, 0.14f, 0.04f, p.eyeColor);
+            }
+            AvatarBox(0, 0.85f, 0, 0.69f, 0.85f, 0.49f, p.shirtColor);
+            AvatarBox(0, 1.7f, 0, 0.73f, 0.62f, 0.68f, p.skinColor);
+            AvatarBox(0, 2.27f, 0, 0.81f, 0.23f, 0.76f, p.hairColor);
+            AvatarBox(-0.26f, 2.13f, -0.36f, 0.24f, 0.16f, 0.09f, p.hairColor);
+            // Contact shadow underneath the feet.
+            if (!Minecart3D.IsRiding)
+                AvatarBox(0, 0.02f, 0, 1.2f, 0.04f, 1.2f, new Color(40, 40, 40));
+            _avatar.CopyTo(_avatarBuffer);
+            DrawBoxes(gd, _avatarBuffer, _avatar.Count);
+        }
+
+        private static Texture2D LoadWallTexture(ushort type)
+        {
+            try
+            {
+                if (type >= TextureAssets.Wall.Length || TextureAssets.Wall[type] == null)
+                    return null;
+                if (!TextureAssets.Wall[type].IsLoaded)
+                    Main.instance?.LoadWall(type);
+                Texture2D tex = TextureAssets.Wall[type].Value;
+                return tex is { IsDisposed: false, Width: >= 16, Height: >= 16 } ? tex : null;
+            }
+            catch { return null; }
+        }
+
+        private static bool IsExposed(int tx, int ty, int z)
+        {
+            if (!World3D.InBounds(tx, ty, z))
+                return true;
+            return !World3D.TryGetTileType(tx, ty, z, out ushort type)
+                || IsFurniture(type) || Main.tileSolidTop[type];
+        }
+
+        // Solid LivingWood/LivingMahogany among the 4 cardinal 2D neighbours.
+        private static int CountSolidLivingNeighbors(int tx, int ty)
+        {
+            int count = 0;
+            foreach (var (nx, ny) in new[] { (tx + 1, ty), (tx - 1, ty), (tx, ty + 1), (tx, ty - 1) })
+            {
+                if (nx < 0 || nx >= Main.maxTilesX || ny < 0 || ny >= Main.maxTilesY)
+                    continue;
+                Tile n = Main.tile[nx, ny];
+                if (n.HasTile && n.TileType is TileID.LivingWood or TileID.LivingMahogany)
+                    count++;
+            }
+            return count;
+        }
+
+        private static void EmitVoxelFaces(
+            List<VertexPositionColorTexture> bucket, int tx, int ty, int z, UVRect rect,
+            ushort tileType, Texture2D tex, Color tileLight,
+            List<VertexPositionColorTexture> grassTopVerts, Color grassTint)
+        {
+            float x0 = tx;
+            float x1 = tx + 1f;
+            float yBot = -(ty + 1);
+            float yTop = -ty;
+            float z0 = z;
+            float z1 = z + 1f;
+
+            // Corners (inward-facing winding, see class summary).
+            Vector3 a = new Vector3(x0, yBot, z0);
+            Vector3 b = new Vector3(x1, yBot, z0);
+            Vector3 c = new Vector3(x1, yBot, z1);
+            Vector3 d = new Vector3(x0, yBot, z1);
+            Vector3 e = new Vector3(x0, yTop, z0);
+            Vector3 f = new Vector3(x1, yTop, z0);
+            Vector3 g = new Vector3(x1, yTop, z1);
+            Vector3 h = new Vector3(x0, yTop, z1);
+
+            bool grass = IsGrassTopTile(tileType);
+            Color top = grass ? new Color(tileLight.ToVector3() * grassTint.ToVector3()) : tileLight;
+            Color xSide = tileLight * 0.85f;
+            Color zSide = tileLight * 0.66f;
+            Color bottom = tileLight * 0.57f;
+
+            UVRect sideRect = grass && tex.Width >= 34 && tex.Height >= 16
+                ? FrameUv(tex, new Rectangle(18, 2, 16, 14)) : rect;
+
+            // Top (+Y): E,F,G,H. Outward step (0,-1,0); AO tangents along X/Z.
+            if (IsExposed(tx, ty - 1, z))
+            {
+                float aoE = CornerAo(tx, ty, z, 0, -1, 0, -1, 0, 0, 0, 0, -1);
+                float aoF = CornerAo(tx, ty, z, 0, -1, 0, 1, 0, 0, 0, 0, -1);
+                float aoG = CornerAo(tx, ty, z, 0, -1, 0, 1, 0, 0, 0, 0, 1);
+                float aoH = CornerAo(tx, ty, z, 0, -1, 0, -1, 0, 0, 0, 0, 1);
+                if (grass)
+                    EmitQuad(grassTopVerts, e, f, g, h,
+                        new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f),
+                        top, GrassTopUv, false, aoE, aoF, aoG, aoH);
+                else
+                    EmitQuad(bucket, e, f, g, h,
+                        new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f),
+                        top, rect, false, aoE, aoF, aoG, aoH);
+            }
+            // Bottom (-Y): D,C,B,A. Outward step (0,1,0).
+            if (IsExposed(tx, ty + 1, z))
+                EmitQuad(bucket, d, c, b, a,
+                    Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY,
+                    bottom, rect, false,
+                    CornerAo(tx, ty, z, 0, 1, 0, -1, 0, 0, 0, 0, 1),
+                    CornerAo(tx, ty, z, 0, 1, 0, 1, 0, 0, 0, 0, 1),
+                    CornerAo(tx, ty, z, 0, 1, 0, 1, 0, 0, 0, 0, -1),
+                    CornerAo(tx, ty, z, 0, 1, 0, -1, 0, 0, 0, 0, -1));
+            // z = z0 (-Z): A,B,F,E. Outward step (0,0,-1). Note: Terraria +ty is DOWN (yBot -> +1, yTop -> -1).
+            if (IsExposed(tx, ty, z - 1))
+                EmitQuad(bucket, a, b, f, e,
+                    Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX,
+                    zSide, sideRect, !IsExposed(tx, ty + 1, z - 1),
+                    CornerAo(tx, ty, z, 0, 0, -1, -1, 0, 0, 0, 1, 0),
+                    CornerAo(tx, ty, z, 0, 0, -1, 1, 0, 0, 0, 1, 0),
+                    CornerAo(tx, ty, z, 0, 0, -1, 1, 0, 0, 0, -1, 0),
+                    CornerAo(tx, ty, z, 0, 0, -1, -1, 0, 0, 0, -1, 0));
+            // z = z1 (+Z): D,H,G,C. Outward step (0,0,1).
+            if (IsExposed(tx, ty, z + 1))
+                EmitQuad(bucket, d, h, g, c,
+                    new Vector2(0f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f),
+                    zSide, sideRect, !IsExposed(tx, ty + 1, z + 1),
+                    CornerAo(tx, ty, z, 0, 0, 1, -1, 0, 0, 0, 1, 0),
+                    CornerAo(tx, ty, z, 0, 0, 1, -1, 0, 0, 0, -1, 0),
+                    CornerAo(tx, ty, z, 0, 0, 1, 1, 0, 0, 0, -1, 0),
+                    CornerAo(tx, ty, z, 0, 0, 1, 1, 0, 0, 0, 1, 0));
+            // West (-X): A,E,H,D. Outward step (-1,0,0).
+            if (IsExposed(tx - 1, ty, z))
+                EmitQuad(bucket, a, e, h, d,
+                    new Vector2(0f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f),
+                    xSide, sideRect, !IsExposed(tx - 1, ty + 1, z),
+                    CornerAo(tx, ty, z, -1, 0, 0, 0, 1, 0, 0, 0, -1),
+                    CornerAo(tx, ty, z, -1, 0, 0, 0, -1, 0, 0, 0, -1),
+                    CornerAo(tx, ty, z, -1, 0, 0, 0, -1, 0, 0, 0, 1),
+                    CornerAo(tx, ty, z, -1, 0, 0, 0, 1, 0, 0, 0, 1));
+            // East (+X): B,C,G,F. Outward step (1,0,0).
+            if (IsExposed(tx + 1, ty, z))
+                EmitQuad(bucket, b, c, g, f,
+                    Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX,
+                    xSide, sideRect, !IsExposed(tx + 1, ty + 1, z),
+                    CornerAo(tx, ty, z, 1, 0, 0, 0, 1, 0, 0, 0, -1),
+                    CornerAo(tx, ty, z, 1, 0, 0, 0, 1, 0, 0, 0, 1),
+                    CornerAo(tx, ty, z, 1, 0, 0, 0, -1, 0, 0, 0, 1),
+                    CornerAo(tx, ty, z, 1, 0, 0, 0, -1, 0, 0, 0, -1));
+        }
+
+        // Classic voxel corner AO: side1/side2/corner occluders in the plane one
+        // step outside the face. Both sides solid -> darkest; two of three ->
+        // dark; one -> slight; none -> full light.
+        private static float CornerAo(int tx, int ty, int z, int nx, int ny, int nz,
+            int ux, int uy, int uz, int vx, int vy, int vz)
+        {
+            bool s1 = Occludes(tx + nx + ux, ty + ny + uy, z + nz + uz);
+            bool s2 = Occludes(tx + nx + vx, ty + ny + vy, z + nz + vz);
+            bool c = Occludes(tx + nx + ux + vx, ty + ny + uy + vy, z + nz + uz + vz);
+            int sum = (s1 ? 1 : 0) + (s2 ? 1 : 0) + (c ? 1 : 0);
+            return s1 && s2 ? 0.68f : sum >= 2 ? 0.80f : sum == 1 ? 0.90f : 1f;
+        }
+
+        private static bool Occludes(int tx, int ty, int z)
+        {
+            if (!World3D.InBounds(tx, ty, z))
+                return false;
+            return World3D.TryGetTileType(tx, ty, z, out ushort type) && !IsFurniture(type);
+        }
+
+        private static void EmitQuad(
+            List<VertexPositionColorTexture> bucket,
+            Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3,
+            Vector2 uv0, Vector2 uv1, Vector2 uv2, Vector2 uv3,
+            Color shade, UVRect rect, bool contact = false,
+            float ao0 = 1f, float ao1 = 1f, float ao2 = 1f, float ao3 = 1f)
+        {
+            Color lower = new Color(shade.ToVector3() * (contact ? 0.82f : 1f) * ao0);
+            Color second = contact && p1.Y == p0.Y ? lower : new Color(shade.ToVector3() * ao1);
+            Color third = new Color(shade.ToVector3() * ao2);
+            Color fourth = contact && p3.Y == p0.Y ? lower : new Color(shade.ToVector3() * ao3);
+            bucket.Add(new VertexPositionColorTexture(p0, lower, MapUv(uv0, rect)));
+            bucket.Add(new VertexPositionColorTexture(p1, second, MapUv(uv1, rect)));
+            bucket.Add(new VertexPositionColorTexture(p2, third, MapUv(uv2, rect)));
+            bucket.Add(new VertexPositionColorTexture(p0, lower, MapUv(uv0, rect)));
+            bucket.Add(new VertexPositionColorTexture(p2, third, MapUv(uv2, rect)));
+            bucket.Add(new VertexPositionColorTexture(p3, fourth, MapUv(uv3, rect)));
+        }
+
+        private static Vector2 MapUv(Vector2 uv, UVRect rect)
+        {
+            return new Vector2(
+                rect.U0 + uv.X * (rect.U1 - rect.U0),
+                rect.V0 + uv.Y * (rect.V1 - rect.V0));
+        }
+
+        private static Texture2D GetTileTexture(ushort tileType)
+        {
+            try
+            {
+                if (tileType >= TextureAssets.Tile.Length)
+                    return null;
+                if (TextureAssets.Tile[tileType] == null)
+                    return null;
+                if (!TextureAssets.Tile[tileType].IsLoaded)
+                    Main.instance?.LoadTiles(tileType);
+                return TextureAssets.Tile[tileType]?.IsLoaded == true ? TextureAssets.Tile[tileType].Value : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private bool TryGetTileTextureCached(ushort tileType, out Texture2D tex)
+        {
+            if (!_tileTextures.TryGetValue(tileType, out tex) || tex == null)
+            {
+                tex = GetTileTexture(tileType);
+                if (tex != null)
+                    _tileTextures[tileType] = tex;
+            }
+            return tex != null && !tex.IsDisposed;
+        }
+
+        private static bool IsFurniture(ushort type) => type switch
+        {
+            TileID.Trees or TileID.Torches or TileID.Campfire or TileID.MushroomPlants
+                or TileID.Plants or TileID.Plants2 or TileID.Sunflower => false,
+            TileID.Containers or TileID.Containers2 or TileID.WorkBenches or TileID.Furnaces
+                or TileID.Anvils or TileID.Tables or TileID.Chairs or TileID.ClosedDoor
+                or TileID.OpenDoor or TileID.Beds or TileID.Loom or TileID.AlchemyTable
+                or TileID.Bottles or TileID.Signs or TileID.Pots or TileID.Heart
+                or TileID.ShadowOrbs or TileID.DemonAltar or TileID.ManaCrystal => true,
+            _ => Main.tileSolidTop[type] || (Main.tileFrameImportant[type]
+                && Terraria.ObjectData.TileObjectData.GetTileData(type, 0) is { } data
+                && (data.Width > 1 || data.Height > 1))
+        };
+
+        private static bool Fits(Texture2D tex, Rectangle r) =>
+            r.Width > 0 && r.Height > 0 && r.X >= 0 && r.Y >= 0
+            && r.X <= tex.Width - r.Width && r.Y <= tex.Height - r.Height;
+
+        private static UVRect FrameUv(Texture2D tex, Rectangle r) => new UVRect(
+            (r.X + 0.5f) / tex.Width, (r.Y + 0.5f) / tex.Height,
+            (r.Right - 0.5f) / tex.Width, (r.Bottom - 0.5f) / tex.Height);
+
+        private static bool ComputeFrameRect(Texture2D tex, Tile tile, out UVRect rect)
+        {
+            int size = tile.TileType is TileID.Torches or TileID.Trees ? 20 : 16;
+            Rectangle frame = new Rectangle(tile.TileFrameX, tile.TileFrameY, size, size);
+            rect = default;
+            if (!Fits(tex, frame))
+                return false;
+            rect = FrameUv(tex, frame);
+            return true;
+        }
+
+        private static void EmitCrossedProp(
+            List<VertexPositionColorTexture> bucket, int tx, int ty, float zCenter, UVRect rect, Color shade, bool tree)
+        {
+            float x0 = tx;
+            float x1 = tx + 1f;
+            // Preserve the 20px tree frame on a 16px grid without sampling atlas gutters.
+            float overlap = tree ? 2f / 16f : 0f;
+            float yBot = -(ty + 1) - overlap;
+            float yTop = -ty + overlap;
+            float z0 = zCenter - 0.5f;
+            float z1 = zCenter + 0.5f;
+            // UV: u along the diagonal, v = 1 at bottom, v = 0 at top.
+            Vector2 bot0 = new Vector2(0f, 1f);
+            Vector2 bot1 = new Vector2(1f, 1f);
+            Vector2 top1 = new Vector2(1f, 0f);
+            Vector2 top0 = new Vector2(0f, 0f);
+            EmitQuad(bucket,
+                new Vector3(x0, yBot, z0), new Vector3(x1, yBot, z1),
+                new Vector3(x1, yTop, z1), new Vector3(x0, yTop, z0),
+                bot0, bot1, top1, top0, shade, rect);
+            EmitQuad(bucket,
+                new Vector3(x1, yBot, z0), new Vector3(x0, yBot, z1),
+                new Vector3(x0, yTop, z1), new Vector3(x1, yTop, z0),
+                bot0, bot1, top1, top0, shade, rect);
+        }
+
+        private static UVRect ComputeTileRect(Texture2D tex)
+        {
+            if (tex == null)
+                return new UVRect(0f, 0f, 1f, 1f);
+
+            Rectangle crop;
+            if (tex.Width >= 34 && tex.Height >= 34)
+                crop = new Rectangle(18, 18, 16, 16);
+            else
+                crop = new Rectangle(0, 0, Math.Min(16, tex.Width), Math.Min(16, tex.Height));
+
+            // Tiny inset so PointClamp never samples adjacent sprite-sheet padding.
+            return FrameUv(tex, crop);
+        }
+
+        private static bool IsGrassTopTile(ushort tileType)
+        {
+            return tileType == TileID.Grass
+                || tileType == TileID.JungleGrass
+                || tileType == TileID.HallowedGrass
+                || tileType == TileID.MushroomGrass
+                || tileType == TileID.CorruptGrass
+                || tileType == TileID.CrimsonGrass;
+        }
+
+        // Half-pixel inset of the procedural 16x16 grass sheet.
+        private static readonly UVRect GrassTopUv = new UVRect(0.5f / 16f, 0.5f / 16f, 15.5f / 16f, 15.5f / 16f);
+
+        // Multiplicative tint so each biome's grass top reads as its own color.
+        private static Color GrassTint()
+        {
+            Player p = Main.LocalPlayer;
+            if (p == null)
+                return Color.White;
+            if (p.ZoneJungle)
+                return new Color(126, 190, 118);
+            if (p.ZoneHallow)
+                return new Color(196, 236, 208);
+            if (p.ZoneCorrupt)
+                return new Color(178, 152, 204);
+            if (p.ZoneCrimson)
+                return new Color(216, 132, 122);
+            if (p.ZoneGlowshroom)
+                return new Color(152, 162, 224);
+            if (p.ZoneSnow)
+                return new Color(226, 236, 246);
+            if (p.ZoneDesert)
+                return new Color(236, 216, 162);
+            return Color.White;
+        }
+
+        // Chunky stepped voxel crown flush on the trunk top, plus a small leaf
+        // tuft partway down tall trunks so forests stay leafy without assets.
+        private static void EmitTreeCanopy(List<VertexPositionColorTexture> mesh, int tx, int ty, Color propLight)
+        {
+            Vector3 root = new(tx + 0.5f, -ty, World3D.HomeZ + 0.5f);
+            Vector3 light = propLight.ToVector3();
+            void Part(float x, float y, float z, float w, float h, float d, Color color) =>
+                Box(mesh, root, x, y, z, w, h, d, new Color(color.ToVector3() * light));
+            var (dark, emerald, leaf, sunlit) = CanopyPalette(tx, ty);
+            Part(0f, 0f, 0f, 2.5f, 0.75f, 1.5f, dark);
+            Part(0f, 0.68f, 0f, 2.9f, 0.85f, 1.7f, emerald);
+            Part(-0.62f, 1.35f, 0.22f, 1.5f, 0.7f, 1.2f, leaf);
+            Part(0.6f, 1.3f, -0.24f, 1.45f, 0.72f, 1.25f, dark);
+            Part(0f, 1.85f, 0f, 1.8f, 0.85f, 1.35f, sunlit);
+            int height = 1;
+            while (ty - height >= 0 && Main.tile[tx, ty - height].HasTile
+                && Main.tile[tx, ty - height].TileType == TileID.Trees)
+                height++;
+            if (height >= 6)
+            {
+                Vector3 tuft = new(tx + 0.5f, -(ty - 4), World3D.HomeZ + 0.5f);
+                Box(mesh, tuft, -0.55f, 0f, 0.12f, 0.95f, 0.5f, 1.05f, new Color(leaf.ToVector3() * light));
+                Box(mesh, tuft, 0.52f, 0f, -0.14f, 0.85f, 0.46f, 1f, new Color(sunlit.ToVector3() * light));
+            }
+        }
+
+        // Biome-aware canopy palette from the floor tile below the tree.
+        private static (Color Dark, Color Mid, Color Leaf, Color Sunlit) CanopyPalette(int tx, int ty)
+        {
+            ushort floor = 0;
+            if (ty + 1 < Main.maxTilesY && Main.tile[tx, ty + 1].HasTile)
+                floor = Main.tile[tx, ty + 1].TileType;
+            return floor switch
+            {
+                TileID.SnowBlock or TileID.IceBlock => (new Color(38, 90, 88), new Color(70, 140, 135), new Color(105, 175, 168), new Color(200, 230, 225)),
+                TileID.JungleGrass => (new Color(18, 90, 30), new Color(38, 145, 50), new Color(60, 185, 70), new Color(110, 215, 90)),
+                TileID.CorruptGrass => (new Color(52, 30, 78), new Color(92, 55, 130), new Color(128, 82, 170), new Color(165, 120, 200)),
+                TileID.CrimsonGrass => (new Color(90, 22, 30), new Color(140, 38, 48), new Color(185, 62, 62), new Color(220, 110, 95)),
+                TileID.HallowedGrass => (new Color(40, 70, 90), new Color(70, 130, 150), new Color(105, 180, 190), new Color(200, 170, 215)),
+                TileID.Sand or TileID.HardenedSand => (new Color(90, 85, 40), new Color(125, 120, 60), new Color(155, 150, 80), new Color(190, 185, 110)),
+                _ => (new Color(34, 84, 40), new Color(52, 126, 56), new Color(70, 156, 66), new Color(96, 184, 78)),
+            };
+        }
+
+        // See-through slatted platform: two parallel wooden slats with a clear
+        // open gap (z+0.38..z+0.62) and thin seam gaps at both ends, so looking
+        // straight down a shaft shows through. Top stays at -ty (feet on planks).
+        private static void EmitPlatformSlab(
+            List<VertexPositionColorTexture> bucket, int tx, int ty, int z, UVRect rect, Color tileLight)
+        {
+            EmitPlatformSlat(bucket, tx, ty, z, z + 0.08f, z + 0.38f, rect, tileLight);
+            EmitPlatformSlat(bucket, tx, ty, z, z + 0.62f, z + 0.92f, rect, tileLight);
+        }
+
+        private static void EmitPlatformSlat(
+            List<VertexPositionColorTexture> bucket, int tx, int ty, int z,
+            float zStart, float zEnd, UVRect rect, Color tileLight)
+        {
+            float x0 = tx;
+            float x1 = tx + 1f;
+            float yTop = -ty;
+            float yBot = yTop - 0.22f;
+
+            Vector3 a = new Vector3(x0, yBot, zStart);
+            Vector3 b = new Vector3(x1, yBot, zStart);
+            Vector3 c = new Vector3(x1, yBot, zEnd);
+            Vector3 d = new Vector3(x0, yBot, zEnd);
+            Vector3 e = new Vector3(x0, yTop, zStart);
+            Vector3 f = new Vector3(x1, yTop, zStart);
+            Vector3 g = new Vector3(x1, yTop, zEnd);
+            Vector3 h = new Vector3(x0, yTop, zEnd);
+
+            Color top = tileLight;
+            Color bottom = tileLight * 0.57f;
+            Color side = tileLight * 0.72f;
+
+            // Same outward winding as EmitVoxelFaces / the old slab.
+            EmitQuad(bucket, e, f, g, h,
+                Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, top, rect);
+            EmitQuad(bucket, d, c, b, a,
+                Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, bottom, rect);
+            // Front (-Z): A,B,F,E
+            EmitQuad(bucket, a, b, f, e,
+                Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX,
+                side, rect);
+            // Back (+Z): D,H,G,C
+            EmitQuad(bucket, d, h, g, c,
+                new Vector2(0f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f),
+                side, rect);
+            // West (-X): A,E,H,D
+            EmitQuad(bucket, a, e, h, d, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, Vector2.One, side, rect);
+            // East (+X): B,C,G,F
+            EmitQuad(bucket, b, c, g, f, Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, side, rect);
+        }
+
+        private static Texture2D GetCrown()
+        {
+            var tops = TextureAssets.TreeTop;
+            if (tops == null || tops.Length == 0)
+                return null;
+            Player p = Main.LocalPlayer;
+            // Use only three-column layouts here. Hallow has extra color columns.
+            int id = p.ZoneCorrupt ? 1 : p.ZoneJungle ? 2 : p.ZoneSnow ? 4 : p.ZoneCrimson ? 5 : 0;
+            if (id >= tops.Length || tops[id]?.IsLoaded != true || tops[id].Value is not { IsDisposed: false })
+                id = 0;
+            return tops[id]?.IsLoaded == true && tops[id].Value is { IsDisposed: false } tex ? tex : null;
+        }
+
+        private static void EmitTreeTop(List<VertexPositionColorTexture> bucket, int tx, int ty, Texture2D tex, Color propLight)
+        {
+            // Forest sheet has three 80x80 variants with two pixels of padding.
+            int stride = tex.Width / 3;
+            int width = stride - 2;
+            int size = tex.Height - 2;
+            if (size <= 0 || width <= 0)
+                return;
+            UVRect uv = FrameUv(tex, new Rectangle(tx % 3 * stride, 0, width, size));
+            float cx = tx + 0.5f;
+            float bottom = -ty - 0.75f;
+            float top = bottom + size / 16f;
+            float radius = width / 32f;
+            float dz = MathF.Min(radius * 0.707107f, Math.Min(World3D.HomeZ, World3D.Depth - World3D.HomeZ - 1) + 0.4f);
+            float half = MathF.Sqrt(radius * radius - dz * dz);
+            float z0 = World3D.HomeZ + 0.5f - dz;
+            float z1 = World3D.HomeZ + 0.5f + dz;
+
+            Vector2 uv0 = new Vector2(0f, 1f);
+            Vector2 uv1 = new Vector2(1f, 1f);
+            Vector2 uv2 = new Vector2(1f, 0f);
+            Vector2 uv3 = new Vector2(0f, 0f);
+
+            EmitQuad(bucket,
+                new Vector3(cx - half, bottom, z0), new Vector3(cx + half, bottom, z1),
+                new Vector3(cx + half, top, z1), new Vector3(cx - half, top, z0),
+                uv0, uv1, uv2, uv3, propLight, uv);
+            EmitQuad(bucket,
+                new Vector3(cx + half, bottom, z0), new Vector3(cx - half, bottom, z1),
+                new Vector3(cx - half, top, z1), new Vector3(cx + half, top, z0),
+                uv0, uv1, uv2, uv3, propLight, uv);
+
+            // Stagger smaller crowns to either side of the crossed center.
+            for (int side = -1; side <= 1; side += 2)
+            {
+                float x = cx + side * radius * 0.42f;
+                float z = World3D.HomeZ + 0.5f + side * dz * 0.78f;
+                float y = bottom + (top - bottom) * (side < 0 ? 0.08f : 0.24f);
+                float r = radius * 0.72f;
+                float high = y + (top - bottom) * 0.74f;
+                UVRect variant = FrameUv(tex, new Rectangle((tx + side + 3) % 3 * stride, 0, width, size));
+                EmitQuad(bucket, new(x - r, y, z), new(x + r, y, z),
+                    new(x + r, high, z), new(x - r, high, z), uv0, uv1, uv2, uv3,
+                    new Color(propLight.ToVector3() * (side < 0 ? 0.88f : 0.96f)), variant);
+            }
+        }
+
+        internal static Rectangle ItemFrame(int type, Texture2D tex)
+        {
+            if (Main.itemAnimations != null && (uint)type < Main.itemAnimations.Length
+                && Main.itemAnimations[type] is { } animation)
+            {
+                Rectangle frame = animation.GetFrame(tex);
+                if (Fits(tex, frame))
+                    return frame;
+                return StripFrame(tex, animation.FrameCount, 0);
+            }
+            return tex.Bounds;
+        }
+
+        private static Rectangle StripFrame(Texture2D tex, int count, int index)
+        {
+            count = Math.Clamp(count, 1, tex.Height);
+            int height = tex.Height / count;
+            return new Rectangle(0, Math.Clamp(index, 0, count - 1) * height, tex.Width, height);
+        }
+
+        private readonly VertexPositionColorTexture[] _sprite = new VertexPositionColorTexture[6];
+
+        private void DrawSprite(GraphicsDevice gd, Texture2D tex, Rectangle frame, Vector3 right,
+            float x, float bottom, float scale, Color shade, bool flip = false, float? zPos = null)
+        {
+            UVRect uv = FrameUv(tex, frame);
+            float left = flip ? uv.U1 : uv.U0;
+            float rightU = flip ? uv.U0 : uv.U1;
+            Vector3 origin = new Vector3(x, bottom, zPos ?? (World3D.HomeZ + 0.5f));
+            Vector3 half = right * (frame.Width * scale * 0.5f);
+            Vector3 up = Vector3.Up * (frame.Height * scale);
+            _sprite[0] = _sprite[3] = new(origin - half, shade, new Vector2(left, uv.V1));
+            _sprite[1] = new(origin + half, shade, new Vector2(rightU, uv.V1));
+            _sprite[2] = _sprite[4] = new(origin + half + up, shade, new Vector2(rightU, uv.V0));
+            _sprite[5] = new(origin - half + up, shade, new Vector2(left, uv.V0));
+            _propEffect.Texture = tex;
+            foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
+            {
+                pass.Apply();
+                gd.DrawUserPrimitives(PrimitiveType.TriangleList, _sprite, 0, 2);
+            }
+        }
+
+        private static Vector3 BillboardRight(Vector3 forward)
+        {
+            Vector3 right = Vector3.Cross(forward, Vector3.UnitY);
+            return right.LengthSquared() < 1e-12f ? Vector3.UnitX : Vector3.Normalize(right);
+        }
+
+        private void DrawNpcs(GraphicsDevice gd, Player3D player, Vector3 forward)
+        {
+            if (_propEffect == null)
+                return;
+
+            // Keep translucent jelly pixels. Discard only zero alpha before depth writes.
+            int cutoff = _propEffect.ReferenceAlpha;
+            try
+            {
+                _propEffect.ReferenceAlpha = 0;
+                DrawNpcSprites(gd, player, BillboardRight(forward));
+            }
+            finally
+            {
+                _propEffect.ReferenceAlpha = cutoff;
+            }
+        }
+
+        private void DrawNpcSprites(GraphicsDevice gd, Player3D player, Vector3 right)
+        {
+            float px = player.Position.X;
+            float py = player.Position.Y;
+
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC npc = Main.npc[i];
+                if (!npc.active)
+                    continue;
+
+                Vector3 pos = Enemy3D.GetWorldBottom(npc);
+                float nx = pos.X;
+                float ny = pos.Y;
+                float nz = pos.Z;
+
+                float dx = nx - px;
+                float dy = ny - py;
+                if (dx * dx + dy * dy > (float)ViewRadiusX * ViewRadiusX)
+                    continue;
+
+                if (npc.type <= NPCID.None || npc.type >= TextureAssets.Npc.Length)
+                    continue;
+                var npcAsset = TextureAssets.Npc[npc.type];
+                if (npcAsset == null)
+                    continue;
+                if (!npcAsset.IsLoaded)
+                    try { Main.instance?.LoadNPC(npc.type); } catch { }
+                if (!npcAsset.IsLoaded || npcAsset.Value is not { IsDisposed: false } tex)
+                    continue;
+
+                // FindFrame still runs under Enemy3D. Keep its pose whenever available.
+                Rectangle frame = npc.frame;
+                if (!Fits(tex, frame))
+                {
+                    int count = npc.type < Main.npcFrameCount.Length ? Main.npcFrameCount[npc.type] : 1;
+                    int index = npc.aiStyle == NPCAIStyleID.Slime && count == 2
+                        ? (int)(Main.GameUpdateCount / 8 % 2) : 0;
+                    frame = StripFrame(tex, count, index);
+                }
+                Color shade = World3D.GetTileLight((int)nx, (int)-ny, PropFloor);
+                bool flip = Enemy3D.GetSpriteFlip(npc, right);
+                float scale = npc.scale / 16f;
+                // Keep the lit base and Terraria's color overlay separate for highlights.
+                DrawSprite(gd, tex, frame, right, nx, ny, scale, npc.GetAlpha(shade), flip, nz);
+                if (npc.color != default)
+                    DrawSprite(gd, tex, frame, right, nx, ny, scale, npc.GetColor(shade), flip, nz);
+            }
+        }
+
+        private void DrawItems(GraphicsDevice gd, Player3D player, Vector3 forward)
+        {
+            if (_propEffect == null)
+                return;
+
+            float px = player.Position.X;
+            float py = player.Position.Y;
+            Vector3 right = BillboardRight(forward);
+
+            for (int i = 0; i < Main.maxItems; i++)
+            {
+                Item item = Main.item[i];
+                if (item == null || !item.active || item.type <= ItemID.None || item.stack <= 0)
+                    continue;
+
+                float ix = item.Center.X / 16f;
+                float iy = -item.Bottom.Y / 16f + 0.35f + MathF.Sin(Main.GlobalTimeWrappedHourly * 4f + i) * 0.08f;
+
+                float dx = ix - px;
+                float dy = iy - py;
+                if (dx * dx + dy * dy > (float)ViewRadiusX * ViewRadiusX)
+                    continue;
+
+                if (item.type >= TextureAssets.Item.Length)
+                    continue;
+                var asset = TextureAssets.Item[item.type];
+                if (asset == null)
+                    continue;
+                if (!asset.IsLoaded)
+                    try { Main.instance?.LoadItem(item.type); } catch { }
+                if (!asset.IsLoaded || asset.Value == null)
+                    continue;
+                Texture2D tex = asset.Value;
+
+                Rectangle frame = ItemFrame(item.type, tex);
+                float scale = 0.85f / Math.Max(frame.Width, frame.Height);
+                Color shade = World3D.GetTileLight((int)ix, (int)-iy, MathF.Max(PropFloor, 0.35f));
+                DrawSprite(gd, tex, frame, right, ix, iy, scale, shade);
+            }
+        }
+
+        private void DrawProjectiles(GraphicsDevice gd, Player3D player, Vector3 forward)
+        {
+            if (_propEffect == null)
+                return;
+
+            float px = player.Position.X;
+            float py = player.Position.Y;
+            Vector3 right = BillboardRight(forward);
+
+            for (int i = 0; i < Main.maxProjectiles; i++)
+            {
+                Projectile proj = Main.projectile[i];
+                if (proj == null || !proj.active || proj.type < ProjectileID.None || proj.type >= TextureAssets.Projectile.Length)
+                    continue;
+
+                float ix = proj.Center.X / 16f;
+                float iy = -proj.Center.Y / 16f;
+
+                float dx = ix - px;
+                float dy = iy - py;
+                if (dx * dx + dy * dy > (float)ViewRadiusX * ViewRadiusX)
+                    continue;
+
+                var asset = TextureAssets.Projectile[proj.type];
+                if (asset == null || !asset.IsLoaded || asset.Value == null)
+                    continue;
+                Texture2D tex = asset.Value;
+
+                int count = proj.type < Main.projFrames.Length ? Main.projFrames[proj.type] : 1;
+                Rectangle frame = StripFrame(tex, count, proj.frame);
+                float scale = 1.2f / Math.Max(frame.Width, frame.Height);
+                Color shade = World3D.GetTileLight((int)ix, (int)-iy, PropFloor);
+                DrawSprite(gd, tex, frame, right, ix, iy - frame.Height * scale * 0.5f, scale, shade);
+            }
+        }
+
+        private void DrawGlassWalls(GraphicsDevice gd, Player3D player)
+        {
+            int px = (int)MathF.Floor(player.Position.X);
+            int py = (int)MathF.Floor(-player.Position.Y);
+
+            float x0 = px - ViewRadiusX;
+            float x1 = px + ViewRadiusX + 1f;
+            float yBot = -(py + ViewRadiusY + 1);
+            float yTop = -py + ViewRadiusY;
+
+            DrawGlassQuad(gd, x0, x1, yBot, yTop, 0f);
+            DrawGlassQuad(gd, x0, x1, yBot, yTop, World3D.Depth);
+        }
+
+        private void DrawGlassQuad(GraphicsDevice gd, float x0, float x1, float yBot, float yTop, float z)
+        {
+            // UV repeats once per 8 world units, so the glass texture's
+            // 1-tile grid lines up with voxel faces and its border lands
+            // on every 8th tile.
+            VertexPositionColorTexture[] verts =
+            {
+                new VertexPositionColorTexture(new Vector3(x0, yBot, z), Color.White, new Vector2(x0 / GlassTileRepeat, yBot / GlassTileRepeat)),
+                new VertexPositionColorTexture(new Vector3(x1, yBot, z), Color.White, new Vector2(x1 / GlassTileRepeat, yBot / GlassTileRepeat)),
+                new VertexPositionColorTexture(new Vector3(x1, yTop, z), Color.White, new Vector2(x1 / GlassTileRepeat, yTop / GlassTileRepeat)),
+                new VertexPositionColorTexture(new Vector3(x0, yBot, z), Color.White, new Vector2(x0 / GlassTileRepeat, yBot / GlassTileRepeat)),
+                new VertexPositionColorTexture(new Vector3(x1, yTop, z), Color.White, new Vector2(x1 / GlassTileRepeat, yTop / GlassTileRepeat)),
+                new VertexPositionColorTexture(new Vector3(x0, yTop, z), Color.White, new Vector2(x0 / GlassTileRepeat, yTop / GlassTileRepeat)),
+            };
+
+            foreach (EffectPass pass in _effect.CurrentTechnique.Passes)
+            {
+                pass.Apply();
+                gd.DrawUserPrimitives(PrimitiveType.TriangleList, verts, 0, 2);
+            }
+        }
+
+        private void DrawTargetWireframe(GraphicsDevice gd, Raycast3D.HitResult target)
+        {
+            const float pad = 0.008f;
+            float x0 = target.Tx - pad;
+            float x1 = target.Tx + 1f + pad;
+            float yBot = -(target.Ty + 1) - pad;
+            float yTop = -target.Ty + pad;
+            float z0 = target.Z - pad;
+            float z1 = target.Z + 1f + pad;
+
+            Vector3[] corners =
+            {
+                new Vector3(x0, yBot, z0),
+                new Vector3(x1, yBot, z0),
+                new Vector3(x1, yBot, z1),
+                new Vector3(x0, yBot, z1),
+                new Vector3(x0, yTop, z0),
+                new Vector3(x1, yTop, z0),
+                new Vector3(x1, yTop, z1),
+                new Vector3(x0, yTop, z1),
+            };
+
+            int[,] edges =
+            {
+                { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 }, // bottom
+                { 4, 5 }, { 5, 6 }, { 6, 7 }, { 7, 4 }, // top
+                { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 }, // vertical
+            };
+
+            VertexPositionColorTexture[] verts = new VertexPositionColorTexture[edges.GetLength(0) * 2];
+            for (int i = 0; i < edges.GetLength(0); i++)
+            {
+                Color wireColor = target.Z == World3D.HomeZ ? Color.Cyan : Color.Yellow;
+                verts[i * 2] = new VertexPositionColorTexture(corners[edges[i, 0]], wireColor, Vector2.Zero);
+                verts[i * 2 + 1] = new VertexPositionColorTexture(corners[edges[i, 1]], wireColor, Vector2.Zero);
+            }
+
+            foreach (EffectPass pass in _effect.CurrentTechnique.Passes)
+            {
+                pass.Apply();
+                gd.DrawUserPrimitives(PrimitiveType.LineList, verts, 0, verts.Length / 2);
+            }
+        }
+
+        private readonly struct UVRect
+        {
+            public readonly float U0;
+            public readonly float V0;
+            public readonly float U1;
+            public readonly float V1;
+
+            public UVRect(float u0, float v0, float u1, float v1)
+            {
+                U0 = u0;
+                V0 = v0;
+                U1 = u1;
+                V1 = v1;
+            }
+        }
+    }
+}

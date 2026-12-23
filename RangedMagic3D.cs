@@ -1,0 +1,578 @@
+using System;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
+using Terraria;
+using Terraria.Audio;
+using Terraria.ID;
+using Terraria.ModLoader;
+
+namespace Terrarium3D;
+
+public static class RangedMagic3D
+{
+    private enum Kind { None, Spark, Bolt, Arrow, Bullet, Throw, Grenade, Burst }
+
+    private struct Proj3D
+    {
+        public bool Active;
+        public Kind Kind;
+        public int Type, Damage, Crit, Buff, Pierce, Bounces;
+        public float Age, Life, Gravity, Radius, Fuse, Knock, Spin;
+        public Vector3 Pos, PrevPos, Vel;
+        public Color Tint;
+        public float[] NextHit;
+    }
+
+    private const int MaxProjectiles = 96;
+    private static readonly Proj3D[] Pool = new Proj3D[MaxProjectiles];
+    private static BasicEffect _effect;
+    private static Texture2D _whiteTexture;
+    private static readonly VertexPositionColor[] Mesh = new VertexPositionColor[16384];
+    private static int _count;
+    private static Vector3 _cameraRight, _cameraUp, _cameraBack;
+
+    static RangedMagic3D()
+    {
+        for (int i = 0; i < Pool.Length; i++)
+            Pool[i].NextHit = new float[Main.maxNPCs];
+    }
+
+    public static void Reset()
+    {
+        for (int i = 0; i < Pool.Length; i++)
+        {
+            Pool[i].Active = false;
+            Pool[i].Kind = Kind.None;
+        }
+        _count = 0;
+    }
+
+    public static void Dispose()
+    {
+        Reset();
+        _effect?.Dispose();
+        _effect = null;
+        _whiteTexture?.Dispose();
+        _whiteTexture = null;
+    }
+
+    private static Vector3 Unit(Vector3 v, Vector3 fallback) =>
+        v.LengthSquared() > 0.00001f ? Vector3.Normalize(v) : fallback;
+
+    private static Vector3 Facing(Player3D p) => new(-MathF.Sin(p.FacingYaw), 0, -MathF.Cos(p.FacingYaw));
+
+    private static bool Solid(Vector3 v) => World3D.IsSolid((int)MathF.Floor(v.X),
+        -(int)MathF.Floor(v.Y) - 1, (int)MathF.Floor(v.Z));
+
+    private static bool Enemy(NPC n) => n != null && n.active && !n.friendly && !n.dontTakeDamage
+        && n.life > 0 && n.lifeMax > 5 && !n.immortal;
+
+    private static bool Contact(NPC n, Vector3 a, Vector3 b, float radius, out Vector3 point)
+    {
+        Vector3 center = Enemy3D.GetWorldCenter(n);
+        Vector3 half = new(n.width / 32f, n.height / 32f, Math.Clamp(n.width / 36f, .32f, 1.2f));
+        Vector3 delta = b - a;
+        float length = MathF.Max(.00001f, delta.LengthSquared());
+        point = a + delta * Math.Clamp(Vector3.Dot(center - a, delta) / length, 0f, 1f);
+        Vector3 nearest = Vector3.Clamp(point, center - half, center + half);
+        point = a + delta * Math.Clamp(Vector3.Dot(nearest - a, delta) / length, 0f, 1f);
+        return Vector3.DistanceSquared(nearest, point) <= radius * radius;
+    }
+
+    private static void AddLightAt(Vector3 pos, Color tint)
+    {
+        Lighting.AddLight((int)MathF.Floor(pos.X), -(int)MathF.Floor(pos.Y) - 1,
+            tint.R / 255f * .95f, tint.G / 255f * .95f, tint.B / 255f * .95f);
+    }
+
+    private static void SmashBreakable(Vector3 pos)
+    {
+        int tx = (int)MathF.Floor(pos.X);
+        int ty = -(int)MathF.Floor(pos.Y) - 1;
+        if (tx < 1 || tx >= Main.maxTilesX - 1 || ty < 1 || ty >= Main.maxTilesY - 1) return;
+        Tile t = Main.tile[tx, ty];
+        if (!t.HasTile) return;
+        ushort tt = t.TileType;
+        if (tt == TileID.Pots || tt == TileID.Cobweb || (tt < Main.tileCut.Length && Main.tileCut[tt]))
+        {
+            WorldGen.KillTile(tx, ty, noItem: false);
+            World3D.NotifyExternalTileEdit(tx, ty);
+        }
+    }
+
+    private static int Spawn(Kind kind, int type, Vector3 pos, Vector3 vel, float life,
+        int damage, int crit, float knock, Color tint, float gravity, float radius,
+        int pierce, int bounces, int buff)
+    {
+        int index = -1;
+        float oldest = float.PositiveInfinity;
+        for (int i = 0; i < Pool.Length; i++)
+        {
+            if (!Pool[i].Active) { index = i; break; }
+            if (Pool[i].Age < oldest) { oldest = Pool[i].Age; index = i; }
+        }
+        if (index < 0) return -1;
+        var p = Pool[index];
+        p.Active = true;
+        p.Kind = kind;
+        p.Type = type;
+        p.Damage = Math.Max(1, damage);
+        p.Crit = crit;
+        p.Knock = knock;
+        p.Tint = tint;
+        p.Pos = pos;
+        p.PrevPos = pos;
+        p.Vel = vel;
+        p.Age = 0f;
+        p.Life = life;
+        p.Gravity = gravity;
+        p.Radius = radius;
+        p.Pierce = pierce;
+        p.Bounces = bounces;
+        p.Buff = buff;
+        p.Fuse = kind == Kind.Grenade ? 2.2f : 0f;
+        p.Spin = 0f;
+        Array.Clear(p.NextHit);
+        return index;
+    }
+
+    private static void SpawnBurst(Vector3 pos, Color tint, float size, float life = .35f)
+    {
+        int i = Spawn(Kind.Burst, ItemID.None, pos, Vector3.Zero, life, 1, 0, 0f, tint, 0f, size, 0, 0, 0);
+        if (i >= 0) Pool[i].Radius = size;
+    }
+
+    private static void Damage(Player local, Proj3D p, NPC n, Vector3 point)
+    {
+        int sign = n.Center.X >= local.Center.X ? 1 : -1;
+        bool crit = Main.rand.Next(100) < p.Crit;
+        try { local.ApplyDamageToNPC(n, p.Damage, p.Knock, sign, crit); }
+        catch { n.SimpleStrikeNPC(p.Damage, sign, crit, p.Knock); }
+        Enemy3D.ApplyKnockback(n, Unit(p.Vel, Vector3.UnitX) * Math.Clamp(p.Knock * 1.5f, 2.5f, 10f) + Vector3.Up * 1.5f);
+        if (p.Buff != 0 && n.active) n.AddBuff(p.Buff, 180);
+        if (n.HitSound is { } sound) SoundEngine.PlaySound(sound, n.Center);
+        SpawnBurst(point, p.Tint, .7f, .25f);
+    }
+
+    private static void Explode(Player local, int index, Vector3 pos)
+    {
+        var p = Pool[index];
+        Pool[index].Active = false;
+        Pool[index].Kind = Kind.None;
+        SpawnBurst(pos, p.Tint, 3.2f, .4f);
+        SoundEngine.PlaySound(SoundID.Item14, new Vector2(pos.X, -pos.Y) * 16);
+        AddLightAt(pos, p.Tint);
+        for (int i = 0; i < Main.maxNPCs; i++)
+        {
+            NPC n = Main.npc[i];
+            if (Enemy(n) && Contact(n, pos, pos, 3.2f, out _))
+                Damage(local, p, n, Enemy3D.GetWorldCenter(n));
+        }
+    }
+
+    private static Color MagicTint(int type) => type switch
+    {
+        ItemID.WandofSparking => new Color(255, 160, 40),
+        ItemID.WandofFrosting => new Color(120, 220, 255),
+        ItemID.AmethystStaff => new Color(190, 130, 255),
+        ItemID.TopazStaff => new Color(255, 200, 90),
+        ItemID.SapphireStaff => new Color(90, 150, 255),
+        ItemID.EmeraldStaff => new Color(60, 220, 110),
+        ItemID.RubyStaff => new Color(255, 70, 70),
+        ItemID.DiamondStaff => new Color(180, 240, 255),
+        ItemID.AmberStaff => new Color(255, 170, 50),
+        ItemID.WaterBolt => new Color(80, 180, 255),
+        ItemID.SpaceGun => new Color(170, 110, 255),
+        ItemID.BookofSkulls => new Color(200, 90, 160),
+        ItemID.DemonScythe => new Color(230, 60, 50),
+        ItemID.Vilethorn => new Color(140, 230, 90),
+        _ => new Color(180, 200, 255)
+    };
+
+    private static bool IsArrowType(int type) => type is ItemID.WoodenArrow or ItemID.FlamingArrow
+        or ItemID.FrostburnArrow or ItemID.JestersArrow or ItemID.HolyArrow or ItemID.CursedArrow;
+
+    private static bool IsGrenadeType(int type) => type is ItemID.Grenade or ItemID.BouncyGrenade or ItemID.StickyGrenade;
+
+    private static float FireCooldown(Item item) => Math.Clamp(item.useAnimation / 60f, .12f, .55f);
+
+    public static bool TryUse(Player local, Player3D player, Vector3 eye, Vector3 aimDir, out float cooldown)
+    {
+        cooldown = 0f;
+        if (local == null || local.dead || player == null) return false;
+        Item item = local.HeldItem;
+        if (item == null || item.IsAir || item.damage <= 0) return false;
+        if (item.pick > 0 || item.axe > 0 || item.hammer > 0) return false;
+        if (item.CountsAsClass(DamageClass.Melee) || item.CountsAsClass(DamageClass.Summon)) return false;
+
+        Vector3 aim = Unit(aimDir, Facing(player));
+        Vector3 origin = player.Position + Vector3.Up * 1.48f + aim * .5f;
+        int damage = Math.Max(1, local.GetWeaponDamage(item));
+        int crit = local.GetWeaponCrit(item);
+        float knock = item.knockBack;
+
+        if (item.CountsAsClass(DamageClass.Magic))
+        {
+            if (!local.CheckMana(item, pay: true))
+            {
+                cooldown = .18f;
+                return true;
+            }
+            cooldown = FireCooldown(item);
+            SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
+            if (item.type == ItemID.WandofSparking)
+            {
+                Spawn(Kind.Spark, item.type, origin, aim * 20f, 1.5f, damage, crit, knock,
+                    new Color(255, 160, 40), 14f, .55f, 0, 0, BuffID.OnFire);
+            }
+            else if (item.type == ItemID.WandofFrosting)
+            {
+                Spawn(Kind.Spark, item.type, origin, aim * 20f, 1.5f, damage, crit, knock,
+                    new Color(120, 220, 255), 8f, .55f, 0, 0, BuffID.Frostburn);
+            }
+            else if (item.type == ItemID.WaterBolt)
+            {
+                Spawn(Kind.Bolt, item.type, origin, aim * Math.Clamp(item.shootSpeed * 2.4f, 26f, 46f), 1.6f,
+                    damage, crit, knock, MagicTint(item.type), 0f, .45f, 0, 4, 0);
+            }
+            else
+            {
+                int pierce = item.type is ItemID.EmeraldStaff or ItemID.RubyStaff or ItemID.DiamondStaff ? 1 : 0;
+                float gravity = item.type is ItemID.DemonScythe or ItemID.Vilethorn or ItemID.BookofSkulls ? 8f : 0f;
+                int buff = item.type == ItemID.Vilethorn ? BuffID.Poisoned : 0;
+                Spawn(Kind.Bolt, item.type, origin, aim * Math.Clamp(item.shootSpeed * 2.4f, 26f, 46f), 1.6f,
+                    damage, crit, knock, MagicTint(item.type), gravity, .45f, pierce, 0, buff);
+            }
+            return true;
+        }
+
+        if (item.CountsAsClass(DamageClass.Ranged) && item.useAmmo > 0)
+        {
+            Item ammo = null;
+            for (int slot = 54; slot <= 57 && slot < local.inventory.Length; slot++)
+            {
+                var candidate = local.inventory[slot];
+                if (candidate != null && !candidate.IsAir && candidate.stack > 0 && candidate.ammo == item.useAmmo)
+                { ammo = candidate; break; }
+            }
+            if (ammo == null)
+            {
+                for (int slot = 0; slot <= 49 && slot < local.inventory.Length; slot++)
+                {
+                    var candidate = local.inventory[slot];
+                    if (candidate != null && !candidate.IsAir && candidate.stack > 0 && candidate.ammo == item.useAmmo)
+                    { ammo = candidate; break; }
+                }
+            }
+            if (ammo == null) { cooldown = .2f; return true; }
+
+            bool isArrow = IsArrowType(ammo.type);
+            float speed = Math.Clamp(item.shootSpeed * 2.4f, 22f, 46f);
+            Color tint = ammo.type switch
+            {
+                ItemID.FlamingArrow => new Color(255, 140, 40),
+                ItemID.FrostburnArrow => new Color(120, 220, 255),
+                ItemID.JestersArrow => new Color(255, 255, 220),
+                _ => isArrow ? new Color(230, 220, 190) : new Color(255, 230, 160)
+            };
+            int buff = ammo.type switch
+            {
+                ItemID.FlamingArrow => BuffID.OnFire,
+                ItemID.FrostburnArrow => BuffID.Frostburn,
+                _ => 0
+            };
+            float gravity = ammo.type == ItemID.JestersArrow ? 0f : (isArrow ? 16f : 0f);
+            int pierce = ammo.type == ItemID.JestersArrow ? 2 : 0;
+            if (ammo.consumable && !Main.rand.NextBool(5))
+            {
+                ammo.stack--;
+                if (ammo.stack <= 0) ammo.TurnToAir();
+            }
+            cooldown = FireCooldown(item);
+            SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
+            Spawn(isArrow ? Kind.Arrow : Kind.Bullet, ammo.type, origin, aim * speed, 1.8f,
+                damage + ammo.damage, crit, knock, tint, gravity, isArrow ? .5f : .4f, pierce, 0, buff);
+            return true;
+        }
+
+        if (item.consumable && item.shoot > 0)
+        {
+            if (item.stack <= 0) return false;
+            cooldown = Math.Clamp(item.useAnimation / 60f, .12f, .4f);
+            SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
+            Color tint = item.type switch
+            {
+                ItemID.Grenade or ItemID.BouncyGrenade or ItemID.StickyGrenade => new Color(200, 180, 120),
+                ItemID.MolotovCocktail => new Color(255, 140, 40),
+                ItemID.PoisonedKnife => new Color(120, 220, 90),
+                ItemID.Shuriken => new Color(220, 230, 255),
+                _ => new Color(210, 210, 210)
+            };
+            int buff = item.type switch
+            {
+                ItemID.MolotovCocktail => BuffID.OnFire,
+                ItemID.PoisonedKnife => BuffID.Poisoned,
+                _ => 0
+            };
+            if (IsGrenadeType(item.type))
+            {
+                Spawn(Kind.Grenade, item.type, origin, aim * Math.Clamp(item.shootSpeed * 2.4f, 18f, 32f), 2.3f,
+                    damage, crit, knock, tint, 22f, .6f, 0, 0, 0);
+            }
+            else
+            {
+                Spawn(Kind.Throw, item.type, origin, aim * Math.Clamp(item.shootSpeed * 2.4f, 18f, 36f), 1.6f,
+                    damage, crit, knock, tint, 16f, .45f, 0, 0, buff);
+            }
+            item.stack--;
+            if (item.stack <= 0) item.TurnToAir();
+            return true;
+        }
+
+        return false;
+    }
+
+    public static void Update(float dt, Player local, Player3D player)
+    {
+        if (local == null || local.dead) { Reset(); return; }
+        for (float remaining = Math.Clamp(dt, 0f, .25f); remaining > 0; remaining -= 1f / 90)
+        {
+            float step = Math.Min(remaining, 1f / 90);
+            for (int idx = 0; idx < Pool.Length; idx++)
+            {
+                if (!Pool[idx].Active) continue;
+                var p = Pool[idx];
+                p.Age += step;
+                p.PrevPos = p.Pos;
+                p.Spin += step * 15f;
+                if (p.Kind != Kind.Burst)
+                {
+                    p.Vel.Y -= p.Gravity * step;
+                    Vector3 next = p.Pos + p.Vel * step;
+                    if (p.Kind == Kind.Grenade && p.Fuse > 0 && p.Age >= p.Fuse)
+                    {
+                        Explode(local, idx, p.Pos);
+                        p.Kind = Kind.Burst; // stop further motion/hits this step
+                    }
+                    if (Solid(next))
+                    {
+                        if (p.Kind == Kind.Grenade)
+                        {
+                            Vector3 normal = Solid(new Vector3(next.X, p.Pos.Y, p.Pos.Z)) ? Vector3.UnitX :
+                                Solid(new Vector3(p.Pos.X, next.Y, p.Pos.Z)) ? Vector3.UnitY : Vector3.UnitZ;
+                            p.Vel = Vector3.Reflect(p.Vel, normal) * .55f;
+                            p.Pos = p.Pos + p.Vel * step * .5f;
+                        }
+                        else if (p.Kind == Kind.Bolt && p.Type == ItemID.WaterBolt && p.Bounces > 0)
+                        {
+                            p.Bounces--;
+                            Vector3 normal = Solid(new Vector3(next.X, p.Pos.Y, p.Pos.Z)) ? Vector3.UnitX :
+                                Solid(new Vector3(p.Pos.X, next.Y, p.Pos.Z)) ? Vector3.UnitY : Vector3.UnitZ;
+                            p.Vel = Vector3.Reflect(p.Vel, normal);
+                            p.Pos = p.Pos + p.Vel * step * .5f;
+                        }
+                        else
+                        {
+                            SmashBreakable(next);
+                            if (p.Kind == Kind.Spark || p.Kind == Kind.Bolt)
+                                SpawnBurst(p.Pos, p.Tint, .8f, .3f);
+                            Pool[idx].Active = false;
+                            Pool[idx].Kind = Kind.None;
+                        }
+                        // Fall through to write-back below.
+                    }
+                    // Enemy contact along the swept segment.
+                    bool hit = false;
+                    for (int i = 0; i < Main.maxNPCs; i++)
+                    {
+                        NPC n = Main.npc[i];
+                        if (p.NextHit[i] > p.Age || !Enemy(n) || !Contact(n, p.Pos, next, p.Radius, out Vector3 point)) continue;
+                        p.NextHit[i] = float.PositiveInfinity;
+                        if (p.Kind == Kind.Grenade)
+                        {
+                            Explode(local, idx, point);
+                            hit = true;
+                            break;
+                        }
+                        Damage(local, p, n, point);
+                        if (p.Kind == Kind.Spark || p.Kind == Kind.Throw)
+                        {
+                            Pool[idx].Active = false;
+                            Pool[idx].Kind = Kind.None;
+                            hit = true;
+                            break;
+                        }
+                        if (p.Pierce > 0) { p.Pierce--; }
+                        else if (p.Kind != Kind.Bolt && p.Kind != Kind.Arrow)
+                        {
+                            Pool[idx].Active = false;
+                            Pool[idx].Kind = Kind.None;
+                            hit = true;
+                            break;
+                        }
+                        else if (p.Kind == Kind.Bolt || p.Kind == Kind.Arrow)
+                        {
+                            // Pierce spent (or no pierce): bolt/arrow ends on hit.
+                            if (p.Pierce < 0 || (p.Kind == Kind.Arrow && p.Pierce == 0 && p.Type != ItemID.JestersArrow))
+                            {
+                                // Arrow with no pierce ends; bolt with pierce exhausted ends.
+                                if (p.Kind == Kind.Arrow || p.Pierce == 0)
+                                {
+                                    Pool[idx].Active = false;
+                                    Pool[idx].Kind = Kind.None;
+                                    hit = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!hit) p.Pos = next;
+                }
+                if (p.Kind == Kind.Spark || p.Kind == Kind.Bolt || p.Kind == Kind.Arrow)
+                    AddLightAt(p.Pos, p.Tint);
+                if (Pool[idx].Active) Pool[idx] = p;
+                if (Pool[idx].Active && p.Age >= p.Life)
+                {
+                    Pool[idx].Active = false;
+                    Pool[idx].Kind = Kind.None;
+                }
+            }
+        }
+    }
+
+    private static void Triangle(Vector3 a, Vector3 b, Vector3 c, Color ca, Color cb, Color cc)
+    {
+        if (_count + 3 > Mesh.Length) return;
+        Mesh[_count++] = new VertexPositionColor(a, ca);
+        Mesh[_count++] = new VertexPositionColor(b, cb);
+        Mesh[_count++] = new VertexPositionColor(c, cc);
+    }
+
+    private static void Streak(Vector3 a, Vector3 b, float width, Color start, Color end)
+    {
+        Vector3 edge = Unit(Vector3.Cross(b - a, _cameraBack), _cameraRight) * width;
+        Triangle(a - edge, a + edge, b + edge, start, start, end);
+        Triangle(a - edge, b + edge, b - edge, start, end, end);
+    }
+
+    private static void Glow(Vector3 p, float size, Color tint)
+    {
+        Vector3 last = p + _cameraRight * size;
+        for (int i = 1; i <= 12; i++)
+        {
+            float a = i * MathHelper.TwoPi / 12;
+            Vector3 next = p + (_cameraRight * MathF.Cos(a) + _cameraUp * MathF.Sin(a)) * size;
+            Triangle(p, last, next, tint, Color.Transparent, Color.Transparent);
+            last = next;
+        }
+    }
+
+    public static void DrawWorldProjectiles(GraphicsDevice gd, Matrix view, Matrix projection)
+    {
+        if (Main.dedServ) return;
+        bool any = false;
+        for (int i = 0; i < Pool.Length; i++)
+            if (Pool[i].Active) { any = true; break; }
+        if (!any) return;
+        if (_effect == null || _effect.IsDisposed || _effect.GraphicsDevice != gd)
+        {
+            _effect?.Dispose();
+            _effect = new BasicEffect(gd) { VertexColorEnabled = true, World = Matrix.Identity };
+        }
+        if (_whiteTexture == null || _whiteTexture.IsDisposed || _whiteTexture.GraphicsDevice != gd)
+        {
+            _whiteTexture?.Dispose();
+            _whiteTexture = new Texture2D(gd, 1, 1);
+            _whiteTexture.SetData(new[] { Color.White });
+        }
+        _effect.View = view;
+        _effect.Projection = projection;
+        Matrix camera = Matrix.Transpose(view);
+        _cameraRight = camera.Right;
+        _cameraUp = camera.Up;
+        _cameraBack = camera.Backward;
+        BlendState blend = gd.BlendState;
+        DepthStencilState depth = gd.DepthStencilState;
+        RasterizerState rasterizer = gd.RasterizerState;
+        SamplerState sampler = gd.SamplerStates[0];
+        Texture texture = gd.Textures[0];
+        try
+        {
+            gd.DepthStencilState = DepthStencilState.DepthRead;
+            gd.RasterizerState = RasterizerState.CullNone;
+            gd.SamplerStates[0] = SamplerState.PointClamp;
+            gd.BlendState = BlendState.AlphaBlend;
+            _count = 0;
+            for (int i = 0; i < Pool.Length; i++)
+            {
+                if (!Pool[i].Active) continue;
+                var p = Pool[i];
+                float t = p.Life > 0 ? Math.Clamp(p.Age / p.Life, 0f, 1f) : 1f;
+                switch (p.Kind)
+                {
+                    case Kind.Burst:
+                        Glow(p.Pos, Math.Max(.1f, p.Radius * (1f - t)), p.Tint * (1f - t));
+                        break;
+                    case Kind.Spark:
+                        Streak(p.PrevPos, p.Pos, .14f, Color.Transparent, p.Tint);
+                        Glow(p.Pos, .9f, p.Tint * .75f);
+                        break;
+                    case Kind.Bolt:
+                        Streak(p.PrevPos, p.Pos, .12f, Color.Transparent, p.Tint);
+                        Glow(p.Pos, .5f, p.Tint * .8f);
+                        break;
+                    case Kind.Bullet:
+                        Streak(p.PrevPos, p.Pos, .06f, Color.Transparent, p.Tint);
+                        Glow(p.Pos, .25f, p.Tint * .6f);
+                        break;
+                    case Kind.Arrow:
+                    {
+                        Vector3 dir = Unit(p.Vel, Vector3.UnitX);
+                        Vector3 tail = p.Pos - dir * 1.6f;
+                        Vector3 head = p.Pos + dir * .4f;
+                        Streak(tail, head, .05f, p.Tint, Color.White);
+                        Vector3 edge = Vector3.Cross(dir, _cameraBack);
+                        if (edge.LengthSquared() > .001f)
+                        {
+                            edge = Vector3.Normalize(edge) * .22f;
+                            Triangle(p.Pos - edge, p.Pos + edge, head, p.Tint, p.Tint, Color.White);
+                            Streak(tail - edge * .5f, tail + edge * .5f, .04f, p.Tint, p.Tint);
+                        }
+                        if (p.Type == ItemID.JestersArrow)
+                            Streak(p.PrevPos, p.Pos, .1f, Color.Transparent, new Color(255, 255, 220));
+                        break;
+                    }
+                    case Kind.Throw:
+                    case Kind.Grenade:
+                    {
+                        for (int k = 0; k < 4; k++)
+                        {
+                            float a = p.Spin + k * MathHelper.Pi / 2f;
+                            Vector3 axis = _cameraRight * MathF.Cos(a) + _cameraUp * MathF.Sin(a);
+                            Triangle(p.Pos - axis * .5f, p.Pos + axis * .5f, p.Pos + axis * .7f,
+                                p.Tint, p.Tint, Color.White);
+                        }
+                        Glow(p.Pos, p.Kind == Kind.Grenade ? .5f : .4f, p.Tint * .5f);
+                        break;
+                    }
+                }
+            }
+            if (_count > 0)
+            {
+                gd.BlendState = BlendState.Additive;
+                _effect.TextureEnabled = true;
+                _effect.Texture = _whiteTexture;
+                _effect.CurrentTechnique.Passes[0].Apply();
+                gd.DrawUserPrimitives(PrimitiveType.TriangleList, Mesh, 0, _count / 3);
+            }
+        }
+        finally
+        {
+            gd.Textures[0] = texture;
+            gd.SamplerStates[0] = sampler;
+            gd.RasterizerState = rasterizer;
+            gd.DepthStencilState = depth;
+            gd.BlendState = blend;
+        }
+    }
+}

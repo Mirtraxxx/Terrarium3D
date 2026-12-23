@@ -1,0 +1,159 @@
+Mods: {
+	Terrarium3D: {
+		TerrariumConfig: {
+			DisplayName: Terrarium 3D Config
+
+			Depth: {
+				$parentVal: Depth
+				DisplayName: Depth
+				Tooltip: Number of voxel layers in the terrarium (9-32). The middle layer is the real Terraria world.
+			}
+
+			BubbleRadius: {
+				$parentVal: Bubble Radius
+				DisplayName: Bubble Radius
+				Tooltip: Radius of the glass bubble / viewable area around the player in tiles.
+			}
+
+			MouseSensitivity: {
+				$parentVal: Mouse Sensitivity
+				DisplayName: Mouse Sensitivity
+				Tooltip: Mouse look sensitivity in 3D mode.
+			}
+
+			ShowGlassWalls: {
+				$parentVal: Show Glass Walls
+				DisplayName: Show Glass Walls
+				Tooltip: Render the transparent glass walls bounding the terrarium.
+			}
+
+			Auto2DOnBoss: {
+				$parentVal: Auto 2D On Boss
+				DisplayName: Auto 2D On Boss
+				Tooltip: Automatically switch back to 2D while a boss is active.
+			}
+
+			FieldOfView: {
+				$parentVal: Field Of View
+				DisplayName: Field Of View
+				Tooltip: Camera field of view in 3D mode (60-100).
+			}
+
+			ShowControlsHint: {
+				$parentVal: Show Controls Hint
+				DisplayName: Show Controls Hint
+				Tooltip: Show the controls hint overlay in 3D mode.
+			}
+
+			ShowHeldItem: {
+				$parentVal: Show Held Item
+				DisplayName: Show Held Item
+				Tooltip: Render the held item in first-person 3D mode.
+			}
+
+			OrganicDepth: {
+				$parentVal: Organic Depth
+				DisplayName: Organic Depth
+				Tooltip: Carve organic caves, arches and rocky ledges into the outer 3D layers instead of flat extruded slices.
+			}
+
+			Diorama25D: {
+				$parentVal: Diorama 2.5D
+				DisplayName: Diorama 2.5D
+				Tooltip: Angled side-view camera mode. Toggle in-game with [K].
+			}
+		}
+
+		Toggle3DMode: {
+			DisplayName: Toggle 3D Mode
+			Tooltip: Toggle first-person 3D terrarium mode.
+		}
+	}
+}
+
+Keybinds.Toggle3DMode.DisplayName: Toggle3 D Mode
+
+Configs: {
+	TerrariumConfig: {
+		DisplayName: Terrarium Config
+
+		Depth: {
+			Label: Depth
+			Tooltip: ""
+		}
+
+		BubbleRadius: {
+			Label: Bubble Radius
+			Tooltip: ""
+		}
+
+		MouseSensitivity: {
+			Label: Mouse Sensitivity
+			Tooltip: ""
+		}
+
+		ShowGlassWalls: {
+			Label: Show Glass Walls
+			Tooltip: ""
+		}
+
+		Auto2DOnBoss: {
+			Label: Auto2 D On Boss
+			Tooltip: ""
+		}
+
+		FieldOfView: {
+			Label: Field Of View
+			Tooltip: ""
+		}
+
+		ShowControlsHint: {
+			Label: Show Controls Hint
+			Tooltip: ""
+		}
+
+		ShowHeldItem: {
+			Label: Show Held Item
+			Tooltip: ""
+		}
+
+		OrganicDepth: {
+			Label: Organic Depth
+			Tooltip: ""
+		}
+
+		Diorama25D: {
+			Label: Diorama 2.5D
+			Tooltip: ""
+		}
+
+		DefaultCameraMode: {
+			Label: Default Camera Mode
+			Tooltip: ""
+		}
+
+		StructureRoomDepth: {
+			Label: Structure Room Depth
+			Tooltip: ""
+		}
+	}
+
+	CameraMode: {
+		Tooltip: ""
+
+		FirstPerson: {
+			Label: First Person
+			Tooltip: ""
+		}
+
+		ThirdPersonBehind: {
+			Label: Third Person Behind
+			Tooltip: ""
+		}
+
+		Diorama25D: {
+			Label: Diorama25 D
+			Tooltip: ""
+		}
+	}
+}

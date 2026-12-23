@@ -1,0 +1,1 @@
+Turn your Terraria world into an 18-block-deep first-person glass terrarium. Press V to toggle 3D mode, walk through extruded solid terrain and mine/place blocks in any layer. Boss fights automatically switch back to 2D.

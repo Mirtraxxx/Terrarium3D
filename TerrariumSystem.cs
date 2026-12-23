@@ -1,0 +1,1250 @@
+using System;
+using System.Collections.Generic;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
+using Microsoft.Xna.Framework.Input;
+using Terraria;
+using Terraria.Audio;
+using Terraria.GameContent;
+using Terraria.ID;
+using Terraria.ModLoader;
+using Terraria.ModLoader.IO;
+using Terraria.UI;
+using ReLogic.Graphics;
+
+namespace Terrarium3D
+{
+    public class TerrariumSystem : ModSystem
+    {
+        private const float PitchLimit = 1.52f;
+        private const float ArrowLookRate = 2.2f; // radians per second
+
+        public static bool Active3D { get; private set; }
+        public static bool AutoBoss2D { get; private set; }
+        public static CameraMode CurrentCameraMode { get; private set; } = CameraMode.FirstPerson;
+        public static bool DioramaMode => CurrentCameraMode == CameraMode.Diorama25D;
+        public static bool ThirdPersonMode => CurrentCameraMode == CameraMode.ThirdPersonBehind;
+        public static Player3D Player { get; } = new Player3D();
+        public static Raycast3D.HitResult? CurrentTarget { get; private set; }
+        private static NPC _enemyInView;
+
+        private Renderer3D _renderer;
+        private static Texture2D _backgroundPixel;
+
+        private bool _skipMouseRecenter;
+        private float _mineCooldown;
+        private float _placeCooldown;
+        private float _mountCooldown;
+        private float _snapCooldown;
+        private static bool _isAttacking;
+        private static bool _slashParity;
+        private static float _swingLoopPhase;
+        private static float _placeBounce;
+        private static float _stride;
+        private static float _sway;
+        private static Vector2 _lookLag;
+        private static float _jumpLag;
+        private static int _motionItem;
+        private float _torchCooldown;
+        private readonly List<Vector3> _torchLightScratch = new();
+        private float _dioramaCooldown;
+
+        private bool _hooksActive;
+        private bool _announcedBossDead;
+
+        public override void Load()
+        {
+            if (_hooksActive)
+                return;
+
+            // DoDraw_WallsAndWoF does not exist in 1.4.4.9; WallsAndBlacks draws the walls.
+            // Inline lambdas only: the generated On hook delegate types are only
+            // visible in expression position, not in field/signature position.
+            On_Main.DoDraw_Tiles_Solid += (orig, self) =>
+            {
+                if (ShouldSkipVanillaTiles())
+                    return;
+                orig(self);
+            };
+            On_Main.DoDraw_Tiles_NonSolid += (orig, self) =>
+            {
+                if (ShouldSkipVanillaTiles())
+                    return;
+                orig(self);
+            };
+            On_Main.DoDraw_WallsAndBlacks += (orig, self) =>
+            {
+                if (ShouldSkipVanillaTiles())
+                    return;
+                orig(self);
+            };
+            On_Main.DrawPlayers_AfterProjectiles += (orig, self) =>
+            {
+                if (ShouldSkipVanillaTiles())
+                    return;
+                orig(self);
+            };
+            if (!Main.dedServ && DebugCapture.Enabled)
+            {
+                On_Main.Update += (orig, self, time) =>
+                {
+                    orig(self, time);
+                    DebugCapture.TickMenu();
+                };
+                On_Main.Draw += (orig, self, time) =>
+                {
+                    orig(self, time);
+                    DebugCapture.CaptureAfterDraw(self.GraphicsDevice);
+                };
+            }
+            _hooksActive = true;
+        }
+
+        private static void DisposeGraphicsOnMainThread(Renderer3D renderer, Texture2D bgPixel)
+        {
+            if (renderer == null && bgPixel == null)
+                return;
+            Main.QueueMainThreadAction(() =>
+            {
+                try { renderer?.Dispose(); } catch { }
+                try { bgPixel?.Dispose(); } catch { }
+                try { Melee3D.Dispose(); } catch { }
+                try { RangedMagic3D.Dispose(); } catch { }
+                try { Liquid3D.Dispose(); } catch { }
+            });
+        }
+
+        public override void Unload()
+        {
+            // The mod assembly is unloaded with the hooks; guard Load against
+            // duplicate subscription on reload.
+            _hooksActive = false;
+
+            Renderer3D renderer = _renderer;
+            Texture2D bgPixel = _backgroundPixel;
+            _renderer = null;
+            _backgroundPixel = null;
+            DisposeGraphicsOnMainThread(renderer, bgPixel);
+        }
+
+        public override void OnWorldLoad()
+        {
+            Active3D = false;
+            AutoBoss2D = false;
+            CurrentTarget = null;
+            _skipMouseRecenter = true;
+            _mineCooldown = 0f;
+            _placeCooldown = 0f;
+            _mountCooldown = 0f;
+            _isAttacking = _slashParity = false;
+            _swingLoopPhase = _placeBounce = _stride = _sway = 0f;
+            _lookLag = Vector2.Zero;
+            _jumpLag = 0f;
+            _motionItem = ItemID.None;
+            _torchCooldown = 0f;
+            _announcedBossDead = false;
+            _dioramaCooldown = 0f;
+            CurrentCameraMode = TerrariumConfig.Instance?.DefaultCameraMode ?? CameraMode.FirstPerson;
+            Enemy3D.Reset();
+            Footsteps3D.Reset();
+            Melee3D.Reset();
+            RangedMagic3D.Reset();
+            World3D.Reset();
+            Minecart3D.Reset();
+        }
+
+        public override void OnWorldUnload()
+        {
+            Active3D = false;
+            AutoBoss2D = false;
+            CurrentTarget = null;
+            Renderer3D renderer = _renderer;
+            _renderer = null;
+            DisposeGraphicsOnMainThread(renderer, null);
+            Enemy3D.Reset();
+            Footsteps3D.Reset();
+            Melee3D.Reset();
+            RangedMagic3D.Reset();
+            World3D.Reset();
+            Minecart3D.Reset();
+        }
+
+        public override void SaveWorldData(TagCompound tag)
+        {
+            World3D.ExportOverrides(out int[] xs, out int[] ys, out int[] zs, out ushort[] vals);
+            if (xs.Length > 0)
+            {
+                int[] valsInt = new int[vals.Length];
+                for (int i = 0; i < vals.Length; i++)
+                    valsInt[i] = vals[i];
+                tag["xs"] = xs;
+                tag["ys"] = ys;
+                tag["zs"] = zs;
+                tag["vals"] = valsInt;
+            }
+        }
+
+        public override void LoadWorldData(TagCompound tag)
+        {
+            if (tag.ContainsKey("xs") && tag.ContainsKey("ys") && tag.ContainsKey("zs") && tag.ContainsKey("vals"))
+            {
+                int[] xs = (int[])tag["xs"];
+                int[] ys = (int[])tag["ys"];
+                int[] zs = (int[])tag["zs"];
+                int[] valsInt = (int[])tag["vals"];
+                ushort[] vals = new ushort[valsInt.Length];
+                for (int i = 0; i < valsInt.Length; i++)
+                    vals[i] = (ushort)valsInt[i];
+                World3D.ImportOverrides(xs, ys, zs, vals);
+            }
+        }
+
+        private static bool ShouldSkipVanillaTiles()
+            => Active3D && !Main.gameMenu && Main.netMode == NetmodeID.SinglePlayer;
+
+
+        internal void RefreshCaptureMesh()
+        {
+            _renderer?.Dispose();
+            _renderer = null;
+        }
+
+        internal static void SetCaptureMode(bool diorama)
+        {
+            Active3D = true;
+            CurrentCameraMode = diorama ? CameraMode.Diorama25D : CameraMode.FirstPerson;
+            CurrentTarget = null;
+        }
+
+        internal static void SetCaptureCameraMode(CameraMode mode)
+        {
+            Active3D = true;
+            CurrentCameraMode = mode;
+            CurrentTarget = null;
+        }
+
+        // Mario-3D style behind-the-back chase camera: 8.5 tiles behind the
+        // player's look direction and 1.4 tiles up, pulled in if solid tiles
+        // block the ray from the focus point to the desired position.
+        public static void GetChaseCamera(Player3D player, out Vector3 camPos, out Vector3 camForward)
+        {
+            Vector3 focus = player.Position + new Vector3(0f, Player3D.EyeHeight + 0.65f, 0f);
+            float pitch = Math.Clamp(player.Pitch, -0.75f, 0.55f);
+            Vector3 lookDir = new(-MathF.Sin(player.Yaw) * MathF.Cos(pitch), MathF.Sin(pitch), -MathF.Cos(player.Yaw) * MathF.Cos(pitch));
+            lookDir.Normalize();
+            Vector3 desiredCamPos = focus - lookDir * 8.5f + Vector3.Up * 1.4f;
+            Vector3 rayDir = Vector3.Normalize(desiredCamPos - focus);
+            float rayLength = (desiredCamPos - focus).Length();
+            float camDist = rayLength;
+            for (float d = 0.35f; d < rayLength; d += 0.35f)
+            {
+                Vector3 sample = focus + rayDir * d;
+                if (World3D.IsSolid((int)MathF.Floor(sample.X), -(int)MathF.Floor(sample.Y) - 1, (int)MathF.Floor(sample.Z)))
+                {
+                    camDist = Math.Max(1.8f, d - 0.45f);
+                    break;
+                }
+            }
+            camPos = focus + rayDir * camDist;
+            camForward = Vector3.Normalize((focus + lookDir * 14f) - camPos);
+        }
+
+        public override void PostUpdateEverything()
+        {
+            if (Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu)
+                return;
+
+            Player local = Main.LocalPlayer;
+            if (local == null)
+                return;
+
+            if (DebugCapture.TickWorld(this))
+                return;
+
+            if (Terrarium3D.Toggle3DKey?.JustPressed == true)
+            {
+                if (!Active3D)
+                {
+                    Active3D = true;
+                    AutoBoss2D = false;
+                    _skipMouseRecenter = true;
+                    CurrentCameraMode = TerrariumConfig.Instance?.DefaultCameraMode ?? CameraMode.FirstPerson;
+                    Player.SyncFromTerraria(local);
+                }
+                else
+                {
+                    Active3D = false;
+                    Minecart3D.Reset();
+                    Player.SyncToTerraria(local);
+                    CurrentTarget = null;
+                }
+                return;
+            }
+
+            if (!Active3D)
+            {
+                CurrentTarget = null;
+                if (AutoBoss2D && !_announcedBossDead && Main.npc != null)
+                {
+                    bool bossAlive = false;
+                    for (int i = 0; i < Main.npc.Length; i++)
+                    {
+                        if (Main.npc[i].active && Main.npc[i].boss)
+                        {
+                            bossAlive = true;
+                            break;
+                        }
+                    }
+                    if (!bossAlive)
+                    {
+                        _announcedBossDead = true;
+                        Main.NewText("Boss derrotado! Aperte V para voltar ao modo 3D.", 140, 255, 160);
+                    }
+                }
+                return;
+            }
+
+            if (TerrariumConfig.Instance?.Auto2DOnBoss == true && Main.npc != null)
+            {
+                for (int i = 0; i < Main.npc.Length; i++)
+                {
+                    if (Main.npc[i].active && Main.npc[i].boss)
+                    {
+                        Active3D = false;
+                        Minecart3D.Reset();
+                        AutoBoss2D = true;
+                        _announcedBossDead = false;
+                        CurrentTarget = null;
+                        Player.SyncToTerraria(local);
+                        Main.NewText("Modo Boss 2D ativo!", 255, 220, 120);
+                        return;
+                    }
+                }
+            }
+
+            const float dt = 1f / 60f;
+
+            // UI open / window inactive: pause mouse-look capture, show cursor.
+            if (Main.playerInventory || Main.ingameOptionsWindow || Main.instance == null || !Main.instance.IsActive)
+            {
+                _skipMouseRecenter = true;
+                Main.instance.IsMouseVisible = true;
+                return;
+            }
+
+            Main.instance.IsMouseVisible = DioramaMode;
+
+            KeyboardState keyboard = Keyboard.GetState();
+            float forwardInput = (keyboard.IsKeyDown(Keys.W) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.S) ? 1f : 0f);
+            float rightInput = (keyboard.IsKeyDown(Keys.D) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.A) ? 1f : 0f);
+            bool jump = keyboard.IsKeyDown(Keys.Space);
+            bool sprint = keyboard.IsKeyDown(Keys.LeftShift) || keyboard.IsKeyDown(Keys.RightShift);
+            bool dropThrough = keyboard.IsKeyDown(Keys.LeftControl) || keyboard.IsKeyDown(Keys.C);
+
+            // [K] Cycle FirstPerson -> ThirdPersonBehind -> Diorama25D -> FirstPerson.
+            if (keyboard.IsKeyDown(Keys.K) && _dioramaCooldown <= 0f)
+            {
+                _dioramaCooldown = 0.3f;
+                CurrentCameraMode = CurrentCameraMode switch
+                {
+                    CameraMode.FirstPerson => CameraMode.ThirdPersonBehind,
+                    CameraMode.ThirdPersonBehind => CameraMode.Diorama25D,
+                    _ => CameraMode.FirstPerson,
+                };
+                if (TerrariumConfig.Instance != null)
+                    TerrariumConfig.Instance.DefaultCameraMode = CurrentCameraMode;
+                _skipMouseRecenter = true;
+                Main.NewText(CurrentCameraMode switch
+                {
+                    CameraMode.ThirdPersonBehind => "Modo 3a Pessoa ativo!",
+                    CameraMode.Diorama25D => "Modo Diorama 2.5D ativo!",
+                    _ => "Modo 1a Pessoa ativo!",
+                }, 150, 210, 255);
+            }
+
+            // [F] Quick-torch: place a real torch at the targeted spot.
+            if (keyboard.IsKeyDown(Keys.F) && _torchCooldown <= 0f)
+            {
+                Item torch = null;
+                for (int i = 0; i < local.inventory.Length; i++)
+                {
+                    Item item = local.inventory[i];
+                    if (item != null && !item.IsAir && item.type == ItemID.Torch && item.stack > 0)
+                    {
+                        torch = item;
+                        break;
+                    }
+                }
+
+                if (torch != null && CurrentTarget.HasValue)
+                {
+                    Raycast3D.HitResult h = CurrentTarget.Value;
+                    if (World3D.PlaceProp(h.PlaceTx, h.PlaceTy, h.PlaceZ, TileID.Torches))
+                    {
+                        torch.stack--;
+                        _placeBounce = 1f;
+                        if (torch.stack <= 0)
+                            torch.TurnToAir();
+                    }
+                    _torchCooldown = 0.25f;
+                }
+                else if (torch == null)
+                {
+                    Main.NewText("Sem tochas no inventario!", 255, 190, 120);
+                    _torchCooldown = 0.25f;
+                }
+            }
+
+            // [G] Snap to the middle Terraria layer so NPCs, drops and chests line up.
+            _snapCooldown -= dt;
+            _mountCooldown -= dt;
+            if (keyboard.IsKeyDown(Keys.G) && _snapCooldown <= 0f)
+            {
+                _snapCooldown = 0.35f;
+                int z = World3D.HomeZ;
+                int x0 = (int)MathF.Floor(Player.Position.X - Player3D.HalfWidth);
+                int x1 = (int)MathF.Floor(Player.Position.X + Player3D.HalfWidth - 0.0001f);
+                int y0 = (int)MathF.Floor(Player.Position.Y);
+                int y1 = (int)MathF.Floor(Player.Position.Y + Player3D.Height - 0.0001f);
+                bool clear = true;
+                for (int ix = x0; ix <= x1 && clear; ix++)
+                for (int iy = y0; iy <= y1 && clear; iy++)
+                    if (World3D.IsSolid(ix, -iy - 1, z))
+                        clear = false;
+                if (clear)
+                    Player.Position.Z = z + 0.5f;
+            }
+
+            // Arrow-key backup look (first/third person only).
+            if (!DioramaMode)
+            {
+                if (keyboard.IsKeyDown(Keys.Left))
+                    Player.Yaw += ArrowLookRate * dt;
+                if (keyboard.IsKeyDown(Keys.Right))
+                    Player.Yaw -= ArrowLookRate * dt;
+                if (keyboard.IsKeyDown(Keys.Up))
+                    Player.Pitch = Math.Clamp(Player.Pitch + ArrowLookRate * dt, -PitchLimit, PitchLimit);
+                if (keyboard.IsKeyDown(Keys.Down))
+                    Player.Pitch = Math.Clamp(Player.Pitch - ArrowLookRate * dt, -PitchLimit, PitchLimit);
+            }
+
+            MouseState mouse = Mouse.GetState();
+            Vector2 lookDelta = Vector2.Zero;
+            // Mouse look around the viewport center; skip recenter on the first
+            // frame after enabling 3D or closing a UI so the camera never jumps.
+            // Diorama mode keeps the free cursor for point-and-click aiming.
+            if (!DioramaMode)
+            {
+                int cx = Main.screenWidth / 2;
+                int cy = Main.screenHeight / 2;
+                if (_skipMouseRecenter)
+                {
+                    _skipMouseRecenter = false;
+                }
+                else
+                {
+                    int dx = mouse.X - cx;
+                    int dy = mouse.Y - cy;
+                    if (dx != 0 || dy != 0)
+                    {
+                        float sens = TerrariumConfig.Instance?.MouseSensitivity ?? 0.0024f;
+                        lookDelta = new Vector2(dx, dy) * sens;
+                        Player.Yaw -= dx * sens;
+                        Player.Pitch = Math.Clamp(Player.Pitch - dy * sens, -PitchLimit, PitchLimit);
+                    }
+                    Mouse.SetPosition(cx, cy);
+                }
+            }
+
+            bool mountPressed = keyboard.IsKeyDown(Keys.R) && _mountCooldown <= 0f;
+            if (mountPressed)
+                _mountCooldown = 0.35f;
+
+            float cartAccel;
+            if (DioramaMode)
+            {
+                cartAccel = (keyboard.IsKeyDown(Keys.D) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.A) ? 1f : 0f);
+            }
+            else
+            {
+                Vector3 fwd = new(-MathF.Sin(Player.Yaw), 0f, -MathF.Cos(Player.Yaw));
+                Vector3 right = new(MathF.Cos(Player.Yaw), 0f, -MathF.Sin(Player.Yaw));
+                cartAccel = Math.Clamp(fwd.X * forwardInput + right.X * rightInput, -1f, 1f);
+            }
+
+            bool ridingCart = Minecart3D.Update(dt, local, Player, cartAccel, jump, mountPressed);
+            if (!ridingCart)
+            {
+                if (DioramaMode)
+                {
+                    // Classic side-scroller + depth: A/D along X, W/S into/out of Z.
+                    float moveX = (keyboard.IsKeyDown(Keys.D) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.A) ? 1f : 0f);
+                    float moveZ = (keyboard.IsKeyDown(Keys.S) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.W) ? 1f : 0f);
+                    Player.UpdateDiorama(dt, moveX, moveZ, jump, sprint, dropThrough);
+                }
+                else
+                {
+                    Player.Update(dt, forwardInput, rightInput, jump, sprint, dropThrough);
+                }
+                Liquid3D.UpdatePlayerLiquid(dt, Player, jump);
+            }
+            Player.SyncToTerraria(local);
+            Enemy3D.Update(dt, Player);
+            if (!ridingCart)
+                Footsteps3D.Update(dt, Player, sprint);
+            Melee3D.Update(dt, local, Player);
+            RangedMagic3D.Update(dt, local, Player);
+
+            Vector3 eye;
+            Vector3 dir;
+            float reach;
+            if (DioramaMode)
+            {
+                // Aim from the external diorama camera through the cursor.
+                eye = new Vector3(Player.Position.X, Player.Position.Y + 6.5f, -19.5f);
+                Vector3 fwd = Vector3.Normalize(Player.Position + new Vector3(0f, 1.8f, 0f) - eye);
+                Vector3 right = Vector3.Normalize(Vector3.Cross(fwd, Vector3.UnitY));
+                float kx = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenWidth * 0.5f);
+                float ky = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenHeight * 0.5f);
+                dir = Vector3.Normalize(
+                    fwd
+                    + right * ((mouse.X - Main.screenWidth * 0.5f) * kx)
+                    - Vector3.UnitY * ((mouse.Y - Main.screenHeight * 0.5f) * ky));
+                reach = 60f;
+            }
+            else if (ThirdPersonMode)
+            {
+                // Aim from the player's eye along the chase camera's forward,
+                // so mining/enemies ahead of the character are hit naturally.
+                GetChaseCamera(Player, out _, out Vector3 camForward);
+                eye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+                dir = camForward;
+                reach = 8.5f;
+            }
+            else
+            {
+                eye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+                dir = new Vector3(
+                    -MathF.Sin(Player.Yaw) * MathF.Cos(Player.Pitch),
+                    MathF.Sin(Player.Pitch),
+                    -MathF.Cos(Player.Yaw) * MathF.Cos(Player.Pitch));
+                reach = 7f;
+            }
+            CurrentTarget = Raycast3D.Cast(eye, dir, reach, out Raycast3D.HitResult hit) ? hit : null;
+            _enemyInView = FindEnemyInCone(eye, dir);
+            // Refresh vanilla lighting for 3D torches/campfires on outer Z
+            // layers every half second; CollectNearbyLightProps does AddLight.
+            if (Main.GameUpdateCount % 30 == 0)
+            {
+                _torchLightScratch.Clear();
+                World3D.CollectNearbyLightProps(
+                    (int)MathF.Floor(Player.Position.X), (int)MathF.Floor(-Player.Position.Y),
+                    12, _torchLightScratch);
+            }
+
+            _mineCooldown -= dt;
+            _placeCooldown -= dt;
+            UpdateHeldMotion(dt, local.HeldItem, mouse.LeftButton == ButtonState.Pressed && !DioramaMode, lookDelta);
+            _torchCooldown -= dt;
+            _dioramaCooldown -= dt;
+
+            if (mouse.LeftButton == ButtonState.Pressed && _mineCooldown <= 0f)
+            {
+                Vector3 meleeOrigin = DioramaMode ? Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f) : eye;
+                Vector3 meleeDir = dir;
+                if (DioramaMode)
+                {
+                    if (CurrentTarget.HasValue)
+                    {
+                        Vector3 hitCenter = new Vector3(CurrentTarget.Value.Tx + 0.5f, -(CurrentTarget.Value.Ty + 0.5f), CurrentTarget.Value.Z + 0.5f);
+                        Vector3 delta = hitCenter - meleeOrigin;
+                        meleeDir = delta.LengthSquared() > 1e-4f ? Vector3.Normalize(delta) : new Vector3(-MathF.Sin(Player.FacingYaw), 0f, -MathF.Cos(Player.FacingYaw));
+                    }
+                    else
+                    {
+                        meleeDir = new Vector3(-MathF.Sin(Player.FacingYaw), 0f, -MathF.Cos(Player.FacingYaw));
+                    }
+                }
+
+                if (Melee3D.TryAttack(local, Player, meleeOrigin, meleeDir, out float meleeCooldown))
+                {
+                    _mineCooldown = meleeCooldown;
+                }
+                else if (RangedMagic3D.TryUse(local, Player, meleeOrigin, meleeDir, out float rangedCooldown))
+                {
+                    _mineCooldown = rangedCooldown;
+                }
+                else if (local.HeldItem != null && local.HeldItem.axe > 0 && TryChopTree(eye, dir))
+                {
+                    // Chopped a real tree; cooldowns set inside TryChopTree.
+                }
+                else if (CurrentTarget.HasValue)
+                {
+                    Raycast3D.HitResult h = CurrentTarget.Value;
+                    if (!World3D.MineBlock(h.Tx, h.Ty, h.Z)
+                        && !World3D.MinePlatform(h.Tx, h.Ty, h.Z)
+                        && !World3D.MineOverrideProp(h.Tx, h.Ty, h.Z)
+                        && !World3D.MineOverrideProp(h.PlaceTx, h.PlaceTy, h.PlaceZ))
+                    {
+                        // Nothing hit; keep the mine cooldown from spamming.
+                    }
+                    _mineCooldown = 0.16f;
+                }
+                else if (local.HeldItem?.hammer > 0 && Player.CurrentLayer == World3D.HomeZ + 1 && dir.Z > 0f)
+                {
+                    // Reach across the corridor depth, limiting aim in the Terraria plane.
+                    Vector3 offset = dir * ((Renderer3D.WallZ - eye.Z) / dir.Z);
+                    int tx = (int)MathF.Floor(eye.X + offset.X);
+                    int ty = (int)MathF.Floor(-eye.Y - offset.Y);
+                    if (offset.X * offset.X + offset.Y * offset.Y <= 49f
+                        && World3D.InBounds(tx, ty, World3D.HomeZ) && Main.tile[tx, ty].WallType != WallID.None
+                        && !Raycast3D.Cast(eye, dir, offset.Length(), out _))
+                    {
+                        WorldGen.KillWall(tx, ty);
+                        BumpWorldVersion();
+                        _mineCooldown = 0.16f;
+                    }
+                }
+            }
+
+            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && !Minecart3D.IsRiding)
+            {
+                bool holdingPlaceable = local.HeldItem != null && local.HeldItem.createTile >= TileID.Dirt;
+                bool lookingAtTrack = false;
+                for (float t = 1f; t <= 5f && !lookingAtTrack; t += 0.5f)
+                {
+                    Vector3 point = eye + dir * t;
+                    lookingAtTrack = Minecart3D.HasTrackAt((int)MathF.Floor(point.X), (int)MathF.Floor(-point.Y));
+                }
+                if ((!holdingPlaceable || lookingAtTrack) && Minecart3D.TryMountNear(Player, eye, dir))
+                    _placeCooldown = 0.35f;
+            }
+
+            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f
+                && TryInteractNearbyChestOrDoor(local, eye, dir))
+            {
+                _placeCooldown = 0.25f;
+            }
+            else if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && CurrentTarget.HasValue)
+            {
+                Raycast3D.HitResult h = CurrentTarget.Value;
+                ushort tileType = 0;
+                bool interactive = h.Z == World3D.HomeZ && World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out tileType)
+                    && (tileType == TileID.ClosedDoor || tileType == TileID.OpenDoor
+                        || tileType == TileID.Containers || tileType == TileID.Containers2);
+
+                if (interactive)
+                {
+                    if (tileType == TileID.ClosedDoor)
+                        WorldGen.OpenDoor(h.Tx, h.Ty, 1);
+                    else if (tileType == TileID.OpenDoor)
+                        WorldGen.CloseDoor(h.Tx, h.Ty);
+                    else
+                    {
+                        int chestIndex = Chest.FindChest(h.Tx, h.Ty);
+                        if (chestIndex >= 0)
+                            local.OpenChest(h.Tx, h.Ty, chestIndex);
+                    }
+                    BumpWorldVersion();
+                    _placeCooldown = 0.25f;
+                }
+                else if (local.HeldItem != null && local.HeldItem.createTile >= TileID.Dirt
+                    && Player.CanPlaceAt(h.PlaceTx, h.PlaceTy, h.PlaceZ))
+                {
+                    int ct = local.HeldItem.createTile;
+                    bool isPlatform = ct < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[ct];
+                    bool isProp = !isPlatform && (ct == TileID.Torches || ct == TileID.Campfire
+                        || (ct < Main.tileSolid.Length && !Main.tileSolid[ct]));
+                    bool placed = isProp
+                        ? World3D.PlaceProp(h.PlaceTx, h.PlaceTy, h.PlaceZ, ct)
+                        : World3D.PlaceBlock(h.PlaceTx, h.PlaceTy, h.PlaceZ, ct);
+                    if (placed)
+                    {
+                        _placeCooldown = 0.18f;
+                        _placeBounce = 1f;
+                    }
+                }
+            }
+        }
+
+        // True when the held item is a portable light source (torch, glowstick,
+        // sticky glowstick, campfire, flare, or anything that places torches).
+        public static bool IsHoldingLightSource()
+        {
+            Item held = Main.LocalPlayer?.HeldItem;
+            if (held == null || held.IsAir)
+                return false;
+            return held.type == ItemID.Torch
+                || held.type == ItemID.Glowstick
+                || held.type == ItemID.StickyGlowstick
+                || held.type == ItemID.Campfire
+                || held.type == ItemID.Flare
+                || held.createTile == TileID.Torches;
+        }
+
+        public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
+        {
+            foreach (GameInterfaceLayer layer in layers)
+            {
+                if (layer.Name == "Terrarium3D: Scene")
+                    return;
+            }
+
+            int index = layers.FindIndex(l => l.Name == "Vanilla: Interface Logic 1");
+            if (index < 0)
+                index = 0;
+
+            layers.Insert(index, new LegacyGameInterfaceLayer(
+                "Terrarium3D: Scene",
+                () =>
+                {
+                    if (!Main.gameMenu && (Active3D || AutoBoss2D))
+                        Draw3DScene(Main.spriteBatch);
+                    return true;
+                },
+                InterfaceScaleType.None));
+        }
+
+        // Static, camera-independent real Terraria biome backdrop, drawn
+        // while the caller's SpriteBatch is still begun (before End()).
+        private static void DrawStaticBiomeBackground(SpriteBatch spriteBatch)
+        {
+            int width = Main.screenWidth;
+            int height = Main.screenHeight;
+            if (spriteBatch == null || width <= 0 || height <= 0)
+                return;
+
+            bool underground = Renderer3D.IsUnderground(Main.LocalPlayer);
+
+            if (_backgroundPixel == null)
+            {
+                try
+                {
+                    GraphicsDevice gd = Main.graphics?.GraphicsDevice;
+                    if (gd != null)
+                    {
+                        _backgroundPixel = new Texture2D(gd, 1, 1);
+                        _backgroundPixel.SetData(new[] { Color.White });
+                    }
+                }
+                catch { _backgroundPixel = null; }
+            }
+
+            if (_backgroundPixel != null)
+            {
+                Color skyBase = Main.dayTime ? new Color(181, 227, 255) : new Color(26, 34, 78);
+                spriteBatch.Draw(_backgroundPixel, new Rectangle(0, 0, width, height),
+                    underground ? new Color(5, 5, 8) : skyBase);
+            }
+
+        }
+        internal static Texture2D GetUndergroundBiomeTexture(Player player)
+        {
+            Texture2D bg = null;
+            if (player == null)
+                return null;
+            if (player.ZoneUnderworldHeight)
+            {
+                // DrawUnderworldBackground draws layer 4 first, behind all silhouettes.
+                int index = Main.underworldBG[4];
+                if ((uint)index < TextureAssets.Underworld.Length && TextureAssets.Underworld[index] is { } asset)
+                {
+                    try
+                    {
+                        if (!asset.IsLoaded)
+                            Main.Assets.Request<Texture2D>(asset.Name, ReLogic.Content.AssetRequestMode.ImmediateLoad);
+                        bg = asset.Value;
+                    }
+                    catch { bg = null; }
+                }
+            }
+            if (bg == null || bg.IsDisposed)
+            {
+                int id = UndergroundTexture(player);
+                if (!TryGetBackground(id, out bg) && !TryGetBackground(3, out bg))
+                    return null;
+            }
+            return bg;
+        }
+        private static int UndergroundTexture(Player player)
+        {
+            // Main.DrawBackground uses slots 1 and 3 for continuous dirt and
+            // rock textures. Slots 0, 2 and 4 are narrow transition strips.
+            bool rock = player.ZoneRockLayerHeight || player.Center.Y / 16f >= Main.rockLayer;
+            if (player.ZoneUnderworldHeight) return 125 + Main.hellBackStyle;
+            if (player.ZoneGlowshroom) return rock ? 65 : 63;
+            if (player.ZoneSnow)
+            {
+                if (rock && player.ZoneCorrupt) return 200;
+                if (rock && player.ZoneCrimson) return 201 + Main.worldID % 2;
+                if (rock && player.ZoneHallow) return 203 + Main.worldID % 4;
+                return Main.iceBackStyle switch
+                {
+                    0 => rock ? 32 : 33, 1 => rock ? 117 : 118,
+                    2 => rock ? 167 : 165, _ => rock ? 119 : 120
+                };
+            }
+            if (player.ZoneJungle)
+                return Main.jungleBackStyle == 0 ? (rock ? 149 : 147) : (rock ? 156 : 154);
+            if (rock && player.ZoneCorrupt) return 193 + Main.worldID % 4;
+            if (rock && player.ZoneCrimson) return 188 + Main.worldID % 5;
+            if (rock && player.ZoneHallow) return 197 + Main.worldID % 3;
+            return Main.undergroundBackground switch
+            {
+                3 => rock ? 69 : 67, 4 => rock ? 72 : 71,
+                5 => rock ? 76 : 74, 6 => rock ? 80 : 78,
+                7 => rock ? 82 : 81, 8 => rock ? 86 : 84,
+                9 => rock ? 89 : 87, 10 => rock ? 124 : 122,
+                18 => 291, 19 => 293, 20 => 295, 21 => 297,
+                _ => rock ? 3 : 2
+            };
+        }
+
+        private static bool TryGetBackground(int bgId, out Texture2D tex)
+        {
+            tex = null;
+            if (bgId < 0 || bgId >= TextureAssets.Background.Length)
+                return false;
+            try
+            {
+                if (TextureAssets.Background[bgId] == null)
+                    return false;
+                if (!TextureAssets.Background[bgId].IsLoaded)
+                    Main.instance?.LoadBackground(bgId);
+                tex = TextureAssets.Background[bgId]?.Value;
+            }
+            catch
+            {
+                tex = null;
+            }
+            return tex != null;
+        }
+
+        private void Draw3DScene(SpriteBatch spriteBatch)
+        {
+            if (spriteBatch == null || Main.graphics?.GraphicsDevice == null)
+                return;
+
+            if (Active3D && !Main.gameMenu)
+            {
+                GraphicsDevice gd = Main.graphics.GraphicsDevice;
+                DrawStaticBiomeBackground(spriteBatch);
+                spriteBatch.End();
+                try
+                {
+                    (_renderer ??= new Renderer3D()).Draw(gd, Player, CurrentTarget);
+                }
+                finally
+                {
+                    spriteBatch.Begin(
+                        SpriteSortMode.Deferred,
+                        BlendState.AlphaBlend,
+                        SamplerState.PointClamp,
+                        DepthStencilState.None,
+                        RasterizerState.CullCounterClockwise,
+                        null,
+                        Matrix.Identity);
+                }
+
+                Vector3 camEye;
+                if (DioramaMode)
+                    camEye = new Vector3(Player.Position.X, Player.Position.Y + 6.5f, -19.5f);
+                else if (ThirdPersonMode)
+                    GetChaseCamera(Player, out camEye, out _);
+                else
+                    camEye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+                Liquid3D.DrawUnderwaterOverlay(spriteBatch, Player, camEye);
+
+                DrawCrosshairAndStatus(spriteBatch);
+                DebugCapture.SceneDrawn();
+            }
+            else if (AutoBoss2D)
+            {
+                DrawBossNotice(spriteBatch);
+            }
+        }
+
+        private static void DrawCrosshairAndStatus(SpriteBatch spriteBatch)
+        {
+            DynamicSpriteFont font = FontAssets.MouseText?.Value;
+            if (font == null)
+                return;
+
+            Vector2 center = new Vector2(Main.screenWidth / 2f, Main.screenHeight / 2f);
+            if (!DioramaMode)
+            {
+                Vector2 plusSize = font.MeasureString("+");
+                Vector2 plusOrigin = plusSize * 0.5f;
+
+                // Crisp crosshair: dark outline pass, then white.
+                spriteBatch.DrawString(font, "+", center + new Vector2(1f, 0f), Color.Black, 0f, plusOrigin, 1f, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(font, "+", center + new Vector2(-1f, 0f), Color.Black, 0f, plusOrigin, 1f, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(font, "+", center + new Vector2(0f, 1f), Color.Black, 0f, plusOrigin, 1f, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(font, "+", center + new Vector2(0f, -1f), Color.Black, 0f, plusOrigin, 1f, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(font, "+", center, Color.White, 0f, plusOrigin, 1f, SpriteEffects.None, 0f);
+            }
+
+            if (CurrentTarget.HasValue)
+            {
+                Raycast3D.HitResult h = CurrentTarget.Value;
+                string tileName = "Bloco";
+                if (World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out ushort tType) && tType != TileID.Dirt)
+                {
+                    string raw = TileID.Search.GetName(tType);
+                    if (!string.IsNullOrWhiteSpace(raw))
+                        tileName = raw.Trim();
+                }
+                string label = h.Z == World3D.HomeZ ? $"{tileName} (Meio)" : tileName;
+                Vector2 labelSize = font.MeasureString(label);
+                Vector2 labelPos = center + new Vector2(-labelSize.X * 0.5f, 18f);
+                spriteBatch.DrawString(font, label, labelPos + new Vector2(1f, 1f), Color.Black, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(font, label, labelPos, Color.White, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+            }
+
+            float fx = -MathF.Sin(Player.Yaw);
+            float fz = -MathF.Cos(Player.Yaw);
+            string cameraLabel = CurrentCameraMode switch
+            {
+                CameraMode.FirstPerson => "1a Pessoa",
+                CameraMode.ThirdPersonBehind => "3a Pessoa",
+                _ => "Diorama 2.5D",
+            };
+            string dirLabel = DioramaMode ? ""
+                : MathF.Abs(fx) >= MathF.Abs(fz)
+                    ? (fx >= 0f ? "Leste (->)" : "Oeste (<-)")
+                    : (fz < 0f ? "Vidro Frente" : "Vidro Fundo");
+            Renderer3D.GetBiomeColors(out _, out _, out string biomeName);
+            string status = DioramaMode
+                ? $"3D | {cameraLabel} | Z {Player.CurrentLayer}/{World3D.Depth} | {biomeName} | [V] 2D  [K] Camera"
+                : $"3D | {cameraLabel} | Z {Player.CurrentLayer}/{World3D.Depth} | {dirLabel} | {biomeName} | [V] 2D  [K] Camera";
+            Vector2 statusPos = new Vector2(12f, Main.screenHeight - 36f);
+            spriteBatch.DrawString(font, status, statusPos + new Vector2(1f, 1f), Color.Black, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+            spriteBatch.DrawString(font, status, statusPos, Color.White, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+
+            // Highlight the middle layer in the status bar.
+            if (Player.CurrentLayer == World3D.HomeZ + 1)
+            {
+                Vector2 statusSize = font.MeasureString(status);
+                Vector2 meioPos = statusPos + new Vector2(statusSize.X, 0f);
+                spriteBatch.DrawString(font, " (Meio)", meioPos + new Vector2(1f, 1f), Color.Black, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(font, " (Meio)", meioPos, Color.Goldenrod, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+            }
+            bool holdingBlock = Main.LocalPlayer != null && Main.LocalPlayer.HeldItem != null && Main.LocalPlayer.HeldItem.createTile >= TileID.Dirt;
+            if (Minecart3D.IsRiding || ((TerrariumConfig.Instance?.ShowControlsHint ?? true) && (holdingBlock || CurrentTarget.HasValue || _enemyInView != null)))
+            {
+                string hint = Minecart3D.IsRiding
+                    ? "Carrinho | [R] Sair  [Espaco] Pular"
+                    : "[Esq] Minerar/Atacar  [Dir] Colocar  [Ctrl/C] Descer plat.  [G] Meio  [F] Tocha";
+                Vector2 hintPos = new Vector2(12f, statusPos.Y - font.MeasureString("Ag").Y - 2f);
+                spriteBatch.DrawString(font, hint, hintPos + new Vector2(1f, 1f), Color.Black, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(font, hint, hintPos, new Color(255, 255, 255, 160), 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+            }
+
+            if ((TerrariumConfig.Instance?.ShowHeldItem ?? true) && CurrentCameraMode == CameraMode.FirstPerson)
+                DrawHeldItemViewmodel(spriteBatch);
+        }
+
+        private static bool IsChopper(Item item) => item.pick > 0 || item.axe > 0 || item.hammer > 0;
+
+        // Visual cadence only. Mining, damage and placement keep their own cooldowns.
+        private static float CycleTicks(Item item)
+        {
+            int ticks = IsChopper(item) ? item.useTime : item.useAnimation;
+            if (ticks <= 0)
+                ticks = Math.Max(item.useTime, item.useAnimation);
+            return Math.Clamp(ticks > 0 ? ticks : 15, 11, 27);
+        }
+
+        private static void UpdateHeldMotion(float dt, Item held, bool pressed, Vector2 lookDelta)
+        {
+            Vector3 v = Player.Velocity;
+            float speed = Player.OnGround ? MathF.Sqrt(v.X * v.X + v.Z * v.Z) : 0f;
+            _sway = MathHelper.Lerp(_sway, MathHelper.Clamp(speed / 14f, 0f, 1f), 0.18f);
+            _jumpLag = MathHelper.Lerp(_jumpLag, Math.Clamp(v.Y, -14f, 14f), 0.22f);
+            _lookLag = Vector2.Clamp(_lookLag * 0.81f - lookDelta * 85f,
+                new Vector2(-21f, -13f), new Vector2(21f, 13f));
+            _stride = (_stride + dt * (5f + 5f * _sway)) % MathHelper.TwoPi;
+            _placeBounce = Math.Max(0f, _placeBounce - dt / 0.17f);
+
+            int itemType = held?.type ?? ItemID.None;
+            if (_motionItem != itemType || CurrentCameraMode != CameraMode.FirstPerson || itemType == ItemID.None)
+            {
+                _motionItem = itemType;
+                _swingLoopPhase = 0f;
+                _isAttacking = false;
+                if (CurrentCameraMode != CameraMode.FirstPerson || itemType == ItemID.None)
+                    return;
+            }
+
+            // Let the wrist return to rest even if the click was only one tick.
+            if (!pressed && !_isAttacking)
+                return;
+
+            _isAttacking = true;
+            _swingLoopPhase += dt * 60f / CycleTicks(held);
+            if (_swingLoopPhase >= 1f - 0.00001f)
+            {
+                _slashParity = !_slashParity;
+                _isAttacking = pressed;
+                _swingLoopPhase = pressed ? Math.Max(0f, _swingLoopPhase - 1f) : 0f;
+            }
+        }
+
+        private static float Ease(float phase, float from, float to)
+            => MathHelper.SmoothStep(0f, 1f, (phase - from) / (to - from));
+
+        private static void ApplyTap(float t, ref Vector2 pos, ref float rotation, ref float scale)
+        {
+            float push = Ease(t, 0.10f, 0.38f);
+            float pull = Ease(t, 0f, 0.10f) * (1f - push);
+            float tap = push * (1f - Ease(t, 0.38f, 1f));
+            pos += new Vector2(10f, 7f) * pull + new Vector2(-61f, -28f) * tap;
+            rotation += 0.11f * pull - 0.38f * tap;
+            scale *= 1f + 0.14f * tap;
+        }
+
+        // First-person held-item viewmodel: bottom-right, walking bob, swing.
+        private static void DrawHeldItemViewmodel(SpriteBatch spriteBatch)
+        {
+            Player local = Main.LocalPlayer;
+            Item held = local?.HeldItem;
+            if (held == null || held.type <= ItemID.None || held.type >= TextureAssets.Item.Length)
+                return;
+
+            var asset = TextureAssets.Item[held.type];
+            if (asset == null || !asset.IsLoaded)
+                return;
+            Texture2D tex = asset.Value;
+            if (tex == null)
+                return;
+
+            Rectangle frame = Renderer3D.ItemFrame(held.type, tex);
+            float scale = Math.Min(4f, 140f / Math.Max(frame.Width, frame.Height));
+            float breath = MathF.Sin(Main.GlobalTimeWrappedHourly * 2.2f);
+            float step = MathF.Sin(_stride) * _sway;
+            Vector2 pos = new Vector2(Main.screenWidth - 225f + 17f * step,
+                Main.screenHeight - 86f + 3f * breath + 9f * _sway * MathF.Sin(2f * _stride));
+            pos += _lookLag + new Vector2(0f, _jumpLag);
+            float rotation = -0.78f + 0.055f * step + 0.015f * breath + _lookLag.X * 0.004f;
+
+            float t = _swingLoopPhase;
+            if (_isAttacking && IsChopper(held))
+            {
+                // Pull back, accelerate into contact, then kick back and settle.
+                float slam = Ease(t * t, 0.27f * 0.27f, 0.49f * 0.49f);
+                float pullRemaining = Math.Max(0f, 1f - t / 0.27f);
+                float wind = (1f - pullRemaining * pullRemaining) * (1f - slam);
+                float strike = slam * (1f - Ease(t, 0.65f, 1f));
+                float recoil = Ease(t, 0.49f, 0.60f) * (1f - Ease(t, 0.60f, 0.76f));
+                pos += new Vector2(38f, -54f) * wind + new Vector2(-115f, 23f) * strike
+                    + new Vector2(17f, -24f) * recoil;
+                rotation += 0.79f * wind - 1.49f * strike + 0.36f * recoil;
+                scale *= 1f + 0.16f * strike - 0.06f * recoil;
+            }
+            else if (_isAttacking && held.useStyle == ItemUseStyleID.Rapier)
+            {
+                float jab = Ease(t, 0.15f, 0.37f);
+                float pull = Ease(t, 0f, 0.15f) * (1f - jab);
+                float reach = jab * (1f - Ease(t, 0.42f, 0.96f));
+                pos += new Vector2(25f, 13f) * pull + new Vector2(-134f, -66f) * reach;
+                rotation += 0.18f * pull - 0.94f * reach;
+                scale *= 1f - 0.06f * pull + 0.19f * reach;
+            }
+            else if (_isAttacking && held.damage > 0 && held.CountsAsClass(DamageClass.Melee)
+                && held.createTile < TileID.Dirt && !IsHoldingLightSource())
+            {
+                float direction = _slashParity ? -1f : 1f;
+                float arc = direction * (Ease(t, 0f, 0.23f) - 2f * Ease(t, 0.23f, 0.57f) + Ease(t, 0.63f, 1f));
+                float thrust = Ease(t, 0.17f, 0.41f) * (1f - Ease(t, 0.45f, 0.94f));
+                pos += new Vector2(84f * arc - 91f * thrust, -54f * thrust - 24f * direction * arc);
+                rotation += 1.15f * arc - 0.31f * thrust;
+                scale *= 1f + 0.17f * thrust;
+            }
+            else if (_isAttacking && _placeBounce <= 0f)
+                ApplyTap(t, ref pos, ref rotation, ref scale);
+
+            // Quick-torch also taps the wrist when a different item is equipped.
+            if (_placeBounce > 0f)
+                ApplyTap(1f - _placeBounce, ref pos, ref rotation, ref scale);
+
+            Vector2 grip = new Vector2(frame.Width * 0.14f, frame.Height * 0.86f);
+            spriteBatch.Draw(tex, pos, frame, Color.White, rotation, grip, scale, SpriteEffects.None, 0f);
+        }
+
+        // Cone check: closest hostile NPC within 6.5 tiles of the eye along dir.
+        private static NPC FindEnemyInCone(Vector3 eye, Vector3 dir)
+        {
+            NPC best = null;
+            float bestDist = 6.5f;
+            for (int i = 0; i < Main.npc.Length; i++)
+            {
+                NPC npc = Main.npc[i];
+                if (!npc.active || npc.friendly || npc.lifeMax <= 5 || npc.dontTakeDamage)
+                    continue;
+
+                Vector3 to = new Vector3(npc.Center.X / 16f, -npc.Center.Y / 16f, World3D.HomeZ) - eye;
+                float dist = to.Length();
+                if (dist > bestDist || dist < 0.001f)
+                    continue;
+                if (Vector3.Dot(to / dist, dir) <= 0.86f)
+                    continue;
+
+                best = npc;
+                bestDist = dist;
+            }
+            return best;
+        }
+
+        // Chests/doors hugging a room wall sit at World3D.GetPropZ, not on
+        // the solid HomeZ raycast, so cone-scan their real 3D positions.
+        private bool TryInteractNearbyChestOrDoor(Player local, Vector3 eye, Vector3 dir)
+        {
+            if (dir.LengthSquared() < 1e-6f)
+                return false;
+            Vector3 dirNorm = Vector3.Normalize(dir);
+            int baseTx = (int)MathF.Floor(eye.X);
+            int baseTy = (int)MathF.Floor(-eye.Y);
+            float bestDist = 6.5f;
+            int bestTx = 0;
+            int bestTy = 0;
+            ushort bestType = 0;
+            bool found = false;
+            for (int tx = baseTx - 7; tx <= baseTx + 7; tx++)
+            {
+                if (tx < 0 || tx >= Main.maxTilesX)
+                    continue;
+                for (int ty = baseTy - 7; ty <= baseTy + 7; ty++)
+                {
+                    if (ty < 0 || ty >= Main.maxTilesY)
+                        continue;
+                    Tile t = Main.tile[tx, ty];
+                    if (!t.HasTile || t.TileType is not (TileID.Containers or TileID.Containers2
+                        or TileID.ClosedDoor or TileID.OpenDoor))
+                        continue;
+                    Vector3 pos = new(tx + 0.5f, -(ty + 0.5f), World3D.GetPropZ(tx, ty, t.TileType));
+                    Vector3 to = pos - eye;
+                    float dist = to.Length();
+                    if (dist > 6.5f || dist < 0.001f)
+                        continue;
+                    if (Vector3.Dot(to / dist, dirNorm) <= 0.85f)
+                        continue;
+                    if (!found || dist < bestDist)
+                    {
+                        found = true;
+                        bestDist = dist;
+                        bestTx = tx;
+                        bestTy = ty;
+                        bestType = t.TileType;
+                    }
+                }
+            }
+            if (!found)
+                return false;
+
+            if (bestType == TileID.ClosedDoor)
+            {
+                WorldGen.OpenDoor(bestTx, bestTy, 1);
+                World3D.NotifyExternalTileEdit(bestTx, bestTy);
+                BumpWorldVersion();
+                return true;
+            }
+            if (bestType == TileID.OpenDoor)
+            {
+                WorldGen.CloseDoor(bestTx, bestTy);
+                World3D.NotifyExternalTileEdit(bestTx, bestTy);
+                BumpWorldVersion();
+                return true;
+            }
+
+            int chestIdx = Chest.FindChestByGuessing(bestTx, bestTy);
+            if (chestIdx < 0)
+                chestIdx = Chest.FindChest(bestTx, bestTy);
+            if (chestIdx < 0)
+                return false;
+            int cx = bestTx;
+            int cy = bestTy;
+            while (cx > 0 && Main.tile[cx - 1, cy].HasTile && Main.tile[cx - 1, cy].TileType == bestType)
+                cx--;
+            while (cy > 0 && Main.tile[cx, cy - 1].HasTile && Main.tile[cx, cy - 1].TileType == bestType)
+                cy--;
+            local.OpenChest(cx, cy, chestIdx);
+            Main.playerInventory = true;
+            return true;
+        }
+
+        // Chop a real Terraria tree (TileID.Trees) on the HomeZ layer when an
+        // axe is held and a tree sits inside the look cone within reach.
+        private bool TryChopTree(Vector3 eye, Vector3 dir)
+        {
+            const float reach = 6.5f;
+            int baseTx = (int)MathF.Floor(eye.X);
+            int baseTy = (int)MathF.Floor(-eye.Y);
+            int bestTx = 0;
+            int bestTy = 0;
+            float bestDist = reach;
+            bool found = false;
+            for (int tx = baseTx - 7; tx <= baseTx + 7; tx++)
+            {
+                if (tx < 0 || tx >= Main.maxTilesX)
+                    continue;
+                for (int ty = baseTy - 7; ty <= baseTy + 7; ty++)
+                {
+                    if (ty < 0 || ty >= Main.maxTilesY)
+                        continue;
+                    Tile tile = Main.tile[tx, ty];
+                    if (!tile.HasTile || tile.TileType != TileID.Trees)
+                        continue;
+                    Vector3 to = new Vector3(tx + 0.5f, -(ty + 0.5f), World3D.HomeZ + 0.5f) - eye;
+                    float dist = to.Length();
+                    if (dist > reach || dist < 0.001f)
+                        continue;
+                    if (Vector3.Dot(to / dist, dir) <= 0.88f)
+                        continue;
+                    if (!found || dist < bestDist)
+                    {
+                        found = true;
+                        bestDist = dist;
+                        bestTx = tx;
+                        bestTy = ty;
+                    }
+                }
+            }
+            if (!found)
+                return false;
+
+            WorldGen.KillTile(bestTx, bestTy, noItem: false);
+            SoundEngine.PlaySound(SoundID.Dig);
+            BumpWorldVersion();
+            _mineCooldown = 0.22f;
+            return true;
+        }
+
+        // Bump World3D.Version so the renderer rebuilds after door/chest toggles
+        // without wiping the player's 3D edits.
+        private static void BumpWorldVersion()
+        {
+            try
+            {
+                System.Reflection.PropertyInfo version = typeof(World3D).GetProperty("Version");
+                version?.GetSetMethod(true)?.Invoke(null, new object[] { World3D.Version + 1 });
+            }
+            catch
+            {
+                // Best-effort refresh; the interaction already happened.
+            }
+        }
+
+        private void DrawBossNotice(SpriteBatch spriteBatch)
+        {
+            DynamicSpriteFont font = FontAssets.MouseText?.Value;
+            if (font == null)
+                return;
+
+            string text = _announcedBossDead ? "Boss derrotado! [V] voltar ao 3D" : "Modo Boss 2D â€¢ [V] voltar ao 3D";
+            Vector2 size = font.MeasureString(text);
+            Vector2 pos = new Vector2(12f, Main.screenHeight - size.Y - 12f);
+            spriteBatch.DrawString(font, text, pos + new Vector2(1f, 1f), new Color(0, 0, 0, 160), 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+            spriteBatch.DrawString(font, text, pos, new Color(255, 255, 255, 180), 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+        }
+    }
+}

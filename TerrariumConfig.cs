@@ -1,0 +1,46 @@
+using System.ComponentModel;
+using Terraria.ModLoader;
+using Terraria.ModLoader.Config;
+
+namespace Terrarium3D;
+
+public class TerrariumConfig : ModConfig
+{
+    public override ConfigScope Mode => ConfigScope.ClientSide;
+
+    [DefaultValue(18)]
+    [Range(9, 32)]
+    public int Depth { get; set; } = 18;
+
+    [DefaultValue(9)]
+    [Range(7, 15)]
+    public int StructureRoomDepth { get; set; } = 9;
+
+    [DefaultValue(0.0024f)]
+    [Range(0.0005f, 0.01f)]
+    public float MouseSensitivity { get; set; } = 0.0024f;
+
+    [DefaultValue(false)]
+    public bool ShowGlassWalls { get; set; } = false;
+
+    [DefaultValue(true)]
+    public bool Auto2DOnBoss { get; set; } = true;
+
+    [DefaultValue(75f)]
+    [Range(60f, 100f)]
+    public float FieldOfView { get; set; } = 75f;
+
+    [DefaultValue(true)]
+    public bool ShowControlsHint { get; set; } = true;
+
+    [DefaultValue(true)]
+    public bool ShowHeldItem { get; set; } = true;
+
+    [DefaultValue(true)]
+    public bool OrganicDepth { get; set; } = true;
+
+    [DefaultValue(CameraMode.FirstPerson)]
+    public CameraMode DefaultCameraMode { get; set; } = CameraMode.FirstPerson;
+
+    public static TerrariumConfig Instance => ModContent.GetInstance<TerrariumConfig>();
+}

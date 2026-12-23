@@ -1,0 +1,618 @@
+using System;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ID;
+using Terraria.ModLoader;
+
+namespace Terrarium3D;
+
+// Full 3D mob physics & steering AI, active whenever TerrariumSystem.Active3D.
+// When a mob is controlled, Enemy3DGlobalNPC.PreAI returns false so vanilla 2D
+// AI stops driving X/Y on a straight rail; instead this file integrates a true
+// 3D velocity (tiles/sec, +Y up) against World3D voxels, steers a real Yaw
+// heading through X and Z, and syncs npc.Bottom / npc.velocity back so
+// Terraria's FindFrame animation (slime squish, zombie walk, eye rotation,
+// bird flap) stays alive. Allocation-free per tick: one struct array.
+public static class Enemy3D
+{
+    private const float Gravity = 28f;
+    // Same float32 ULP issue as Player3D: ULP at X in [8192, 16384) is
+    // 0.000977f, so Eps/Skin must exceed it or the push-out still overlaps.
+    private const float Eps = 0.002f;
+    private const float Skin = 0.003f;
+    private const float MinZ = 0.7f;
+    private const float ControlRange = 40f;
+
+    private struct MobState
+    {
+        public bool Active;
+        public Vector3 Pos; // feet/bottom, tile coords: X = px/16, Y = -bottom/16, Z in depth
+        public Vector3 Vel; // tiles/sec, +Y up
+        public float Yaw; // horizontal heading; forward = (-sin(Yaw), 0, -cos(Yaw))
+        public float WanderYaw;
+        public float TurnSpeed;
+        public bool OnGround;
+        public float ActionTimer; // hop interval / wander-turn timer / jump cooldown
+        public float PauseTimer;
+        public float FlankAngle; // deterministic [-0.55, +0.55] so chasers fan out
+        public float HomeX; // spawn X for town NPC home-return steering
+    }
+
+    private static readonly MobState[] States = new MobState[Main.maxNPCs];
+    private static float _wanderTime;
+
+    public static void Reset()
+    {
+        Array.Clear(States, 0, States.Length);
+        _wanderTime = 0f;
+    }
+
+    // Only single-segment, non-boss mobs near the player get 3D physics.
+    // Bosses, worms (realLife >= 0 / aiStyle 6) and distant mobs keep vanilla AI.
+    public static bool IsControlling(NPC npc)
+    {
+        if (!TerrariumSystem.Active3D || npc == null || !npc.active || npc.whoAmI < 0 || npc.whoAmI >= States.Length)
+            return false;
+        if (npc.boss || npc.realLife >= 0 || npc.aiStyle == NPCAIStyleID.Worm)
+            return false;
+        float dx = npc.Center.X / 16f - TerrariumSystem.Player.Position.X;
+        float dz = GetZ(npc) - TerrariumSystem.Player.Position.Z;
+        return dx * dx + dz * dz <= ControlRange * ControlRange;
+    }
+
+    public static float GetZ(NPC npc)
+    {
+        if (npc != null && npc.active && npc.whoAmI >= 0 && npc.whoAmI < States.Length && States[npc.whoAmI].Active)
+            return States[npc.whoAmI].Pos.Z;
+        return World3D.HomeZ + 0.5f;
+    }
+
+    public static Vector3 GetWorldBottom(NPC npc)
+    {
+        if (npc != null && npc.whoAmI >= 0 && npc.whoAmI < States.Length && States[npc.whoAmI].Active)
+            return States[npc.whoAmI].Pos;
+        return new Vector3(npc.Center.X / 16f, -npc.Bottom.Y / 16f, GetZ(npc));
+    }
+
+    public static Vector3 GetWorldCenter(NPC npc)
+        => GetWorldBottom(npc) + new Vector3(0f, Math.Max(0.5f, npc.height / 32f), 0f);
+
+    // Projects the mob's 3D horizontal facing onto the camera's right vector.
+    // Terraria flips the sprite horizontally when npc.spriteDirection == 1.
+    public static bool GetSpriteFlip(NPC npc, Vector3 camRight)
+    {
+        if (npc != null && npc.whoAmI >= 0 && npc.whoAmI < States.Length && States[npc.whoAmI].Active)
+        {
+            float yaw = States[npc.whoAmI].Yaw;
+            float dot = -MathF.Sin(yaw) * camRight.X - MathF.Cos(yaw) * camRight.Z;
+            if (dot > 0.08f) return true;
+            if (dot < -0.08f) return false;
+        }
+        return npc != null && npc.spriteDirection == 1;
+    }
+
+    public static void ApplyKnockback(NPC npc, Vector3 impulse)
+    {
+        if (npc == null || npc.whoAmI < 0 || npc.whoAmI >= States.Length || !States[npc.whoAmI].Active)
+            return;
+        States[npc.whoAmI].Vel += impulse;
+        if (impulse.Y > 0.5f)
+            States[npc.whoAmI].OnGround = false;
+    }
+
+    public static void Update(float dt, Player3D player)
+    {
+        if (player == null || !TerrariumSystem.Active3D)
+            return;
+        dt = Math.Clamp(dt, 0f, 0.05f);
+        if (dt <= 0f || Main.npc == null)
+            return;
+        _wanderTime += dt;
+
+        for (int i = 0; i < States.Length && i < Main.npc.Length; i++)
+        {
+            NPC npc = Main.npc[i];
+            if (!npc.active || !IsControlling(npc))
+            {
+                States[i].Active = false;
+                continue;
+            }
+
+            ref MobState s = ref States[i];
+            if (!s.Active)
+                Initialize(ref s, npc, i);
+
+            float halfW = Math.Clamp(npc.width / 32f, 0.28f, 1.25f);
+            float height = Math.Clamp(npc.height / 16f, 0.65f, 3.0f);
+            bool wasOnGround = s.OnGround;
+            float prevY = s.Pos.Y;
+
+            if (IsFlyer(npc))
+            {
+                SteerFlyer(ref s, npc, player, dt);
+                MoveAxis(ref s, ref s.Vel.X, dt, axis: 0, halfW, height, wasOnGround: false, allowStep: false);
+                MoveAxis(ref s, ref s.Vel.Z, dt, axis: 2, halfW, height, wasOnGround: false, allowStep: false);
+                MoveAxis(ref s, ref s.Vel.Y, dt, axis: 1, halfW, height, wasOnGround: false, allowStep: false);
+                s.OnGround = false;
+            }
+            else
+            {
+                (float targetYaw, float speed, float turnRate, bool drive) = SteerGround(ref s, npc, player, dt);
+                TurnToward(ref s.Yaw, targetYaw, turnRate, dt);
+                if (drive && wasOnGround)
+                {
+                    s.Vel.X = -MathF.Sin(s.Yaw) * speed;
+                    s.Vel.Z = -MathF.Cos(s.Yaw) * speed;
+                }
+                else if (wasOnGround)
+                {
+                    // Pausing / waiting: strong ground friction.
+                    s.Vel.X = 0f;
+                    s.Vel.Z = 0f;
+                }
+                s.Vel.Y -= Gravity * dt;
+                MoveAxis(ref s, ref s.Vel.X, dt, axis: 0, halfW, height, wasOnGround, allowStep: true);
+                MoveAxis(ref s, ref s.Vel.Z, dt, axis: 2, halfW, height, wasOnGround, allowStep: true);
+                MoveAxis(ref s, ref s.Vel.Y, dt, axis: 1, halfW, height, wasOnGround, allowStep: false);
+                if (s.Vel.Y <= 0f)
+                    TryLandOnPlatform(ref s, prevY, halfW);
+            }
+
+            if (Main.maxTilesX > 4)
+                s.Pos.X = Math.Clamp(s.Pos.X, 2f, Main.maxTilesX - 2f);
+            s.Pos.Z = Math.Clamp(s.Pos.Z, halfW + 0.1f, World3D.Depth - halfW - 0.1f);
+            SyncBack(npc, s);
+        }
+    }
+
+    private static void Initialize(ref MobState s, NPC npc, int i)
+    {
+        float homeZ = World3D.HomeZ + 0.5f;
+        float z = npc.friendly
+            ? Math.Clamp(homeZ + (Hash01(i, 7) * 3f - 1.5f), MinZ, World3D.Depth - MinZ)
+            : Math.Clamp(homeZ + (Hash01(i, 9) * 8f - 4f), MinZ, World3D.Depth - MinZ);
+        s.Active = true;
+        s.Pos = new Vector3(npc.Center.X / 16f, -npc.Bottom.Y / 16f, z);
+        s.Vel = Vector3.Zero;
+        float yaw = (Hash01(i, 360) - 0.5f) * MathHelper.TwoPi;
+        s.Yaw = yaw;
+        s.WanderYaw = yaw;
+        s.TurnSpeed = (Hash01(i, 2) < 0.5f ? -1f : 1f) * (0.25f + Hash01(i, 5) * 0.35f);
+        s.OnGround = false;
+        s.ActionTimer = Hash01(i, 10);
+        s.PauseTimer = 0f;
+        s.FlankAngle = (Hash01(i, 11) - 0.5f) * 1.1f;
+        s.HomeX = s.Pos.X;
+    }
+
+    private static void SyncBack(NPC npc, MobState s)
+    {
+        npc.Bottom = new Vector2(s.Pos.X * 16f, -s.Pos.Y * 16f);
+        npc.velocity = new Vector2(s.Vel.X * (16f / 60f), -s.Vel.Y * (16f / 60f));
+        float headingX = -MathF.Sin(s.Yaw);
+        if (MathF.Abs(headingX) > 0.1f)
+        {
+            npc.direction = headingX >= 0f ? 1 : -1;
+            npc.spriteDirection = npc.direction;
+        }
+    }
+
+    private static bool IsFlyer(NPC npc)
+        => npc.noGravity || npc.aiStyle == NPCAIStyleID.DemonEye || npc.aiStyle == NPCAIStyleID.Flying
+            || npc.aiStyle == NPCAIStyleID.Bat || npc.aiStyle == NPCAIStyleID.FlyingFish;
+
+    // Ground archetypes return (targetYaw, speed, turnRate, driveHorizontal).
+    // driveHorizontal only applies while grounded; hops/jumps set Vel.Y here.
+    private static (float, float, float, bool) SteerGround(ref MobState s, NPC npc, Player3D player, float dt)
+    {
+        float dx = player.Position.X - s.Pos.X;
+        float dz = player.Position.Z - s.Pos.Z;
+        float distH = MathF.Sqrt(dx * dx + dz * dz);
+
+        if (npc.townNPC)
+            return SteerTown(ref s, npc, player, dt, dx, dz, distH);
+        if (npc.aiStyle == NPCAIStyleID.Slime)
+            return SteerSlime(ref s, player, dt, dx, dz, distH);
+        if (npc.friendly)
+            return SteerCritter(ref s, npc, player, dt, dx, dz, distH);
+        return SteerFighter(ref s, npc, player, dt, dx, dz, distH);
+    }
+
+    private static (float, float, float, bool) SteerSlime(ref MobState s, Player3D player, float dt, float dx, float dz, float distH)
+    {
+        if (!s.OnGround)
+            return (s.Yaw, 0f, 0f, false); // airborne: keep hop velocity, gravity only
+
+        s.ActionTimer -= dt;
+        float desired = s.WanderYaw;
+        if (distH < 24f && distH > 0.01f)
+            desired = YawFromVector(dx, dz) + s.FlankAngle * 0.5f;
+        else
+        {
+            s.WanderYaw += s.TurnSpeed * dt;
+            desired = s.WanderYaw;
+        }
+        TurnToward(ref s.Yaw, desired, 2.5f, dt);
+        if (s.ActionTimer > 0f)
+            return (s.Yaw, 0f, 0f, false); // waiting, turning gently
+
+        // Hop! Higher if an obstacle is directly ahead.
+        bool obstacle = World3D.IsSolid((int)MathF.Floor(s.Pos.X - MathF.Sin(s.Yaw) * 1.2f),
+            -(int)MathF.Floor(s.Pos.Y + 0.5f) - 1,
+            (int)MathF.Floor(s.Pos.Z - MathF.Cos(s.Yaw) * 1.2f));
+        s.Vel.Y = obstacle ? 13.5f : 9.5f + Main.rand.NextFloat() * 4f; // 9.5..13.5
+        s.OnGround = false;
+        s.ActionTimer = 0.9f + Main.rand.NextFloat() * 1.2f; // 0.9..2.1s wait
+        return (s.Yaw, 4.2f + Main.rand.NextFloat() * 2.6f, 0f, true); // 4.2..6.8 tiles/s
+    }
+
+    private static (float, float, float, bool) SteerFighter(ref MobState s, NPC npc, Player3D player, float dt, float dx, float dz, float distH)
+    {
+        if (s.ActionTimer > 0f)
+            s.ActionTimer -= dt;
+
+        if (distH <= 26f)
+        {
+            float flank = distH <= 4f ? 0f : s.FlankAngle * Math.Clamp((distH - 4f) / 4f, 0f, 1f);
+            float target = YawFromVector(dx, dz) + flank;
+            if (s.OnGround && s.ActionTimer <= 0f &&
+                (PlayerHigher(player, s) || TallWallAhead(ref s)))
+            {
+                s.Vel.Y = 10.5f;
+                s.OnGround = false;
+                s.ActionTimer = 0.7f;
+            }
+            return (target, 3.2f + Hash01(npc.whoAmI, 7) * 2.3f, 3.5f, true);
+        }
+
+        // Wander: curved patrol, occasional pauses, avoid walls and drops.
+        if (s.PauseTimer > 0f)
+        {
+            s.PauseTimer -= dt;
+            return (s.Yaw, 0f, 0f, false);
+        }
+        if (s.ActionTimer <= 0f)
+        {
+            s.TurnSpeed = (Main.rand.NextBool() ? -1f : 1f) * (0.3f + Main.rand.NextFloat() * 0.4f);
+            s.ActionTimer = 4f + Main.rand.NextFloat() * 5f;
+            if (Main.rand.NextFloat() < 0.3f)
+                s.PauseTimer = 1.0f + Main.rand.NextFloat() * 1.5f;
+        }
+        else
+            s.ActionTimer -= dt;
+        s.WanderYaw += s.TurnSpeed * dt;
+        if (ProbeBlocked(ref s))
+            s.WanderYaw += MathF.Sign(s.TurnSpeed == 0f ? 1f : s.TurnSpeed) * 2.4f * dt;
+        return (s.WanderYaw, 1.8f + Hash01(npc.whoAmI, 7) * 0.8f, 2.0f, true);
+    }
+
+    private static (float, float, float, bool) SteerTown(ref MobState s, NPC npc, Player3D player, float dt, float dx, float dz, float distH)
+    {
+        if (s.PauseTimer > 0f)
+        {
+            s.PauseTimer -= dt;
+            if (distH < 6f && distH > 0.01f)
+                return (YawFromVector(dx, dz), 0f, 2.5f, false); // face the player while resting
+            return (s.Yaw, 0f, 0f, false);
+        }
+        if (s.ActionTimer <= 0f)
+        {
+            s.TurnSpeed = (Main.rand.NextBool() ? -1f : 1f) * (0.2f + Main.rand.NextFloat() * 0.3f);
+            s.ActionTimer = 5f + Main.rand.NextFloat() * 6f;
+            if (Main.rand.NextFloat() < 0.4f)
+                s.PauseTimer = 1.5f + Main.rand.NextFloat() * 2.5f; // 1.5..4s stop
+        }
+        else
+            s.ActionTimer -= dt;
+
+        float target = s.WanderYaw;
+        if (MathF.Abs(s.Pos.X - s.HomeX) > 12f)
+            target = YawFromVector(s.HomeX - s.Pos.X, 0f); // curve gently back home
+        else
+        {
+            s.WanderYaw += s.TurnSpeed * dt;
+            target = s.WanderYaw;
+        }
+        if (ProbeBlocked(ref s))
+            s.WanderYaw += MathF.Sign(s.TurnSpeed == 0f ? 1f : s.TurnSpeed) * 2.4f * dt;
+        return (target, 1.2f + Hash01(npc.whoAmI, 7) * 0.8f, 2.0f, true);
+    }
+
+    private static (float, float, float, bool) SteerCritter(ref MobState s, NPC npc, Player3D player, float dt, float dx, float dz, float distH)
+    {
+        // Dart away in a curved arc if a hostile mob is right next to them.
+        for (int j = 0; j < Main.npc.Length; j++)
+        {
+            NPC other = Main.npc[j];
+            if (j == npc.whoAmI || !other.active || other.friendly || other.lifeMax <= 5)
+                continue;
+            float ox = other.Center.X / 16f - s.Pos.X;
+            float oz = GetZ(other) - s.Pos.Z;
+            if (ox * ox + oz * oz < 3.5f * 3.5f && (ox != 0f || oz != 0f))
+            {
+                float away = YawFromVector(-ox, -oz) + 0.6f;
+                if (s.OnGround && s.ActionTimer <= 0f)
+                {
+                    s.Vel.Y = 6.5f + Main.rand.NextFloat() * 2f;
+                    s.OnGround = false;
+                    s.ActionTimer = 1.5f + Main.rand.NextFloat() * 2f;
+                    return (away, 4.5f, 6f, true);
+                }
+                return (away, 4.5f, 6f, true);
+            }
+        }
+
+        if (!s.OnGround)
+            return (s.Yaw, 0f, 0f, false);
+
+        if (s.ActionTimer <= 0f)
+        {
+            // Playful little hop across X and Z.
+            s.Vel.Y = 6.5f + Main.rand.NextFloat() * 2f;
+            s.OnGround = false;
+            s.ActionTimer = 2f + Main.rand.NextFloat() * 3f;
+            s.WanderYaw += (Main.rand.NextBool() ? -1f : 1f) * (0.5f + Main.rand.NextFloat() * 0.5f);
+            return (s.WanderYaw, 2.5f + Main.rand.NextFloat() * 1.5f, 4f, true);
+        }
+        s.ActionTimer -= dt;
+        s.WanderYaw += s.TurnSpeed * dt;
+        if (ProbeBlocked(ref s))
+            s.WanderYaw += MathF.Sign(s.TurnSpeed == 0f ? 1f : s.TurnSpeed) * 2.4f * dt;
+        return (s.WanderYaw, 1.8f + Hash01(npc.whoAmI, 7) * 1.2f, 2.5f, true);
+    }
+
+    private static void SteerFlyer(ref MobState s, NPC npc, Player3D player, float dt)
+    {
+        Vector3 center = s.Pos + new Vector3(0f, Math.Max(0.5f, npc.height / 32f), 0f);
+        Vector3 eye = player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+        float phase = _wanderTime * 2.2f + npc.whoAmI * 1.37f;
+        Vector3 desiredPoint;
+        float speed;
+
+        if (!npc.friendly)
+        {
+            // Swooping, banking pursuit: orbit/diving sine offset around the eye.
+            Vector3 toPlayer = eye - center;
+            float horiz = MathF.Sqrt(toPlayer.X * toPlayer.X + toPlayer.Z * toPlayer.Z);
+            Vector3 right = horiz > 0.01f
+                ? new Vector3(toPlayer.Z / horiz, 0f, -toPlayer.X / horiz)
+                : Vector3.UnitX;
+            desiredPoint = eye + right * (MathF.Sin(phase) * 1.5f) + new Vector3(0f, MathF.Sin(phase * 1.3f) * 0.5f, 0f);
+            speed = 6.5f;
+        }
+        else if (Vector3.DistanceSquared(center, eye) < 144f) // within 12 tiles
+        {
+            // Friendly flutter: gentle loops around the player.
+            desiredPoint = eye + new Vector3(MathF.Sin(phase * 0.8f) * 2.5f, 1.0f + MathF.Sin(phase) * 0.4f,
+                MathF.Cos(phase * 0.8f) * 2.5f);
+            speed = 3.2f;
+        }
+        else
+        {
+            // Free flutter: curved wander at current altitude, zero-mean bob.
+            s.WanderYaw += s.TurnSpeed * dt;
+            desiredPoint = center + new Vector3(-MathF.Sin(s.WanderYaw), 0f, -MathF.Cos(s.WanderYaw)) * 6f
+                + new Vector3(0f, MathF.Sin(phase) * 1.2f, 0f);
+            speed = 3.0f;
+        }
+
+        Vector3 dir = desiredPoint - center;
+        if (dir.LengthSquared() > 0.0001f)
+        {
+            dir.Normalize();
+            s.Vel = Vector3.Lerp(s.Vel, dir * speed, Math.Min(1f, 3.5f * dt));
+        }
+
+        // Softly steer away from solid tiles unless the mob ignores collision.
+        if (!npc.noTileCollide)
+        {
+            float px = s.Pos.X - MathF.Sin(s.Yaw) * 1.2f;
+            float pz = s.Pos.Z - MathF.Cos(s.Yaw) * 1.2f;
+            if (World3D.IsSolid((int)MathF.Floor(px), -(int)MathF.Floor(s.Pos.Y) - 1, (int)MathF.Floor(pz)))
+            {
+                Vector3 side = new Vector3(MathF.Cos(s.Yaw), 0f, -MathF.Sin(s.Yaw));
+                s.Vel = Vector3.Lerp(s.Vel, Vector3.Up * 2.5f + side * 3f, Math.Min(1f, 6f * dt));
+            }
+        }
+
+        if (MathF.Abs(s.Vel.X) > 0.5f || MathF.Abs(s.Vel.Z) > 0.5f)
+            TurnToward(ref s.Yaw, YawFromVector(s.Vel.X, s.Vel.Z), 5f, dt);
+    }
+
+    // Wall taller than 1 block directly ahead (feet+1.5 probe), or player higher up.
+    private static bool TallWallAhead(ref MobState s)
+    {
+        float px = s.Pos.X - MathF.Sin(s.Yaw) * 1.2f;
+        float pz = s.Pos.Z - MathF.Cos(s.Yaw) * 1.2f;
+        return World3D.IsSolid((int)MathF.Floor(px), -(int)MathF.Floor(s.Pos.Y + 1.5f) - 1, (int)MathF.Floor(pz));
+    }
+
+    private static bool PlayerHigher(Player3D player, MobState s) => player.Position.Y - s.Pos.Y > 1.5f;
+
+    // Wall >= 2 high or a drop of >3 tiles directly ahead.
+    private static bool ProbeBlocked(ref MobState s)
+    {
+        float px = s.Pos.X - MathF.Sin(s.Yaw) * 1.2f;
+        float pz = s.Pos.Z - MathF.Cos(s.Yaw) * 1.2f;
+        int tx = (int)MathF.Floor(px);
+        int iz = (int)MathF.Floor(pz);
+        if (World3D.IsSolid(tx, -(int)MathF.Floor(s.Pos.Y + 1.5f) - 1, iz))
+            return true;
+        int feet = (int)MathF.Floor(s.Pos.Y);
+        for (int d = 1; d <= 3; d++)
+        {
+            int iy = feet - d;
+            if (World3D.IsSolid(tx, -iy - 1, iz) || World3D.TryGetPlatformType(tx, -iy - 1, iz, out _))
+                return false;
+        }
+        return true;
+    }
+
+    // One-way platform landing: snap feet to the highest platform top crossed
+    // while falling, only if already at or above it.
+    private static void TryLandOnPlatform(ref MobState s, float prevY, float halfW)
+    {
+        int x0 = (int)MathF.Floor(s.Pos.X - halfW);
+        int x1 = (int)MathF.Floor(s.Pos.X + halfW - Eps);
+        int z0 = (int)MathF.Floor(s.Pos.Z - halfW);
+        int z1 = (int)MathF.Floor(s.Pos.Z + halfW - Eps);
+        int iyTop = (int)MathF.Floor(prevY);
+        int iyBot = (int)MathF.Floor(s.Pos.Y);
+        float bestTop = float.MinValue;
+        for (int ix = x0; ix <= x1; ix++)
+        for (int iy = iyBot; iy <= iyTop; iy++)
+        for (int iz = z0; iz <= z1; iz++)
+        {
+            if (!World3D.TryGetPlatformType(ix, -iy - 1, iz, out _))
+                continue;
+            float top = iy + 1f;
+            if (prevY >= top - 0.1f && s.Pos.Y < top && top > bestTop)
+                bestTop = top;
+        }
+        if (bestTop > float.MinValue)
+        {
+            s.Pos.Y = bestTop;
+            s.Vel.Y = 0f;
+            s.OnGround = true;
+        }
+    }
+
+    private static bool AabbHitsSolid(ref MobState s, float halfW, float height,
+        out int minIx, out int maxIx, out int minIy, out int maxIy, out int minIz, out int maxIz)
+    {
+        minIx = int.MaxValue; maxIx = int.MinValue;
+        minIy = int.MaxValue; maxIy = int.MinValue;
+        minIz = int.MaxValue; maxIz = int.MinValue;
+        int x0 = (int)MathF.Floor(s.Pos.X - halfW);
+        int x1 = (int)MathF.Floor(s.Pos.X + halfW - Eps);
+        int y0 = (int)MathF.Floor(s.Pos.Y);
+        int y1 = (int)MathF.Floor(s.Pos.Y + height - Eps);
+        int z0 = (int)MathF.Floor(s.Pos.Z - halfW);
+        int z1 = (int)MathF.Floor(s.Pos.Z + halfW - Eps);
+        bool hit = false;
+        for (int ix = x0; ix <= x1; ix++)
+        for (int iy = y0; iy <= y1; iy++)
+        for (int iz = z0; iz <= z1; iz++)
+        {
+            if (!World3D.IsSolid(ix, -iy - 1, iz))
+                continue;
+            hit = true;
+            if (ix < minIx) minIx = ix;
+            if (ix > maxIx) maxIx = ix;
+            if (iy < minIy) minIy = iy;
+            if (iy > maxIy) maxIy = iy;
+            if (iz < minIz) minIz = iz;
+            if (iz > maxIz) maxIz = iz;
+        }
+        return hit;
+    }
+
+    private static void MoveAxis(ref MobState s, ref float velocity, float dt, int axis,
+        float halfW, float height, bool wasOnGround, bool allowStep)
+    {
+        if (velocity == 0f && axis != 1)
+            return;
+        float prevY = s.Pos.Y;
+        switch (axis)
+        {
+            case 0: s.Pos.X += velocity * dt; break;
+            case 2: s.Pos.Z += velocity * dt; break;
+            case 1: s.Pos.Y += velocity * dt; break;
+        }
+        if (!AabbHitsSolid(ref s, halfW, height, out int minIx, out int maxIx, out int minIy, out int maxIy, out int minIz, out int maxIz))
+        {
+            if (axis == 1)
+                s.OnGround = false;
+            return;
+        }
+        // 1-block auto step-up for grounded walkers.
+        if ((axis == 0 || axis == 2) && wasOnGround && allowStep)
+        {
+            float baseY = s.Pos.Y;
+            s.Pos.Y = baseY + 1.01f;
+            bool clear = !AabbHitsSolid(ref s, halfW, height, out _, out _, out _, out _, out _, out _);
+            s.Pos.Y = clear ? MathF.Floor(baseY) + 1f : baseY;
+            if (clear)
+                return;
+        }
+        switch (axis)
+        {
+            case 0:
+                if (velocity > 0f) s.Pos.X = minIx - halfW - Skin;
+                else if (velocity < 0f) s.Pos.X = maxIx + 1f + halfW + Skin;
+                velocity = 0f;
+                break;
+            case 2:
+                if (velocity > 0f) s.Pos.Z = minIz - halfW - Skin;
+                else if (velocity < 0f) s.Pos.Z = maxIz + 1f + halfW + Skin;
+                velocity = 0f;
+                break;
+            case 1:
+                if (velocity > 0f)
+                {
+                    s.Pos.Y = minIy - height;
+                    s.OnGround = false;
+                }
+                else if (velocity < 0f)
+                {
+                    float landingY = maxIy + 1f;
+                    if (landingY > prevY + 0.5f)
+                    {
+                        // Side voxel still overlapping (same wall-climb
+                        // teleport as Player3D): reject, do not snap up.
+                        s.Pos.Y = prevY;
+                        s.OnGround = false;
+                    }
+                    else
+                    {
+                        s.Pos.Y = landingY;
+                        s.OnGround = true;
+                    }
+                }
+                velocity = 0f;
+                break;
+        }
+    }
+
+    private static float YawFromVector(float dx, float dz) => MathF.Atan2(-dx, -dz);
+
+    private static void TurnToward(ref float yaw, float target, float rate, float dt)
+    {
+        if (rate <= 0f || dt <= 0f)
+            return;
+        float delta = target - yaw;
+        while (delta > MathF.PI) delta -= MathHelper.TwoPi;
+        while (delta < -MathF.PI) delta += MathHelper.TwoPi;
+        delta = Math.Clamp(delta, -rate * dt, rate * dt);
+        yaw += delta;
+        while (yaw > MathF.PI) yaw -= MathHelper.TwoPi;
+        while (yaw < -MathF.PI) yaw += MathHelper.TwoPi;
+    }
+
+    // Deterministic per-NPC value in [0, 1) with no allocation.
+    private static float Hash01(int i, int buckets)
+        => ((uint)i * 2654435761u % (uint)buckets) / (float)buckets;
+}
+
+public class Enemy3DGlobalNPC : GlobalNPC
+{
+    public override bool PreAI(NPC npc)
+    {
+        // Stop vanilla 2D straight-line AI; our 3D physics drives the mob.
+        // FindFrame still runs from synced npc.velocity / direction.
+        if (TerrariumSystem.Active3D && Enemy3D.IsControlling(npc))
+            return false;
+        return true;
+    }
+
+    public override bool CanHitPlayer(NPC npc, Player target, ref int cooldownSlot)
+    {
+        if (TerrariumSystem.Active3D && Enemy3D.IsControlling(npc) && target == Main.LocalPlayer)
+        {
+            float dz = MathF.Abs(Enemy3D.GetZ(npc) - TerrariumSystem.Player.Position.Z);
+            if (dz > 1.35f)
+                return false; // different Z layer: dodge by sidestepping
+        }
+        return true;
+    }
+}

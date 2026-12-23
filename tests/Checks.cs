@@ -22,6 +22,10 @@ public static class Checks
         ("packaging", Packaging),
         ("bench-fill", BenchFill),
         ("bench-crater", BenchCrater),
+        ("craft-stations", CraftingChecks.Stations),
+        ("craft-legacy", CraftingChecks.LegacyProps),
+        ("craft-mining", CraftingChecks.Mining),
+        ("craft-hidden-player", CraftingChecks.HiddenPlayerStaysPut),
     };
 
     private const int ChunkW = 18, ChunkH = 34;

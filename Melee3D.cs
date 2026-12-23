@@ -22,6 +22,7 @@ public static class Melee3D
         public Vector3 Pos, Aim, Right, Up, Velocity;
         public Color Tint;
         public bool Returning, Triggered;
+        public int HitCount;
         public readonly float[] NextHit = new float[Main.maxNPCs];
     }
 
@@ -77,6 +78,7 @@ public static class Melee3D
             case ItemID.Starfury or ItemID.EnchantedSword or ItemID.IceBlade or ItemID.BladeofGrass
                 or ItemID.FieryGreatsword or ItemID.NightsEdge or ItemID.LightsBane
                 or ItemID.BloodButcherer or ItemID.Muramasa: return Kind.Slash;
+            case ItemID.TerraBlade: return Kind.Slash;
         }
         return item.useStyle switch
         {
@@ -91,6 +93,7 @@ public static class Melee3D
     private static Color Palette(int type) => type switch
     {
         ItemID.Starfury => new Color(255, 113, 195),
+        ItemID.TerraBlade => new Color(72, 255, 130),
         ItemID.IceBlade or ItemID.IceBoomerang => new Color(143, 224, 255),
         ItemID.EnchantedSword or ItemID.EnchantedBoomerang => new Color(49, 255, 235),
         ItemID.BladeofGrass or ItemID.ThornChakram => new Color(111, 247, 57),
@@ -138,6 +141,7 @@ public static class Melee3D
         e.Side = _side;
         e.Tint = Palette(type);
         e.Returning = e.Triggered = false;
+        e.HitCount = 0;
         e.Reach = 1;
         if (kind != Kind.Burst) Array.Clear(e.NextHit);
         return e;
@@ -218,7 +222,8 @@ public static class Melee3D
             Kind.Chop => 3.2f,
             Kind.Jab => 3.65f,
             Kind.Spear => 6.8f,
-            _ => item.type is ItemID.FieryGreatsword or ItemID.NightsEdge ? 5.1f :
+            _ => item.type == ItemID.TerraBlade ? 5.4f :
+                item.type is ItemID.FieryGreatsword or ItemID.NightsEdge ? 5.1f :
                 Math.Clamp(2.4f + item.width * .035f, 3f, 4.45f)
         } * item.scale;
         if (kind == Kind.Chop)
@@ -237,6 +242,7 @@ public static class Melee3D
         cooldown = Math.Clamp(item.useAnimation / 60f, .14f, .55f);
         if (kind == Kind.Jab) cooldown = Math.Clamp(item.useTime / 70f, .12f, .24f);
         if (item.type == ItemID.Muramasa) cooldown *= .8f;
+        if (item.type == ItemID.TerraBlade) cooldown *= .7f;
         if (kind is Kind.Flail or Kind.Boomerang) cooldown = Math.Max(cooldown, .47f);
         _side = -_side;
         int damage = Math.Max(1, local.GetWeaponDamage(item));
@@ -278,6 +284,12 @@ public static class Melee3D
                     wave.Side = i;
                     wave.Velocity = aim * 13 + swing.Right * (i * 2.5f);
                 }
+                break;
+            case ItemID.TerraBlade:
+                var terraWave = Attack(Kind.Wave, hand, aim, .52f, 1);
+                terraWave.Damage = 1;
+                terraWave.Velocity = aim * 30f;
+                WeaponVfx3D.SpawnTerraWave(hand, aim, 30f);
                 break;
         }
         SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
@@ -367,6 +379,11 @@ public static class Melee3D
             if (e.NextHit[i] > e.Age || !Enemy(n) || !Contact(n, a, b, radius, out Vector3 point)) continue;
             if ((e.Kind is Kind.Chop or Kind.Slash or Kind.Jab or Kind.Spear) &&
                 Vector3.Dot(Center(n) - a, e.Aim) <= 0) continue;
+            if (e.Kind == Kind.Wave && e.Type == ItemID.TerraBlade)
+            {
+                if (e.HitCount >= 3) continue;
+                e.HitCount++;
+            }
             e.NextHit[i] = e.Kind switch
             {
                 Kind.Spore => e.Age + .55f,

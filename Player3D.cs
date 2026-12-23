@@ -1,6 +1,7 @@
 using System;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 
 namespace Terrarium3D;
 
@@ -67,7 +68,8 @@ public class Player3D
         else
             TurnFacingToward(Yaw, dt);
 
-        float speed = sprint ? SprintSpeed : WalkSpeed;
+        float speed = SandboxHooks.FlyMode ? 18f
+            : (sprint && (TerrariumConfig.Instance?.AllowSprint ?? true) ? SprintSpeed : WalkSpeed);
         Velocity.X = wish.X * speed;
         Velocity.Z = wish.Z * speed;
 
@@ -78,19 +80,37 @@ public class Player3D
         _stepCooldown = MathF.Max(0f, _stepCooldown - dt);
         _steppedThisTick = false;
 
-        if (jump && _coyoteTimer > 0f)
+        if (SandboxHooks.FlyMode)
         {
-            Velocity.Y = JumpSpeed;
-            OnGround = false;
-            _coyoteTimer = 0f;
+            Velocity.Y = jump ? 12f : dropThrough ? -12f : 0f;
         }
-        else if (!jump && Velocity.Y > 9.5f)
+        else if (IsTouchingRope())
         {
-            // Variable jump height (tap = short hop, hold Space = full ~6.2 block Terraria leap).
-            Velocity.Y = MathF.Max(9.5f, Velocity.Y - Gravity * 1.4f * dt);
+            if (jump)
+                Velocity.Y = 7.5f;
+            else if (dropThrough || forwardInput < 0f)
+                Velocity.Y = -7.5f;
+            else if (forwardInput > 0f && Pitch > 0.45f)
+                Velocity.Y = 7.5f;
+            else
+                Velocity.Y = 0f;
         }
+        else
+        {
+            if (jump && _coyoteTimer > 0f)
+            {
+                Velocity.Y = JumpSpeed;
+                OnGround = false;
+                _coyoteTimer = 0f;
+            }
+            else if (!jump && Velocity.Y > 9.5f)
+            {
+                // Variable jump height (tap = short hop, hold Space = full ~6.2 block Terraria leap).
+                Velocity.Y = MathF.Max(9.5f, Velocity.Y - Gravity * 1.4f * dt);
+            }
 
-        Velocity.Y -= Gravity * dt;
+            Velocity.Y -= Gravity * dt;
+        }
 
         float prevY = Position.Y;
         bool wasOnGround = OnGround;
@@ -121,7 +141,8 @@ public class Player3D
         if (wish.Length() > 0.05f)
             TurnFacingToward(MathF.Atan2(-wish.X, -wish.Z), dt);
 
-        float speed = sprint ? SprintSpeed : WalkSpeed;
+        float speed = SandboxHooks.FlyMode ? 18f
+            : (sprint && (TerrariumConfig.Instance?.AllowSprint ?? true) ? SprintSpeed : WalkSpeed);
         Velocity.X = wish.X * speed;
         Velocity.Z = wish.Z * speed;
 
@@ -132,19 +153,39 @@ public class Player3D
         _stepCooldown = MathF.Max(0f, _stepCooldown - dt);
         _steppedThisTick = false;
 
-        if (jump && _coyoteTimer > 0f)
+        if (SandboxHooks.FlyMode)
         {
-            Velocity.Y = JumpSpeed;
-            OnGround = false;
-            _coyoteTimer = 0f;
+            Velocity.Y = jump ? 12f : dropThrough ? -12f : 0f;
         }
-        else if (!jump && Velocity.Y > 9.5f)
+        else if (IsTouchingRope())
         {
-            // Variable jump height (tap = short hop, hold Space = full ~6.2 block Terraria leap).
-            Velocity.Y = MathF.Max(9.5f, Velocity.Y - Gravity * 1.4f * dt);
+            // In Diorama, W/S move into/out of Z, so climbing uses Space or
+            // looking up while moving into the screen (W); S/dropThrough slides down.
+            if (jump)
+                Velocity.Y = 7.5f;
+            else if (dropThrough || moveZ > 0f)
+                Velocity.Y = -7.5f;
+            else if (moveZ < 0f && Pitch > 0.45f)
+                Velocity.Y = 7.5f;
+            else
+                Velocity.Y = 0f;
         }
+        else
+        {
+            if (jump && _coyoteTimer > 0f)
+            {
+                Velocity.Y = JumpSpeed;
+                OnGround = false;
+                _coyoteTimer = 0f;
+            }
+            else if (!jump && Velocity.Y > 9.5f)
+            {
+                // Variable jump height (tap = short hop, hold Space = full ~6.2 block Terraria leap).
+                Velocity.Y = MathF.Max(9.5f, Velocity.Y - Gravity * 1.4f * dt);
+            }
 
-        Velocity.Y -= Gravity * dt;
+            Velocity.Y -= Gravity * dt;
+        }
 
         float prevY = Position.Y;
         bool wasOnGround = OnGround;
@@ -360,6 +401,35 @@ public class Player3D
                 Velocity.Y = 0f;
                 break;
         }
+    }
+
+    // True when a rope tile overlaps the player AABB on X/Y and sits on the
+    // same 3D layer as the player (within 0.85 tiles of the prop's Z).
+    public bool IsTouchingRope()
+    {
+        int x0 = (int)MathF.Floor(Position.X - HalfWidth);
+        int x1 = (int)MathF.Floor(Position.X + HalfWidth - Eps);
+        int y0 = (int)MathF.Floor(Position.Y);
+        int y1 = (int)MathF.Floor(Position.Y + Height - Eps);
+        int z0 = (int)MathF.Floor(Position.Z - HalfWidth);
+        int z1 = (int)MathF.Floor(Position.Z + HalfWidth - Eps);
+        for (int ix = x0; ix <= x1; ix++)
+        for (int iy = y0; iy <= y1; iy++)
+        for (int iz = z0; iz <= z1; iz++)
+        {
+            int ty = -iy - 1;
+            if (ty < 0 || ty >= Main.maxTilesY || ix < 0 || ix >= Main.maxTilesX)
+                continue;
+            Tile tile = Main.tile[ix, ty];
+            if (!tile.HasTile)
+                continue;
+            ushort tt = tile.TileType;
+            if (tt is not (TileID.Rope or TileID.SilkRope or TileID.VineRope or TileID.WebRope or TileID.MysticSnakeRope))
+                continue;
+            if (MathF.Abs(Position.Z - World3D.GetPropZ(ix, ty, tt)) <= 0.85f)
+                return true;
+        }
+        return false;
     }
 
     public bool CanPlaceAt(int tx, int ty, int z)

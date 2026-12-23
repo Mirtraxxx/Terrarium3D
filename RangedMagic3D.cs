@@ -30,6 +30,7 @@ public static class RangedMagic3D
     private static readonly VertexPositionColor[] Mesh = new VertexPositionColor[16384];
     private static int _count;
     private static Vector3 _cameraRight, _cameraUp, _cameraBack;
+    private static float _prismManaTimer, _prismHitTimer;
 
     static RangedMagic3D()
     {
@@ -159,13 +160,24 @@ public static class RangedMagic3D
         var p = Pool[index];
         Pool[index].Active = false;
         Pool[index].Kind = Kind.None;
-        SpawnBurst(pos, p.Tint, 3.2f, .4f);
+        bool isBomb = p.Type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb
+            or ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite;
+        bool isDynamite = p.Type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite;
+        float blast = isDynamite ? 4.2f : 3.2f;
+        SpawnBurst(pos, p.Tint, blast, .45f);
         SoundEngine.PlaySound(SoundID.Item14, new Vector2(pos.X, -pos.Y) * 16);
         AddLightAt(pos, p.Tint);
+        if (isBomb)
+        {
+            int cx = (int)MathF.Floor(pos.X);
+            int cy = -(int)MathF.Floor(pos.Y) - 1;
+            int cz = (int)MathF.Floor(pos.Z);
+            World3D.CarveSphereCrater(cx, cy, cz, isDynamite ? 5.6f : 3.4f);
+        }
         for (int i = 0; i < Main.maxNPCs; i++)
         {
             NPC n = Main.npc[i];
-            if (Enemy(n) && Contact(n, pos, pos, 3.2f, out _))
+            if (Enemy(n) && Contact(n, pos, pos, blast, out _))
                 Damage(local, p, n, Enemy3D.GetWorldCenter(n));
         }
     }
@@ -204,6 +216,7 @@ public static class RangedMagic3D
         if (item == null || item.IsAir || item.damage <= 0) return false;
         if (item.pick > 0 || item.axe > 0 || item.hammer > 0) return false;
         if (item.CountsAsClass(DamageClass.Melee) || item.CountsAsClass(DamageClass.Summon)) return false;
+        if (item.type == ItemID.LastPrism) return false; // channeled in UpdateChanneling
 
         Vector3 aim = Unit(aimDir, Facing(player));
         Vector3 origin = player.Position + Vector3.Up * 1.48f + aim * .5f;
@@ -211,6 +224,22 @@ public static class RangedMagic3D
         int crit = local.GetWeaponCrit(item);
         float knock = item.knockBack;
 
+        if (item.type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb
+            or ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite)
+        {
+            if (item.stack <= 0) return false;
+            cooldown = Math.Clamp(item.useAnimation / 60f, .12f, .4f);
+            SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
+            bool sticky = item.type is ItemID.StickyBomb or ItemID.StickyDynamite;
+            Color bombTint = item.type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite
+                ? new Color(255, 180, 60) : new Color(200, 180, 120);
+            // Bounces == 0 marks sticky (stops on first solid); otherwise bounces.
+            Spawn(Kind.Grenade, item.type, origin, aim * 16f, 2.3f,
+                damage, crit, knock, bombTint, 24f, .6f, 0, sticky ? 0 : 1, 0);
+            item.stack--;
+            if (item.stack <= 0) item.TurnToAir();
+            return true;
+        }
         if (item.CountsAsClass(DamageClass.Magic))
         {
             if (!local.CheckMana(item, pay: true))
@@ -265,6 +294,60 @@ public static class RangedMagic3D
                 }
             }
             if (ammo == null) { cooldown = .2f; return true; }
+            if (item.type == ItemID.DaedalusStormbow)
+            {
+                // Only arrow ammo counts; find one even if it isn't the bow's default ammo.
+                Item arrow = null;
+                for (int slot = 54; slot <= 57 && slot < local.inventory.Length && arrow == null; slot++)
+                {
+                    var c = local.inventory[slot];
+                    if (c != null && !c.IsAir && c.stack > 0 && IsArrowType(c.type)) arrow = c;
+                }
+                if (arrow == null)
+                {
+                    for (int slot = 0; slot <= 49 && slot < local.inventory.Length && arrow == null; slot++)
+                    {
+                        var c = local.inventory[slot];
+                        if (c != null && !c.IsAir && c.stack > 0 && IsArrowType(c.type)) arrow = c;
+                    }
+                }
+                if (arrow == null) { cooldown = .2f; return true; }
+                Vector3 targetPos = eye + aim * 18f;
+                for (float d = 1f; d <= 38f; d += .5f)
+                {
+                    if (Solid(eye + aim * d)) { targetPos = eye + aim * d; break; }
+                }
+                Vector3 skyOrigin = targetPos + new Vector3(0f, 22f, 0f);
+                Color arrowTint = arrow.type switch
+                {
+                    ItemID.FlamingArrow => new Color(255, 140, 40),
+                    ItemID.FrostburnArrow => new Color(120, 220, 255),
+                    ItemID.JestersArrow => new Color(255, 255, 220),
+                    ItemID.HolyArrow => new Color(255, 255, 230),
+                    _ => new Color(230, 220, 190)
+                };
+                int arrowBuff = arrow.type switch
+                {
+                    ItemID.FlamingArrow => BuffID.OnFire,
+                    ItemID.FrostburnArrow => BuffID.Frostburn,
+                    _ => 0
+                };
+                cooldown = FireCooldown(item);
+                SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
+                for (int i = 0; i < 4; i++)
+                {
+                    Vector3 spread = new Vector3((i - 1.5f) * .7f, 0f, ((i % 2) * 2 - 1) * .7f);
+                    Vector3 start = targetPos + new Vector3(spread.X, 22f, spread.Z);
+                    Vector3 dir = Unit(targetPos - start, Vector3.Down);
+                    float travel = (targetPos - start).Length();
+                    Spawn(Kind.Arrow, arrow.type, start, dir * 38f, Math.Max(.1f, travel / 38f),
+                        damage + arrow.damage, crit, knock, arrowTint, 0f, .5f, 0, 0, arrowBuff);
+                }
+                WeaponVfx3D.SpawnDaedalusVolley(skyOrigin, targetPos, Unit(targetPos - skyOrigin, Vector3.Down), arrow.type);
+                arrow.stack--;
+                if (arrow.stack <= 0) arrow.TurnToAir();
+                return true;
+            }
 
             bool isArrow = IsArrowType(ammo.type);
             float speed = Math.Clamp(item.shootSpeed * 2.4f, 22f, 46f);
@@ -295,7 +378,7 @@ public static class RangedMagic3D
             return true;
         }
 
-        if (item.consumable && item.shoot > 0)
+        if (item.consumable && item.shoot != ProjectileID.None)
         {
             if (item.stack <= 0) return false;
             cooldown = Math.Clamp(item.useAnimation / 60f, .12f, .4f);
@@ -317,7 +400,7 @@ public static class RangedMagic3D
             if (IsGrenadeType(item.type))
             {
                 Spawn(Kind.Grenade, item.type, origin, aim * Math.Clamp(item.shootSpeed * 2.4f, 18f, 32f), 2.3f,
-                    damage, crit, knock, tint, 22f, .6f, 0, 0, 0);
+                    damage, crit, knock, tint, 22f, .6f, 0, item.type == ItemID.StickyGrenade ? 0 : 1, 0);
             }
             else
             {
@@ -330,6 +413,68 @@ public static class RangedMagic3D
         }
 
         return false;
+    }
+
+    public static void UpdateChanneling(float dt, Player local, Player3D player, Vector3 eye, Vector3 aimDir, bool leftHeld)
+    {
+        if (local == null || player == null || dt <= 0f)
+            return;
+        Item item = local.HeldItem;
+        if (item == null || item.type != ItemID.LastPrism || !leftHeld || local.dead)
+        {
+            SandboxHooks.LastPrismActive = false;
+            SandboxHooks.LastPrismCharge = MathF.Max(0f, SandboxHooks.LastPrismCharge - dt * 2.5f);
+            _prismManaTimer = 0f;
+            _prismHitTimer = 0f;
+            return;
+        }
+        _prismManaTimer -= dt;
+        if (_prismManaTimer <= 0f)
+        {
+            _prismManaTimer = 0.18f;
+            if (!local.CheckMana(item, pay: true))
+            {
+                SandboxHooks.LastPrismActive = false;
+                SandboxHooks.LastPrismCharge = MathF.Max(0f, SandboxHooks.LastPrismCharge - dt * 2.5f);
+                return;
+            }
+        }
+        SandboxHooks.LastPrismCharge = MathF.Min(1f, SandboxHooks.LastPrismCharge + dt / 1.4f);
+        Vector3 dir = Unit(aimDir, Facing(player));
+        float length = 48f;
+        for (float d = 1f; d <= 48f; d += .5f)
+        {
+            if (Solid(eye + dir * d)) { length = d; break; }
+        }
+        SandboxHooks.LastPrismActive = true;
+        SandboxHooks.LastPrismLength = length;
+        SandboxHooks.LastPrismOrigin = eye + dir * 0.6f - Vector3.Up * 0.25f;
+        SandboxHooks.LastPrismDir = dir;
+        _prismHitTimer -= dt;
+        if (_prismHitTimer <= 0f)
+        {
+            _prismHitTimer = 0.10f;
+            float scale = 0.5f + 1.3f * SandboxHooks.LastPrismCharge; // 0.5x diverging to 1.8x focused
+            int dmg = Math.Max(1, (int)MathF.Round(MathF.Max(1, local.GetWeaponDamage(item)) * scale));
+            int crit = local.GetWeaponCrit(item);
+            Vector3 origin = SandboxHooks.LastPrismOrigin;
+            Vector3 end = origin + dir * length;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC n = Main.npc[i];
+                if (!Enemy(n) || !Contact(n, origin, end, 1.0f, out Vector3 point)) continue;
+                int sign = n.Center.X >= local.Center.X ? 1 : -1;
+                bool isCrit = Main.rand.Next(100) < crit;
+                try { local.ApplyDamageToNPC(n, dmg, item.knockBack, sign, isCrit); }
+                catch { n.SimpleStrikeNPC(dmg, sign, isCrit, item.knockBack); }
+                Enemy3D.ApplyKnockback(n, dir * Math.Clamp(item.knockBack * 1.5f, 2.5f, 10f) + Vector3.Up * 1.5f);
+                if (n.HitSound is { } sound) SoundEngine.PlaySound(sound, n.Center);
+                SpawnBurst(point, new Color(190, 130, 255), .7f, .25f);
+            }
+            for (float d = 1f; d < length; d += 1f)
+                SmashBreakable(origin + dir * d);
+            SoundEngine.PlaySound(SoundID.Item9, local.Center);
+        }
     }
 
     public static void Update(float dt, Player local, Player3D player)
@@ -358,10 +503,18 @@ public static class RangedMagic3D
                     {
                         if (p.Kind == Kind.Grenade)
                         {
-                            Vector3 normal = Solid(new Vector3(next.X, p.Pos.Y, p.Pos.Z)) ? Vector3.UnitX :
-                                Solid(new Vector3(p.Pos.X, next.Y, p.Pos.Z)) ? Vector3.UnitY : Vector3.UnitZ;
-                            p.Vel = Vector3.Reflect(p.Vel, normal) * .55f;
-                            p.Pos = p.Pos + p.Vel * step * .5f;
+                            if (p.Bounces == 0)
+                            {
+                                // Sticky bombs/grenades stick on first solid.
+                                p.Vel = Vector3.Zero;
+                            }
+                            else
+                            {
+                                Vector3 normal = Solid(new Vector3(next.X, p.Pos.Y, p.Pos.Z)) ? Vector3.UnitX :
+                                    Solid(new Vector3(p.Pos.X, next.Y, p.Pos.Z)) ? Vector3.UnitY : Vector3.UnitZ;
+                                p.Vel = Vector3.Reflect(p.Vel, normal) * .55f;
+                                p.Pos = p.Pos + p.Vel * step * .5f;
+                            }
                         }
                         else if (p.Kind == Kind.Bolt && p.Type == ItemID.WaterBolt && p.Bounces > 0)
                         {

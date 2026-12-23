@@ -8,9 +8,9 @@ public class TerrariumConfig : ModConfig
 {
     public override ConfigScope Mode => ConfigScope.ClientSide;
 
-    [DefaultValue(18)]
-    [Range(9, 32)]
-    public int Depth { get; set; } = 18;
+    [DefaultValue(36)]
+    [Range(12, 48)]
+    public int Depth { get; set; } = 36;
 
     [DefaultValue(9)]
     [Range(7, 15)]
@@ -38,6 +38,15 @@ public class TerrariumConfig : ModConfig
 
     [DefaultValue(true)]
     public bool OrganicDepth { get; set; } = true;
+
+    [DefaultValue(true)]
+    public bool AllowSprint { get; set; } = true;
+
+    [DefaultValue(BackgroundStyle.CloseDiorama)]
+    public BackgroundStyle BackgroundMode { get; set; } = BackgroundStyle.CloseDiorama;
+
+    [DefaultValue(WeaponVfxStyle.AstraCreative3D)]
+    public WeaponVfxStyle WeaponVfxMode { get; set; } = WeaponVfxStyle.AstraCreative3D;
 
     [DefaultValue(CameraMode.FirstPerson)]
     public CameraMode DefaultCameraMode { get; set; } = CameraMode.FirstPerson;

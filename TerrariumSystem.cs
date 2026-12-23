@@ -48,6 +48,13 @@ namespace Terrarium3D
         private float _torchCooldown;
         private readonly List<Vector3> _torchLightScratch = new();
         private float _dioramaCooldown;
+        private bool _wasDead;
+        private float _mineDamage;
+        private int _mineTx, _mineTy, _mineZ;
+        private bool _hasMineTarget;
+        private float _mineIdle;
+        private int _treeChopHits, _treeChopTx, _treeChopTy;
+        private float _smartCooldown;
 
         private bool _hooksActive;
         private bool _announcedBossDead;
@@ -111,6 +118,7 @@ namespace Terrarium3D
                 try { Melee3D.Dispose(); } catch { }
                 try { RangedMagic3D.Dispose(); } catch { }
                 try { Liquid3D.Dispose(); } catch { }
+                try { WeaponVfx3D.Dispose(); } catch { }
             });
         }
 
@@ -144,6 +152,15 @@ namespace Terrarium3D
             _torchCooldown = 0f;
             _announcedBossDead = false;
             _dioramaCooldown = 0f;
+            _wasDead = false;
+            _mineDamage = 0f;
+            _hasMineTarget = false;
+            _mineIdle = 0f;
+            _treeChopHits = 0;
+            _smartCooldown = 0f;
+            SandboxHooks.HasMiningTarget = false;
+            SandboxHooks.LastPrismActive = false;
+            WeaponVfx3D.Reset();
             CurrentCameraMode = TerrariumConfig.Instance?.DefaultCameraMode ?? CameraMode.FirstPerson;
             Enemy3D.Reset();
             Footsteps3D.Reset();
@@ -167,6 +184,14 @@ namespace Terrarium3D
             RangedMagic3D.Reset();
             World3D.Reset();
             Minecart3D.Reset();
+            _wasDead = false;
+            _mineDamage = 0f;
+            _hasMineTarget = false;
+            _treeChopHits = 0;
+            _smartCooldown = 0f;
+            SandboxHooks.HasMiningTarget = false;
+            SandboxHooks.LastPrismActive = false;
+            WeaponVfx3D.Reset();
         }
 
         public override void SaveWorldData(TagCompound tag)
@@ -275,6 +300,7 @@ namespace Terrarium3D
                 {
                     Active3D = false;
                     Minecart3D.Reset();
+                    WeaponVfx3D.Reset();
                     Player.SyncToTerraria(local);
                     CurrentTarget = null;
                 }
@@ -323,6 +349,34 @@ namespace Terrarium3D
             }
 
             const float dt = 1f / 60f;
+            // Real death: Terraria runs its death screen / respawn countdown.
+            // Freeze 3D movement and inputs until respawn, then teleport to
+            // the real spawn point / bed via SyncFromTerraria.
+            if (local.dead)
+            {
+                _wasDead = true;
+                CurrentTarget = null;
+                SandboxHooks.HasMiningTarget = false;
+                SandboxHooks.LastPrismActive = false;
+                _mineDamage = 0f;
+                _hasMineTarget = false;
+                Minecart3D.Reset();
+                WeaponVfx3D.Reset();
+                return;
+            }
+            if (_wasDead)
+            {
+                _wasDead = false;
+                Player.SyncFromTerraria(local);
+            }
+            if (SandboxHooks.GodMode)
+            {
+                local.statLife = local.statLifeMax2;
+                local.statMana = local.statManaMax2;
+                local.immune = true;
+                local.immuneTime = 10;
+                local.breath = local.breathMax;
+            }
 
             // UI open / window inactive: pause mouse-look capture, show cursor.
             if (Main.playerInventory || Main.ingameOptionsWindow || Main.instance == null || !Main.instance.IsActive)
@@ -360,6 +414,13 @@ namespace Terrarium3D
                     CameraMode.Diorama25D => "Modo Diorama 2.5D ativo!",
                     _ => "Modo 1a Pessoa ativo!",
                 }, 150, 210, 255);
+            }
+            // [Alt] / [Tab] Smart Cursor 3D toggle (0.3s cooldown).
+            if ((keyboard.IsKeyDown(Keys.LeftAlt) || keyboard.IsKeyDown(Keys.Tab)) && _smartCooldown <= 0f)
+            {
+                _smartCooldown = 0.3f;
+                SandboxHooks.SmartCursorActive = !SandboxHooks.SmartCursorActive;
+                Main.NewText(SandboxHooks.SmartCursorActive ? "Smart Cursor 3D ON" : "Smart Cursor 3D OFF", 140, 255, 160);
             }
 
             // [F] Quick-torch: place a real torch at the targeted spot.
@@ -494,6 +555,7 @@ namespace Terrarium3D
                 Footsteps3D.Update(dt, Player, sprint);
             Melee3D.Update(dt, local, Player);
             RangedMagic3D.Update(dt, local, Player);
+            WeaponVfx3D.Update(dt);
 
             Vector3 eye;
             Vector3 dir;
@@ -531,6 +593,9 @@ namespace Terrarium3D
                 reach = 7f;
             }
             CurrentTarget = Raycast3D.Cast(eye, dir, reach, out Raycast3D.HitResult hit) ? hit : null;
+            if (SandboxHooks.SmartCursorActive && !DioramaMode && local.HeldItem != null && local.HeldItem.pick > 0)
+                ApplySmartCursor(local, eye);
+            RangedMagic3D.UpdateChanneling(dt, local, Player, eye, dir, mouse.LeftButton == ButtonState.Pressed);
             _enemyInView = FindEnemyInCone(eye, dir);
             // Refresh vanilla lighting for 3D torches/campfires on outer Z
             // layers every half second; CollectNearbyLightProps does AddLight.
@@ -543,6 +608,21 @@ namespace Terrarium3D
             }
 
             _mineCooldown -= dt;
+            _smartCooldown -= dt;
+            if (mouse.LeftButton != ButtonState.Pressed)
+            {
+                _mineIdle += dt;
+                if (_mineIdle > 0.35f)
+                {
+                    _mineDamage = 0f;
+                    _hasMineTarget = false;
+                    SandboxHooks.HasMiningTarget = false;
+                }
+            }
+            else
+                _mineIdle = 0f;
+            if (SandboxHooks.TreeShakeTimer > 0f)
+                SandboxHooks.TreeShakeTimer = MathF.Max(0f, SandboxHooks.TreeShakeTimer - dt);
             _placeCooldown -= dt;
             UpdateHeldMotion(dt, local.HeldItem, mouse.LeftButton == ButtonState.Pressed && !DioramaMode, lookDelta);
             _torchCooldown -= dt;
@@ -577,6 +657,10 @@ namespace Terrarium3D
                 else if (local.HeldItem != null && local.HeldItem.axe > 0 && TryChopTree(eye, dir))
                 {
                     // Chopped a real tree; cooldowns set inside TryChopTree.
+                }
+                else if (CurrentTarget.HasValue && local.HeldItem != null && local.HeldItem.pick > 0)
+                {
+                    UpdateMiningProgress(local, CurrentTarget.Value);
                 }
                 else if (CurrentTarget.HasValue)
                 {
@@ -935,6 +1019,8 @@ namespace Terrarium3D
                 string hint = Minecart3D.IsRiding
                     ? "Carrinho | [R] Sair  [Espaco] Pular"
                     : "[Esq] Minerar/Atacar  [Dir] Colocar  [Ctrl/C] Descer plat.  [G] Meio  [F] Tocha";
+                if (SandboxHooks.SmartCursorActive && !Minecart3D.IsRiding)
+                    hint += "  [Alt] Smart";
                 Vector2 hintPos = new Vector2(12f, statusPos.Y - font.MeasureString("Ag").Y - 2f);
                 spriteBatch.DrawString(font, hint, hintPos + new Vector2(1f, 1f), Color.Black, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
                 spriteBatch.DrawString(font, hint, hintPos, new Color(255, 255, 255, 160), 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
@@ -1172,6 +1258,142 @@ namespace Terrarium3D
             return true;
         }
 
+        private static float GetHardness(ushort type) => type switch
+        {
+            TileID.Dirt or TileID.Sand or TileID.SnowBlock or TileID.Mud or TileID.Grass
+                or TileID.ClayBlock or TileID.Ash or TileID.LeafBlock => 50f,
+            TileID.WoodBlock or TileID.LivingWood or TileID.Stone or TileID.IceBlock
+                or TileID.Copper or TileID.Tin or TileID.Iron or TileID.Lead => 100f,
+            TileID.Silver or TileID.Tungsten or TileID.Gold or TileID.Platinum or TileID.GrayBrick or TileID.RedBrick => 150f,
+            TileID.Meteorite or TileID.Demonite or TileID.Crimtane or TileID.Obsidian => 220f,
+            _ => 100f
+        };
+
+        // Progressive mining: each pickaxe swing deals pickPower damage until
+        // the block's hardness is reached, then it breaks. InstantMine = 1 hit.
+        private void UpdateMiningProgress(Player local, Raycast3D.HitResult h)
+        {
+            Item held = local.HeldItem;
+            int pickPower = Math.Max(20, held?.pick ?? 20);
+            _mineCooldown = Math.Clamp((held?.useTime ?? 15) / 60f, 0.12f, 0.35f);
+            if (!_hasMineTarget || _mineTx != h.Tx || _mineTy != h.Ty || _mineZ != h.Z)
+            {
+                _hasMineTarget = true;
+                _mineTx = h.Tx;
+                _mineTy = h.Ty;
+                _mineZ = h.Z;
+                _mineDamage = 0f;
+            }
+
+            bool isHeart = World3D.InBounds(h.Tx, h.Ty, h.Z)
+                && Main.tile[h.Tx, h.Ty].HasTile && Main.tile[h.Tx, h.Ty].TileType == TileID.Heart;
+            bool isPlatform = World3D.TryGetPlatformType(h.Tx, h.Ty, h.Z, out _);
+            bool isSolid = World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out ushort solidType);
+            bool isProp = !isHeart && !isPlatform && !isSolid
+                && World3D.TryGetOverride(h.Tx, h.Ty, h.Z, out _);
+            if (!isHeart && !isPlatform && !isSolid && !isProp)
+            {
+                if (!World3D.MineBlock(h.Tx, h.Ty, h.Z)
+                    && !World3D.MinePlatform(h.Tx, h.Ty, h.Z)
+                    && !World3D.MineOverrideProp(h.Tx, h.Ty, h.Z)
+                    && !World3D.MineOverrideProp(h.PlaceTx, h.PlaceTy, h.PlaceZ))
+                    _mineCooldown = 0.16f;
+                _mineDamage = 0f;
+                _hasMineTarget = false;
+                SandboxHooks.HasMiningTarget = false;
+                return;
+            }
+
+            float hardness = isHeart ? pickPower * 2f
+                : isPlatform ? 50f
+                : isSolid ? GetHardness(solidType) : 50f;
+            if (SandboxHooks.InstantMine)
+                _mineDamage = hardness;
+            else
+                _mineDamage += pickPower;
+
+            SandboxHooks.HasMiningTarget = true;
+            SandboxHooks.MiningTx = h.Tx;
+            SandboxHooks.MiningTy = h.Ty;
+            SandboxHooks.MiningZ = h.Z;
+            SandboxHooks.MiningProgress = Math.Clamp(_mineDamage / hardness, 0f, 1f);
+
+            if (_mineDamage < hardness)
+            {
+                SoundEngine.PlaySound(SoundID.Tink);
+                return;
+            }
+            _mineDamage = 0f;
+            _hasMineTarget = false;
+            SandboxHooks.HasMiningTarget = false;
+            SandboxHooks.MiningProgress = 0f;
+            if (isHeart)
+            {
+                WorldGen.KillTile(h.Tx, h.Ty, noItem: false);
+                World3D.NotifyExternalTileEdit(h.Tx, h.Ty);
+                SoundEngine.PlaySound(SoundID.Shatter);
+            }
+            else if (isPlatform)
+                World3D.MinePlatform(h.Tx, h.Ty, h.Z);
+            else if (isSolid)
+                World3D.MineBlock(h.Tx, h.Ty, h.Z);
+            else
+                World3D.MineOverrideProp(h.Tx, h.Ty, h.Z);
+        }
+
+        // Smart Cursor 3D: pick the next solid block to dig based on pitch.
+        private void ApplySmartCursor(Player local, Vector3 eye)
+        {
+            int feetTx = (int)MathF.Floor(Player.Position.X);
+            int feetTy = -(int)MathF.Floor(Player.Position.Y) - 1;
+            int feetZ = (int)MathF.Floor(Player.Position.Z);
+            float fwdX = -MathF.Sin(Player.Yaw);
+            float fwdZ = -MathF.Cos(Player.Yaw);
+            int stepX = MathF.Abs(fwdX) > 0.5f ? (fwdX > 0f ? 1 : -1) : 0;
+            int stepZ = MathF.Abs(fwdZ) > 0.5f ? (fwdZ > 0f ? 1 : -1) : 0;
+            if (Player.Pitch < -0.55f)
+            {
+                // Looking down: dig a straight shaft beneath/in front of feet.
+                for (int dy = 1; dy <= 2; dy++)
+                {
+                    if (World3D.IsSolid(feetTx, feetTy + dy, feetZ))
+                    {
+                        CurrentTarget = new Raycast3D.HitResult(feetTx, feetTy + dy, feetZ, 0, 1, 0,
+                            Vector3.Distance(eye, new Vector3(feetTx + .5f, -(feetTy + dy + .5f), feetZ + .5f)));
+                        return;
+                    }
+                }
+            }
+            else if (Player.Pitch > 0.45f)
+            {
+                // Looking up: dig clean upward stairs ahead & above.
+                for (int dy = 1; dy <= 2; dy++)
+                {
+                    if (World3D.IsSolid(feetTx + stepX, feetTy - dy, feetZ + stepZ))
+                    {
+                        CurrentTarget = new Raycast3D.HitResult(feetTx + stepX, feetTy - dy, feetZ + stepZ,
+                            -stepX, -1, -stepZ,
+                            Vector3.Distance(eye, new Vector3(feetTx + stepX + .5f, -(feetTy - dy + .5f), feetZ + stepZ + .5f)));
+                        return;
+                    }
+                }
+            }
+            else
+            {
+                // Looking level: next solid block in front, 3 tall (feet to head).
+                for (int dy = 0; dy <= 2; dy++)
+                {
+                    if (World3D.IsSolid(feetTx + stepX, feetTy - dy, feetZ + stepZ))
+                    {
+                        CurrentTarget = new Raycast3D.HitResult(feetTx + stepX, feetTy - dy, feetZ + stepZ,
+                            -stepX, 0, -stepZ,
+                            Vector3.Distance(eye, new Vector3(feetTx + stepX + .5f, -(feetTy - dy + .5f), feetZ + stepZ + .5f)));
+                        return;
+                    }
+                }
+            }
+        }
+
         // Chop a real Terraria tree (TileID.Trees) on the HomeZ layer when an
         // axe is held and a tree sits inside the look cone within reach.
         private bool TryChopTree(Vector3 eye, Vector3 dir)
@@ -1194,7 +1416,7 @@ namespace Terrarium3D
                     Tile tile = Main.tile[tx, ty];
                     if (!tile.HasTile || tile.TileType != TileID.Trees)
                         continue;
-                    Vector3 to = new Vector3(tx + 0.5f, -(ty + 0.5f), World3D.HomeZ + 0.5f) - eye;
+                    Vector3 to = new Vector3(tx + 0.5f, -(ty + 0.5f), World3D.GetPropZ(tx, ty, TileID.Trees)) - eye;
                     float dist = to.Length();
                     if (dist > reach || dist < 0.001f)
                         continue;
@@ -1211,7 +1433,23 @@ namespace Terrarium3D
             }
             if (!found)
                 return false;
-
+            int required = SandboxHooks.InstantMine ? 1 : 3;
+            if (_treeChopTx != bestTx || _treeChopTy != bestTy)
+            {
+                _treeChopTx = bestTx;
+                _treeChopTy = bestTy;
+                _treeChopHits = 0;
+            }
+            _treeChopHits++;
+            if (_treeChopHits < required)
+            {
+                SandboxHooks.ShakingTreeTx = bestTx;
+                SandboxHooks.TreeShakeTimer = 0.25f;
+                SoundEngine.PlaySound(SoundID.Dig);
+                _mineCooldown = 0.22f;
+                return true;
+            }
+            _treeChopHits = 0;
             WorldGen.KillTile(bestTx, bestTy, noItem: false);
             SoundEngine.PlaySound(SoundID.Dig);
             BumpWorldVersion();

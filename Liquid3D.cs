@@ -55,11 +55,11 @@ public static class Liquid3D
 
     private static readonly Mesh Clear = new();
     private static readonly Mesh Molten = new();
-    private static readonly bool[] _colSelf = new bool[32];
-    private static readonly bool[] _colAbove = new bool[32];
-    private static readonly bool[] _colBelow = new bool[32];
-    private static readonly bool[] _colLeft = new bool[32];
-    private static readonly bool[] _colRight = new bool[32];
+    private static readonly bool[] _colSelf = new bool[64];
+    private static readonly bool[] _colAbove = new bool[64];
+    private static readonly bool[] _colBelow = new bool[64];
+    private static readonly bool[] _colLeft = new bool[64];
+    private static readonly bool[] _colRight = new bool[64];
     private static BasicEffect effect;
     private static Texture2D ripples, magma;
     private static int centerX, centerY, version, cachedDepth;

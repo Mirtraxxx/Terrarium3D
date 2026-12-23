@@ -15,7 +15,7 @@ internal static class DebugCapture
     private const string Output = Root + "Terrarium3D_shots";
     private static readonly string[] Names = ["01_surface_fp.png", "02_surface_thirdperson.png",
         "03_surface_diorama25d.png", "04_cave_dark.png", "05_cave_torch.png"];
-    internal static bool Enabled { get; private set; } = File.Exists(Trigger);
+    internal static bool Enabled { get; private set; } = File.Exists(Trigger) || QaBot3D.Enabled;
     private static readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
     private static int menuTicks, shot, frames;
     private static bool entering, prepared, drawn, placed, refreshed;
@@ -35,6 +35,7 @@ internal static class DebugCapture
     // Main.Update also runs during loading and when world simulation is paused.
     internal static void TickMenu()
     {
+        if (QaBot3D.Enabled) { QaBot3D.TickMenu(); return; }
         if (!Enabled) return;
         try
         {
@@ -60,6 +61,7 @@ internal static class DebugCapture
 
     internal static bool TickWorld(TerrariumSystem system)
     {
+        if (QaBot3D.Enabled) return QaBot3D.TickWorld(system);
         if (!Enabled || !entering || Main.gameMenu || Main.LocalPlayer?.active != true) return false;
         try
         {
@@ -181,10 +183,15 @@ internal static class DebugCapture
         throw new InvalidOperationException("No dry cave with torch support");
     }
 
-    internal static void SceneDrawn() => drawn = Enabled && prepared;
+    internal static void SceneDrawn()
+    {
+        if (QaBot3D.Enabled) { QaBot3D.SceneDrawn(); return; }
+        drawn = Enabled && prepared;
+    }
 
     internal static void CaptureAfterDraw(GraphicsDevice gd)
     {
+        if (QaBot3D.Enabled) { QaBot3D.CaptureAfterDraw(gd); return; }
         if (!Enabled || !drawn) return;
         drawn = false;
         if (++frames < (shot == 4 ? 30 : 25)) return;

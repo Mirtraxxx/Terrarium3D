@@ -10,7 +10,7 @@ namespace Terrarium3D;
 public static class World3D
 {
     // Key packing: tx * (65536 * 64) + ty * 64 + z.
-    // tx < 10000, ty < 4000, z <= 32, so fields never overlap.
+    // tx < 10000, ty < 4000, z <= 63, so fields never overlap (TyStride = 64).
     private const long TyStride = 64L;
     private const long TxStride = 65536L * 64L;
 
@@ -22,11 +22,11 @@ public static class World3D
         {
             try
             {
-                return Math.Clamp(TerrariumConfig.Instance?.Depth ?? 18, 9, 32);
+                return Math.Clamp(TerrariumConfig.Instance?.Depth ?? 36, 12, 48);
             }
             catch
             {
-                return 18;
+                return 36;
             }
         }
     }
@@ -223,11 +223,38 @@ public static class World3D
     {
         facingSign = 0;
         if (tileType is TileID.ClosedDoor or TileID.OpenDoor or TileID.MinecartTrack
-            or TileID.Trees or TileID.Chandeliers or TileID.HangingLanterns
-            or TileID.Torches or TileID.Campfire)
+            or TileID.Chandeliers or TileID.HangingLanterns
+            or TileID.Torches or TileID.Campfire or TileID.Rope
+            or TileID.SilkRope or TileID.VineRope or TileID.WebRope)
             return HomeZ + 0.5f;
         if (!InBounds(tx, ty, HomeZ))
             return HomeZ + 0.5f;
+        if (tileType == TileID.Trees)
+        {
+            int rootTx = tx;
+            if (tx - 1 >= 0 && ty - 1 >= 0
+                && Main.tile[tx - 1, ty].HasTile && Main.tile[tx - 1, ty].TileType == TileID.Trees
+                && Main.tile[tx - 1, ty - 1].HasTile && Main.tile[tx - 1, ty - 1].TileType == TileID.Trees)
+                rootTx = tx - 1;
+            else if (tx + 1 < Main.maxTilesX && ty - 1 >= 0
+                && Main.tile[tx + 1, ty].HasTile && Main.tile[tx + 1, ty].TileType == TileID.Trees
+                && Main.tile[tx + 1, ty - 1].HasTile && Main.tile[tx + 1, ty - 1].TileType == TileID.Trees)
+                rootTx = tx + 1;
+            uint th = (uint)(rootTx * 73856093 ^ Main.worldID * 83492791);
+            int targetZ = 3 + (int)(th % (uint)Math.Max(1, Depth - 6));
+            int groundY = -1;
+            for (int y = ty; y < Main.maxTilesY; y++)
+            {
+                if (IsSolidPlane(rootTx, y))
+                {
+                    groundY = y;
+                    break;
+                }
+            }
+            if (groundY >= 0 && targetZ >= 0 && targetZ < Depth && IsSolid(rootTx, groundY, targetZ))
+                return targetZ + 0.5f;
+            return HomeZ + 0.5f;
+        }
 
         // Stable bottom-left anchor: every tile of a multi-tile prop
         // (2x2 chest, 3x2 table, ...) computes the same (ax, ay).
@@ -286,6 +313,23 @@ public static class World3D
             && (!Main.wallHouse[Main.tile[tx, ty].WallType] || ty >= (int)Main.worldSurface);
 
         uint h = (uint)(ax * 73856093 ^ ay * 19349663 ^ Main.worldID * 83492791);
+
+        // Surface foliage: scatter Sunflowers (2x4, shared bottom-left
+        // anchor ax/ay) and tall grass/flowers/mushrooms/herbs across
+        // [2 .. Depth-3] wherever the layer below is grounded and the
+        // plant's own layer is open, instead of a single HomeZ strip.
+        if (tileType is TileID.Sunflower or TileID.Plants or TileID.Plants2
+            or TileID.JunglePlants or TileID.JunglePlants2 or TileID.CorruptPlants
+            or TileID.CrimsonPlants or TileID.HallowedPlants or TileID.HallowedPlants2
+            or TileID.MushroomPlants or TileID.DyePlants or TileID.BloomingHerbs
+            or TileID.MatureHerbs or TileID.ImmatureHerbs)
+        {
+            int tz = 2 + (int)(h % (uint)Math.Max(1, Depth - 4));
+            if (ay + 1 < Main.maxTilesY && tz >= 0 && tz < Depth
+                && IsSolid(ax, ay + 1, tz) && !IsSolid(ax, ay, tz))
+                return tz + 0.5f;
+            return HomeZ + 0.5f;
+        }
 
         // Cave pots outside walled rooms sit on real cave floor at a
         // deterministic offset, only when that layer is grounded.
@@ -889,6 +933,75 @@ public static class World3D
                 // Lighting is best-effort; the position list still feeds Warm().
             }
         }
+    }
+
+    // Carves a spherical crater of radius `radius` centred on (cx, cy, cz),
+    // returning the number of voxels carved. Unbreakable tiles and tiles
+    // directly supporting a chest are protected; HomeZ voxels go through
+    // WorldGen.KillTile after snapshotting the other layers.
+    public static int CarveSphereCrater(int cx, int cy, int cz, float radius)
+    {
+        if (radius <= 0f)
+            return 0;
+        int r = (int)Math.Ceiling(radius);
+        float r2 = radius * radius;
+        int carved = 0;
+        for (int tx = cx - r; tx <= cx + r; tx++)
+        {
+            for (int ty = cy - r; ty <= cy + r; ty++)
+            {
+                for (int z = cz - r; z <= cz + r; z++)
+                {
+                    int dx = tx - cx;
+                    int dy = ty - cy;
+                    int dz = z - cz;
+                    if (dx * dx + dy * dy + dz * dz > r2)
+                        continue;
+                    if (!InBounds(tx, ty, z))
+                        continue;
+                    if (Main.tile[tx, ty].HasTile)
+                    {
+                        if (Main.tile[tx, ty].TileType is TileID.Containers or TileID.Containers2
+                            or TileID.DemonAltar or TileID.BlueDungeonBrick or TileID.GreenDungeonBrick
+                            or TileID.PinkDungeonBrick or TileID.LihzahrdBrick or TileID.Obsidian
+                            or TileID.Hellstone or TileID.Chlorophyte or TileID.Meteorite
+                            or TileID.ShadowOrbs)
+                            continue;
+                        if (ty - 1 >= 0 && Main.tile[tx, ty - 1].HasTile
+                            && Main.tile[tx, ty - 1].TileType is TileID.Containers or TileID.Containers2)
+                            continue;
+                    }
+                    if (!TryGetTileType(tx, ty, z, out _) && !TryGetPlatformType(tx, ty, z, out _))
+                        continue;
+                    if (z == HomeZ && Main.tile[tx, ty].HasTile)
+                    {
+                        SnapshotOtherLayers(tx, ty, HomeZ);
+                        Overrides[Key(tx, ty, z)] = 0;
+                        WorldGen.KillTile(tx, ty, noItem: false);
+                    }
+                    else if (TryGetTileType(tx, ty, z, out _) || TryGetPlatformType(tx, ty, z, out _))
+                    {
+                        Overrides[Key(tx, ty, z)] = 0;
+                    }
+                    try
+                    {
+                        if (HasLiquidNeighbor(tx, ty))
+                            Liquid.AddWater(tx, ty);
+                    }
+                    catch
+                    {
+                        // Liquid flow is best-effort; never break the carve.
+                    }
+                    carved++;
+                }
+            }
+        }
+        if (carved > 0)
+        {
+            LastEditSingleTile = false;
+            Version++;
+        }
+        return carved;
     }
 
     public static bool PlaceBlock(int tx, int ty, int z, int tileType)

@@ -3431,7 +3431,23 @@ namespace Terrarium3D
                 Rectangle frame = StripFrame(tex, count, proj.frame);
                 float scale = 1.2f / Math.Max(frame.Width, frame.Height);
                 Color shade = World3D.GetTileLight((int)ix, (int)-iy, PropFloor);
-                DrawSprite(gd, tex, frame, right, ix, iy - frame.Height * scale * 0.5f, scale, shade);
+                Projectile3D.GetSpritePose(proj, right, out float angle, out bool flip);
+                (float sin, float cos) = MathF.SinCos(angle);
+                Vector3 across = (right * cos - Vector3.Up * sin) * (frame.Width * scale * 0.5f);
+                Vector3 up = (right * sin + Vector3.Up * cos) * (frame.Height * scale * 0.5f);
+                Vector3 center = new(ix, iy, Projectile3D.GetZ(proj));
+                UVRect uv = FrameUv(tex, frame);
+                float left = flip ? uv.U1 : uv.U0, rightU = flip ? uv.U0 : uv.U1;
+                _sprite[0] = _sprite[3] = new(center - across - up, shade, new Vector2(left, uv.V1));
+                _sprite[1] = new(center + across - up, shade, new Vector2(rightU, uv.V1));
+                _sprite[2] = _sprite[4] = new(center + across + up, shade, new Vector2(rightU, uv.V0));
+                _sprite[5] = new(center - across + up, shade, new Vector2(left, uv.V0));
+                _propEffect.Texture = tex;
+                foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
+                {
+                    pass.Apply();
+                    gd.DrawUserPrimitives(PrimitiveType.TriangleList, _sprite, 0, 2);
+                }
             }
         }
 

@@ -16,6 +16,10 @@ public static class Checks
     public static readonly (string Name, Action Run)[] All =
     {
         ("match", Match),
+        ("prop-spread", PropAndTerrainChecks.PropSpread),
+        ("prop-multi", PropAndTerrainChecks.PropMulti),
+        ("jungle-water", PropAndTerrainChecks.JungleWater),
+        ("living-tree", PropAndTerrainChecks.LivingTree),
         ("match-config", MatchConfig),
         ("match-edits", MatchEdits),
         ("edit-log", EditLog),

@@ -159,7 +159,7 @@ namespace Terrarium3D
             public Rectangle Core, Padded;
             public int Depth;
             public int SealedTy;  // rows from here down never show the outer z faces
-            public int DaylightTy; // grass above this row takes the outdoor light
+            public readonly int[] SkyFloor = new int[GridWidth];
             public ushort[] Grid = Array.Empty<ushort>();
             public byte[] Occluders = Array.Empty<byte>();
             public readonly Color[] TileLight = new Color[GridWidth * GridHeight];
@@ -295,6 +295,7 @@ namespace Terrarium3D
         private readonly List<World3D.EditRegion> _edits = new();
         private readonly HashSet<(int, int)> _overrideColumns = new(); // may hold 3D-placed props
         private int _lastDepth;
+        private Color _lastDaylight;
         private int _lastRoomDepth;
         private bool _underground;
         internal readonly HorizonLod3D Horizon = new();
@@ -375,7 +376,7 @@ namespace Terrarium3D
                 _visibleChunks.Clear();
                 _frustum.Matrix = _effect.View * _effect.Projection;
                 foreach (Chunk chunk in _chunks.Values)
-                    if (chunk.Buffer != null && (_underground || !Horizon.Replaces(chunk.Core.Left))
+                    if (chunk.Buffer != null
                         && _frustum.Intersects(chunk.Bounds))
                         _visibleChunks.Add(chunk);
                 AnimateProps();
@@ -1068,6 +1069,7 @@ namespace Terrarium3D
                 chunk.Buffer?.Dispose();
             }
             _chunks.Clear();
+            _surfaceBands.Clear();
             _idleMeshes.Clear();
             _idleGrids.Clear();
         }
@@ -1098,6 +1100,9 @@ namespace Terrarium3D
             int px = view.Px, py = view.Py;
             bool relit = view.Underground != _underground || view.Crown != _crown || view.BiomeBg != _biomeBg;
             bool reshaped = depth != _lastDepth || World3D.RoomDepth != _lastRoomDepth;
+            Color daylight = SurfaceDaylight();
+            bool sunChanged = !view.Underground && Math.Abs(daylight.R - _lastDaylight.R) >= 12;
+            if (sunChanged) _lastDaylight = daylight;
             bool edited = World3D.Version != _lastVersion;
             // Terraria propagates light several ticks after a torch edit.
             if (relit || reshaped || edited)
@@ -1133,7 +1138,7 @@ namespace Terrarium3D
                 if (chunk.ChunkX < minChunkX - 1 || chunk.ChunkX > maxChunkX + 1
                     || chunk.YBand < minBand || chunk.YBand > maxBand)
                     _work.Add(chunk);
-                else if (relit || reshaped)
+                else if (relit || reshaped || sunChanged && !chunk.Core.IsEmpty && chunk.Core.Top <= Main.worldSurface + 4)
                 {
                     chunk.NeedsMesh = true;
                     if (reshaped)
@@ -1158,19 +1163,37 @@ namespace Terrarium3D
             }
         }
 
+        private readonly Dictionary<int, (int First, int Last)> _surfaceBands = new();
+
         internal HorizonLod3D.Window CommittedWindow(int px, int minBand, int maxBand)
         {
-            bool Complete(int x)
+            var detailed = Horizon.Detailed;
+            detailed.Clear();
+            int center = FloorDiv(px, ChunkWidth);
+            int reach = ViewRadiusX / ChunkWidth + 2;
+            for (int x = Math.Max(0, center-reach); x <= center+reach && x*ChunkWidth < Main.maxTilesX; x++)
             {
-                for (int y = minBand; y <= maxBand; y++)
-                    if (!_chunks.TryGetValue((x,y), out var chunk) || !chunk.Core.IsEmpty && !chunk.HasMesh) return false;
-                return true;
+                if (!_surfaceBands.TryGetValue(x, out var bands))
+                {
+                    int first = Main.maxTilesY, last = 0;
+                    for (int tx = x*ChunkWidth; tx < Math.Min((x+1)*ChunkWidth, Main.maxTilesX); tx++)
+                    {
+                        int ground = HorizonGeometry3D.Snapshot.Probe(tx, World3D.Depth).Ground;
+                        first = Math.Min(first, ground);
+                        last = Math.Max(last, ground);
+                    }
+                    _surfaceBands[x] = bands = (first/ChunkHeight, last/ChunkHeight);
+                }
+                bool ready = bands.First >= minBand && bands.Last <= maxBand;
+                for (int y = bands.First; ready && y <= bands.Last; y++)
+                    ready = _chunks.TryGetValue((x,y), out var chunk) && chunk.HasMesh;
+                if (ready) detailed.Add(x*ChunkWidth);
             }
-            int left = FloorDiv(px, ChunkWidth), right = left;
-            if (Complete(left))
+            int left = center, right = center;
+            if (detailed.Contains(center*ChunkWidth))
             {
-                while (Complete(left - 1)) left--;
-                while (Complete(right)) right++;
+                while (detailed.Contains((left-1)*ChunkWidth)) left--;
+                while (detailed.Contains(right*ChunkWidth)) right++;
             }
             return new(Math.Max(0,left*ChunkWidth), Math.Min(Main.maxTilesX,right*ChunkWidth),
                 minBand*ChunkHeight, (maxBand+1)*ChunkHeight);
@@ -1230,6 +1253,11 @@ namespace Terrarium3D
             Rectangle touching = Inflate(region, 2, 2, 2); // props, doors and tracks look at their neighbours
             foreach (var chunk in _chunks.Values)
             {
+                // A roof edit can change the sky exposure of a lower band
+                // without changing any of its voxels.
+                if (!_underground && chunk.Core.Top > region.MaxTy && chunk.Core.Top <= Main.worldSurface + 4
+                    && chunk.Core.Left <= region.MaxTx && chunk.Core.Right > region.MinTx && !chunk.Core.IsEmpty)
+                    chunk.NeedsMesh = true;
                 if (chunk.Core.IsEmpty || !chunk.Padded.Intersects(all))
                     continue;
                 chunk.Stale = Join(chunk.Stale, Rectangle.Intersect(chunk.Padded, all));
@@ -1247,6 +1275,7 @@ namespace Terrarium3D
             _lastVersion = World3D.Version;
             if (!known)
             {
+                _surfaceBands.Clear();
                 _overrideColumns.Clear();
                 World3D.ExportOverrides(out var xs, out var ys, out _, out _);
                 for (int i = 0; i < xs.Length; i++)
@@ -1261,6 +1290,8 @@ namespace Terrarium3D
             }
             foreach (var edit in _edits)
             {
+                for (int x = edit.MinTx/ChunkWidth; x <= edit.MaxTx/ChunkWidth; x++)
+                    _surfaceBands.Remove(x);
                 MarkEdited(edit, true);
                 for (int ty = edit.MinTy; ty <= edit.MaxTy; ty++)
                     for (int tx = edit.MinTx; tx <= edit.MaxTx; tx++)
@@ -1515,6 +1546,41 @@ namespace Terrarium3D
             _cells[cell] = learned;
         }
 
+        internal static Color SurfaceDaylight()
+        {
+            Color sky = Main.ColorOfTheSkies;
+            float brightness = Math.Max(sky.R, Math.Max(sky.G, sky.B)) / 255f;
+            return Color.Lerp(new Color(44, 51, 76), Color.White,
+                Main.dayTime ? Math.Max(.85f, brightness) : Math.Min(.32f, brightness));
+        }
+
+        // Start above the padded band so a ceiling in another chunk still
+        // shadows this one. Only a few rows of sun penetrate the first solid.
+        internal static int SkyFloorAt(int tx, int bottom)
+        {
+            int limit = Math.Min(bottom, (int)Main.worldSurface + 5);
+            for (int y = 0; y < limit; y++)
+            {
+                Tile t = Main.tile[tx,y];
+                if (t.HasTile && !t.IsActuated && Main.tileSolid[t.TileType] && !Main.tileSolidTop[t.TileType]
+                    && !World3D.IsTree(t.TileType) && t.TileType is not (TileID.Glass or TileID.LeafBlock or TileID.LivingMahoganyLeaves))
+                    return y;
+            }
+            return limit;
+        }
+
+        internal static Color SurfaceLight(Color local, Color daylight, int tx, int ty, int floor)
+        {
+            if (ty > Main.worldSurface + 4 || ty >= floor + 4 || Main.tile[tx,ty].WallType != WallID.None) return local;
+            for (int y = floor + 1; y <= ty; y++)
+            {
+                Tile t = Main.tile[tx,y];
+                if (!t.HasTile || t.IsActuated || !Main.tileSolid[t.TileType]) return local;
+            }
+            float exposure = 1f - Math.Max(0, ty-floor) * .25f;
+            return new Color(Vector3.Max(local.ToVector3(), daylight.ToVector3() * exposure));
+        }
+
         // Main-thread half of a build: copies what the worker reads and emits
         // everything that needs the game (walls, props, doors, trees).
         private ChunkMesh BeginMesh(Chunk chunk, int px, int py)
@@ -1535,13 +1601,11 @@ namespace Terrarium3D
             mesh.Padded = chunk.Padded;
             mesh.Depth = depth;
             mesh.SealedTy = depth > 40 ? (int)Main.worldSurface + 4 : int.MaxValue;
-            mesh.DaylightTy = underground ? int.MinValue : (int)Math.Floor(Main.worldSurface);
             mesh.GrassTint = GrassTint();
-            Color sky = Main.ColorOfTheSkies;
-            float brightness = Math.Max(sky.R, Math.Max(sky.G, sky.B)) / 255f;
-            // The vanilla light cache covers only the 2D viewport. Use a common
-            // outdoor skylight across every depth and chunk, retaining local torches.
-            mesh.Daylight = Color.Lerp(new Color(44, 51, 76), Color.White, Main.dayTime ? Math.Max(0.85f, brightness) : brightness);
+            mesh.Daylight = SurfaceDaylight();
+            if (!underground && chunk.Core.Top <= Main.worldSurface + 4)
+                for (int tx = chunk.Core.Left; tx < chunk.Core.Right; tx++)
+                    mesh.SkyFloor[tx - chunk.Padded.X] = SkyFloorAt(tx, chunk.Core.Bottom);
 
             BoundingBox box = new(new Vector3(chunk.Core.Left - 10, -chunk.Core.Bottom - 10, -10),
                 new Vector3(chunk.Core.Right + 10, -chunk.Core.Top + 10, depth + 10));
@@ -1593,6 +1657,8 @@ namespace Terrarium3D
                 return; // open sky
 
             Color tileLight = World3D.GetTileLight(tx, ty, underground ? 0.03f : 0.35f);
+            if (!underground && ty <= Main.worldSurface + 4)
+                tileLight = SurfaceLight(tileLight, chunk.Daylight, tx, ty, chunk.SkyFloor[tx - chunk.Padded.X]);
             chunk.TileLight[tile] = tileLight;
             if (biome)
             {
@@ -1862,7 +1928,6 @@ namespace Terrarium3D
                         continue;
                     Color tileLight = mesh.TileLight[tile];
                     Color plainLight = Warm(tileLight, tx, ty, 0, false, default, null);
-                    Color plainDaylight = Warm(mesh.Daylight, tx, ty, 0, false, default, null);
                     bool isSealed = ty >= mesh.SealedTy;
                     for (int z = first; z < depth; z++)
                     {
@@ -1878,12 +1943,10 @@ namespace Terrarium3D
                         if ((flags & CellFlags.Platform) == 0
                             && (occ[i - 1] & occ[i + 1] & occ[i - stepX] & occ[i + stepX] & occ[i - stepY] & occ[i + stepY]) != 0)
                             continue; // buried
-                        bool skylit = (flags & CellFlags.Grass) != 0 && ty <= mesh.DaylightTy && ty > 0
-                            && (cells[grid[(tile - GridWidth) * depth + z]].Flags & CellFlags.Solid) == 0;
                         Color lit = lights
-                            ? Warm(skylit ? mesh.Daylight : tileLight, tx, ty, z + 0.5f,
+                            ? Warm(tileLight, tx, ty, z + 0.5f,
                                 mesh.HoldingLight, mesh.LightOrigin, mesh.PlacedLights)
-                            : skylit ? plainDaylight : plainLight;
+                            : plainLight;
                         ushort type = (ushort)(cell - 1);
                         if ((flags & CellFlags.Spikes) != 0)
                         {

@@ -57,6 +57,32 @@ internal static class HorizonChecks
     internal static void Bounds()
     {
         Wide();
+        var sky = Main.ColorOfTheSkies;
+        bool day = Main.dayTime;
+        try
+        {
+            Main.dayTime = false;
+            Main.ColorOfTheSkies = Color.Black;
+            var night = Renderer3D.SurfaceDaylight();
+            Main.dayTime = true;
+            Main.ColorOfTheSkies = Color.White;
+            var sun = Renderer3D.SurfaceDaylight();
+            Assert(night.R > 0 && night.B < 90 && sun == Color.White, "horizon day/night tint");
+            int floor = Renderer3D.SkyFloorAt(1080,150);
+            Assert(floor is >= 106 and <= 114, "sky floor");
+            Color Light(int y) => Renderer3D.SurfaceLight(Color.Black,sun,1080,y,floor);
+            Assert(Light(floor) == sun && Light(floor+1).R is > 0 and < 255, "unlit distant surface");
+            var room = Main.tile[1080,floor];
+            room.WallType = WallID.Wood;
+            Assert(Light(floor) == Color.Black && Light(150) == Color.Black, "indoor daylight leak");
+            room.WallType = WallID.None;
+            var ceiling = Main.tile[1080,70];
+            ceiling.HasTile = true; ceiling.TileType = TileID.Stone;
+            floor = Renderer3D.SkyFloorAt(1080,150);
+            Assert(floor == 70 && Light(71) == Color.Black && Light(108) == Color.Black, "roof leaked daylight");
+            ceiling.HasTile = false;
+        }
+        finally { Main.dayTime = day; Main.ColorOfTheSkies = sky; }
         foreach (int d in new[] {18,60,96,120})
         foreach (int x in new[] {0,Main.maxTilesX-1})
         foreach (int step in new[] {4,8})
@@ -86,9 +112,14 @@ internal static class HorizonChecks
         var chunks = renderer.Chunks.Where(c => !c.Core.IsEmpty).ToArray();
         var near = renderer.CommittedWindow(1040,-1,6);
         Assert(near.Left == chunks.Min(c => c.Core.Left) && near.Right == chunks.Max(c => c.Core.Right),"retained chunk omitted");
-        var missing = chunks.First(c => c.ChunkX == 73);
+        var deep = chunks.First(c => c.ChunkX == 65 && c.YBand == 6);
+        deep.HasMesh = false;
+        Assert(renderer.CommittedWindow(1040,-1,6) == near,"deep rebuild collapsed surface");
+        deep.HasMesh = true;
+        var missing = chunks.First(c => c.ChunkX == 73 && c.YBand == 3);
         missing.HasMesh = false;
         Assert(renderer.CommittedWindow(1040,-1,6).Right == 73*16,"crossed missing job");
+        Assert(renderer.Horizon.Detailed.Contains(74*16),"pending strip hid a loaded neighbor");
         missing.HasMesh = true; missing.NeedsMesh = true;
         Assert(renderer.CommittedWindow(1040,-1,6) == near,"lost committed replacement");
         for (int offset = 0; offset < 16; offset++)
@@ -148,6 +179,20 @@ internal static class HorizonChecks
     internal static void Island()
     {
         Wide();
+        int canopy = 960;
+        foreach (ushort type in new ushort[] { TileID.LeafBlock, TileID.LivingMahoganyLeaves,
+            TileID.LivingWood, TileID.LivingMahogany, TileID.Hive, TileID.Cobweb, TileID.LivingFire, TileID.SnowBlock })
+        {
+            var t = Main.tile[canopy,20]; t.HasTile = true; t.TileType = type;
+            canopy += 4;
+        }
+        using (var tree = Page(960))
+        {
+            for (int x = 960; x < canopy; x += 4)
+                Assert(tree.Columns[x-960] is { Ground: >= 106, Roof: 0 }, "tree became ground or roof");
+            using var mesh = Build(tree);
+            Assert(mesh.Vertices.Take(mesh.V).All(v => v.Position.Y <= -96), "sky-high tree ramp");
+        }
         foreach (int center in new[] {1000,1100})
         {
             for (int x = center-22; x <= center+22; x++)
@@ -220,8 +265,11 @@ internal static class HorizonChecks
         for (int i = 0; i < 200; i++) lod.Update(null,1100,96,View(1100));
         Assert(GC.GetAllocatedBytesForCurrentThread() == bytes && lod.Samples == samples,"stationary allocation or sampling");
         Assert(lod.FogEnd == 850,"full fog range");
+        lod.Update(null,1101,96,View(1101));
+        Assert(lod.FogEnd == 850,"walking snapped fog");
         World3D.NotifyExternalTileEdit(1501,105);
         Fill(lod,1100);
+        Assert(lod.FogEnd == 850,"editing snapped fog");
         Assert(lod.Installed == count+1,"unrelated page rebuilt");
         World3D.NotifyExternalTileEdit(1501,105);
         lod.Update(null,1100,96,View(1100));

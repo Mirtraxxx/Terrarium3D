@@ -52,9 +52,8 @@ internal static class HorizonGeometry3D
             ArrayPool<int>.Shared.Return(Heights);
         }
 
-        internal void Sample()
+        internal static (int Ground, ushort Material, float Water, int Roof, ushort Brick) Probe(int x, int depth)
         {
-            int x = Math.Min(Next, Main.maxTilesX - 1);
             int limit = Math.Clamp((int)Math.Max(Main.rockLayer, Main.worldSurface + 1), 1, Main.maxTilesY);
             int ground = limit, roof = 0;
             ushort material = TileID.Stone, brick = 0;
@@ -66,24 +65,52 @@ internal static class HorizonGeometry3D
                 if (!t.HasTile && t.LiquidAmount == 0) continue;
                 bool sky = false;
                 for (int i = 0; i < islands.Count; i++)
-                    if (islands[i].Has(x, y) && (islands[i].Has2(x, y) || islands[i].IsHouse(x, y, Depth / 2)
-                        || t.LiquidAmount > 0 && islands[i].Water(x, y, Depth / 2) != 0))
+                    if (islands[i].Has(x, y) && (islands[i].Has2(x, y) || islands[i].IsHouse(x, y, depth / 2)
+                        || t.LiquidAmount > 0 && islands[i].Water(x, y, depth / 2) != 0))
                     { sky = true; break; }
                 if (sky) continue;
                 if (water == 0 && t.LiquidAmount > 0 && t.LiquidType == LiquidID.Water)
                     water = y + 1 - t.LiquidAmount / 255f;
                 if (!t.HasTile || t.IsActuated || !Main.tileSolid[t.TileType] || Main.tileSolidTop[t.TileType]
-                    || World3D.IsTree(t.TileType) || t.TileType is TileID.Cloud or TileID.RainCloud or TileID.SnowCloud) continue;
+                    || World3D.IsTree(t.TileType) || Decoration(t.TileType)) continue;
                 if (World3D.IsStructuralTile(t.TileType) && !TileID.Sets.Ore[t.TileType])
                 {
                     if (roof == 0) { roof = y; brick = t.TileType; }
                     continue;
                 }
+                // The island registry can miss isolated blocks or pieces added
+                // after discovery. A sky cap over open air isn't a mountain.
+                if (y < Math.Max(40, Main.spawnTileY - 55))
+                {
+                    int air = 0;
+                    for (int k = y + 1; k < Math.Min(limit, y + 41); k++)
+                    {
+                        Tile below = Main.tile[x,k];
+                        if (below.HasTile && !below.IsActuated && Main.tileSolid[below.TileType]) air = 0;
+                        else if (++air == 12) { y = k; break; }
+                    }
+                    if (air == 12) continue;
+                }
                 ground = y; material = t.TileType; break;
             }
+            return (ground, material, water, roof, brick);
+        }
+
+        // Living trunks must not become roofs either. Roof boxes extend to the ground.
+        internal static bool Decoration(ushort type) => type is TileID.Cloud or TileID.RainCloud or TileID.SnowCloud
+            or TileID.LeafBlock or TileID.LivingMahoganyLeaves or TileID.LivingWood or TileID.LivingMahogany
+            or TileID.Hive or TileID.Cobweb or TileID.LivingFire;
+
+        internal void Sample()
+        {
+            int x = Math.Min(Next, Main.maxTilesX - 1);
+            var (ground, material, water, roof, brick) = Probe(x, Depth);
+            var islands = SkyIsland3D.HorizonIslands;
             if (brick is TileID.BlueDungeonBrick or TileID.GreenDungeonBrick or TileID.PinkDungeonBrick)
                 _ = DungeonEntrance3D.At(x, roof, Depth);
             var d = DungeonEntrance3D.Horizon(x, Depth);
+            // Detached construction (e.g. a sky bridge) has no continuous foundation.
+            if (ground - roof > 32) roof = 0;
             bool ocean = Depth >= 60 && World3D.IsOceanBand(x, ground) &&
                 material is TileID.Sand or TileID.Ebonsand or TileID.Crimsand or TileID.Pearlsand;
             Columns[Next - Left] = new(ground, material, water, ocean,
@@ -158,10 +185,10 @@ internal static class HorizonGeometry3D
             Quad(a,b,c,d,color);
             if (bottom <= top) return;
             var h = Vector3.Down * (bottom - top);
-            Color side = new(color.ToVector3() * .76f);
-            Quad(a,b,b+h,a+h,side); Quad(c,d,d+h,c+h,side);
-            if (right) Quad(b,c,c+h,b+h,side);
-            if (left) Quad(d,a,a+h,d+h,side);
+            Vector3 rgb = color.ToVector3();
+            Quad(a,b,b+h,a+h,new Color(rgb * .72f)); Quad(c,d,d+h,c+h,new Color(rgb * .62f));
+            if (right) Quad(b,c,c+h,b+h,new Color(rgb * .80f));
+            if (left) Quad(d,a,a+h,d+h,new Color(rgb * .66f));
             if (underside) Quad(a+h,b+h,c+h,d+h,new Color(163,177,205));
         }
     }
@@ -187,18 +214,25 @@ internal static class HorizonGeometry3D
                 for (int z = 0; z < depth; z += s.Step)
                 {
                     int t = Math.Min(depth, z + s.Step);
+                    // Shade steep terrain like a side face. Use world coordinates so
+                    // rebuilding a page never changes the grain.
+                    float dx = (s.HeightAt(r,z)-s.HeightAt(x,z))/(float)(r-x);
+                    float dz = (s.HeightAt(x,t)-s.HeightAt(x,z))/(float)(t-z);
+                    float up = 1f / MathF.Sqrt(1 + dx*dx + dz*dz);
+                    float grain = ((x*73 ^ z*151 ^ x*z*13) & 31) * .002f;
+                    float shade = .65f + (.36f + .06f*dx - .04f*dz)*up + grain;
+                    Color color = new(Palette(At(x).Material).ToVector3() * shade);
                     // Terminate the extra page-edge vertex inside this cell.
                     // Its opposite edge is one segment, like the next coarse cell.
                     if (t - z > 4 && (x == s.Left || r == s.Right))
                     {
                         int outer = x == s.Left ? x : r, inner = outer == x ? r : x;
                         var mid = Point(outer,z+4);
-                        var color = Palette(At(x).Material);
                         m.Triangle(Point(outer,z),Point(inner,z),mid,color);
                         m.Triangle(mid,Point(inner,z),Point(inner,t),color);
                         m.Triangle(mid,Point(inner,t),Point(outer,t),color);
                     }
-                    else m.Quad(Point(x,z),Point(r,z),Point(r,t),Point(x,t),Palette(At(x).Material));
+                    else m.Quad(Point(x,z),Point(r,z),Point(r,t),Point(x,t),color);
                 }
                 for (int z = 0; z <= depth; z += depth)
                 {

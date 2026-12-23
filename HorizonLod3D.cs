@@ -87,7 +87,9 @@ internal sealed class HorizonLod3D : IDisposable
                     if (chunk.Grid[i] == 0 || chunk.Grid[i-chunk.Padded.Width*d] != 0) continue;
                     if (a != -y || b != -y)
                     {
-                        var color = Palette((ushort)(chunk.Grid[i]-1));
+                        ushort type = (ushort)(chunk.Grid[i]-1);
+                        if (Snapshot.Decoration(type) || World3D.IsTree(type)) continue;
+                        var color = new Color(Palette(type).ToVector3() * .72f);
                         // If the slope crosses the voxel top, split at the
                         // intersection instead of folding a quad over itself.
                         bool crosses = (a+y)*(b+y) < 0;
@@ -110,8 +112,9 @@ internal sealed class HorizonLod3D : IDisposable
         }
     }
 
-    internal bool Replaces(int x) => (x < Near.Left || x >= Near.Right) &&
-        pages.TryGetValue(Align(x),out var page) && page.VB != null;
+    // Streaming can finish strips out of order. Keep those detailed strips
+    // even before the contiguous range used by the joins reaches them.
+    internal readonly HashSet<int> Detailed = new();
 
     internal void Connect(Dictionary<(int,int), Renderer3D.Chunk> chunks)
     {
@@ -238,7 +241,7 @@ internal sealed class HorizonLod3D : IDisposable
         while (left > 0 && Ready(Align(left-1),gd)) left = Align(left-1);
         while (right < width && Ready(Align(right),gd)) right = Math.Min(width, Align(right)+Width);
         int coverage = Math.Min(left == 0 ? 851 : px-left, right == width ? 851 : right-px);
-        FogEnd = Math.Clamp(Math.Min(FogEnd + 12, coverage - 1), 1, 850);
+        FogEnd = Math.Clamp(Math.Clamp(coverage - 1, FogEnd - 12, FogEnd + 12), 1, 850);
     }
 
     private bool Ready(int x, GraphicsDevice gd) => pages.TryGetValue(x,out var page) &&
@@ -292,11 +295,13 @@ internal sealed class HorizonLod3D : IDisposable
         Window liquid = new(l,r,y-Liquid3D.LiquidRadiusY,y+Liquid3D.LiquidRadiusY+1);
         var previous = gd.Indices;
         var texture = effect.Texture;
+        var diffuse = effect.DiffuseColor;
         var rasterizer = gd.RasterizerState;
         try
         {
             gd.RasterizerState = RasterizerState.CullNone;
             effect.Texture = white;
+            effect.DiffuseColor = Renderer3D.SurfaceDaylight().ToVector3();
             effect.CurrentTechnique.Passes[0].Apply();
             if (Near.Left < Near.Right)
             {
@@ -309,7 +314,7 @@ internal sealed class HorizonLod3D : IDisposable
                 int start = -1, count = 0;
                 foreach (var strip in p.Mesh.Strips)
                 {
-                    if (!Near.Draw(strip,liquid)) continue;
+                    if (!Near.Draw(strip,liquid) || strip.Kind == Layer.Ground && Detailed.Contains(strip.Left)) continue;
                     if (count == 0)
                     {
                         gd.SetVertexBuffer(p.VB); gd.Indices = p.IB;
@@ -329,6 +334,7 @@ internal sealed class HorizonLod3D : IDisposable
         {
             gd.SetVertexBuffer(null); gd.Indices = previous;
             gd.RasterizerState = rasterizer; effect.Texture = texture;
+            effect.DiffuseColor = diffuse;
         }
     }
 }

@@ -50,16 +50,15 @@ public static partial class Mount3D
         _ringSpin = (_ringSpin + speed / 80f) % MathF.Tau;
     }
 
-    // Seat height, animation bob and tilt for the box avatar.
-    public static Matrix RiderWorld(Player3D body)
+    // PlayerDrawSet already accounts for vanilla seat height.
+    internal static Matrix BillboardWorld(Player3D body)
     {
         if (!IsRiding)
             return Matrix.Identity;
-        float raise = Main.LocalPlayer.mount.PlayerOffset / 16f + _lift;
         Vector3 pivot = Center(body);
         Vector3 right = new(MathF.Cos(body.FacingYaw), 0f, -MathF.Sin(body.FacingYaw));
         return Matrix.CreateTranslation(-pivot) * Matrix.CreateFromAxisAngle(right, -_tilt)
-            * Matrix.CreateTranslation(pivot + Vector3.Up * raise);
+            * Matrix.CreateTranslation(pivot + Vector3.Up * _lift);
     }
 
     public static void Draw(GraphicsDevice gd, Matrix view, Matrix projection, Player3D body, bool firstPerson, bool diorama,

@@ -277,8 +277,6 @@ namespace Terrarium3D
         private readonly Dictionary<ushort, Texture2D> _tileTextures = new Dictionary<ushort, Texture2D>();
 
         private Texture2D _crown;
-        private readonly List<VertexPositionColorTexture> _avatar = new(720);
-        private readonly VertexPositionColorTexture[] _avatarBuffer = new VertexPositionColorTexture[720];
         private bool _holdingLight;
         private Vector3 _lightOrigin;
         private readonly List<Vector3> _placedTorchLights = new();
@@ -338,12 +336,7 @@ namespace Terrarium3D
             }
             else if (diorama)
             {
-                eye = new Vector3(player.Position.X, player.Position.Y + 6.5f, -19.5f);
-                forward = player.Position + Vector3.Up * 1.8f - eye;
-                if (forward.LengthSquared() < 1e-12f)
-                    forward = new Vector3(0f, 0f, 1f);
-                else
-                    forward.Normalize();
+                TerrariumSystem.GetDioramaCamera(player, out eye, out forward);
             }
 
             BlendState savedBlend = gd.BlendState;
@@ -398,8 +391,6 @@ namespace Terrarium3D
                 gd.SamplerStates[0] = SamplerState.PointClamp;
                 gd.RasterizerState = RasterizerState.CullCounterClockwise;
                 _effect.Texture = _whiteTexture;
-                if (thirdPerson || diorama)
-                    DrawAvatar(gd, player);
                 if (Minecart3D.IsRiding)
                     DrawMinecart(gd, player, !thirdPerson && !diorama);
 
@@ -431,8 +422,8 @@ namespace Terrarium3D
                 // Live projectiles as 3D cutout billboards.
                 DrawProjectiles(gd, player, forward);
 
-                // 3D melee slashes, beams, boomerangs, flails, and held character weapon.
-                Melee3D.DrawWorldEffects(gd, _effect.View, _effect.Projection, Main.LocalPlayer, player, thirdPerson || diorama);
+                // The sprite or first-person overlay owns the held weapon. Keep world effects.
+                Melee3D.DrawWorldEffects(gd, _effect.View, _effect.Projection, Main.LocalPlayer, player, drawCharacterWeapon: false);
 
                 // 3D magic sparks, bolts, arrows, bullets, throwables, and explosions.
                 RangedMagic3D.DrawWorldProjectiles(gd, _effect.View, _effect.Projection);
@@ -912,6 +903,7 @@ namespace Terrarium3D
 
         public void Dispose()
         {
+            PlayerBillboard3D.Dispose();
             foreach (var crack in _cracks) crack?.Dispose();
             Array.Clear(_cracks);
             _lidAngles.Clear();
@@ -2414,10 +2406,9 @@ namespace Terrarium3D
                 => EmitQuad(mesh, a, b, c, d, Vector2.Zero, Vector2.Zero, Vector2.Zero, Vector2.Zero, tint, default);
         }
 
-        private void DrawMinecart(GraphicsDevice gd, Player3D player, bool firstPerson)
+        private static Vector3 CartOrigin(Player3D player)
         {
             Vector3 origin = player.Position;
-            float pitch = Minecart3D.SlopePitch;
             int tx = (int)MathF.Floor(origin.X);
             int ty = (int)MathF.Floor(-origin.Y);
             float nearest = float.MaxValue;
@@ -2435,6 +2426,13 @@ namespace Terrarium3D
                 }
             }
 
+            return origin;
+        }
+
+        private void DrawMinecart(GraphicsDevice gd, Player3D player, bool firstPerson)
+        {
+            Vector3 origin = CartOrigin(player);
+            float pitch = Minecart3D.SlopePitch;
             // Keep the camera and aiming ray unchanged. Lift the first-person
             // model so its highest lip stays just below the horizontal sightline.
             if (firstPerson)
@@ -2447,48 +2445,6 @@ namespace Terrarium3D
             _effect.Texture = _whiteTexture;
             _effect.World = Matrix.CreateRotationZ(pitch) * Matrix.CreateTranslation(origin);
             DrawBoxes(gd, CartMesh, CartMesh.Length);
-            _effect.World = Matrix.Identity;
-        }
-
-        private void DrawAvatar(GraphicsDevice gd, Player3D player)
-        {
-            Player p = Main.LocalPlayer;
-            if (p == null)
-                return;
-            _avatar.Clear();
-            Vector3 pos = player.Position;
-            // Local forward is -Z (eyes/hair front); rotate offsets around Y
-            // by FacingYaw so (-sin, -cos) matches the character's heading.
-            float cos = MathF.Cos(player.FacingYaw);
-            float sin = MathF.Sin(player.FacingYaw);
-            void AvatarBox(float x, float y, float z, float w, float h, float d, Color c)
-                => Box(_avatar, pos, x * cos + z * sin, y, -x * sin + z * cos, w, h, d, c);
-            float speed = new Vector2(player.Velocity.X, player.Velocity.Z).Length();
-            float stride = Mount3D.IsRiding ? 0f : player.OnGround
-                ? MathF.Sin(Main.GlobalTimeWrappedHourly * 13f) * Math.Min(1f, speed * 0.3f)
-                : 0.65f;
-            for (int i = -1; i <= 1; i += 2)
-            {
-                float step = i * stride;
-                // Mid-air: both legs tucked/lifted instead of one planted.
-                float lift = player.OnGround ? Math.Max(0, step) * 0.19f : 0.12f;
-                float legs = i * (Mount3D.IsRiding ? 0.42f : 0.19f); // astride a mount
-                AvatarBox(legs, lift, step * 0.17f, 0.32f, 0.2f, 0.51f, p.shoeColor);
-                AvatarBox(legs, lift + 0.2f, step * 0.14f, 0.31f, 0.66f - lift, 0.36f, p.pantsColor);
-                AvatarBox(i * 0.46f, 1.12f, -step * 0.18f, 0.22f, 0.52f, 0.35f, p.shirtColor);
-                AvatarBox(i * 0.46f, 0.91f, -step * 0.18f, 0.21f, 0.21f, 0.32f, p.skinColor);
-                AvatarBox(i * 0.16f, 2.01f, -0.35f, 0.1f, 0.14f, 0.04f, p.eyeColor);
-            }
-            AvatarBox(0, 0.85f, 0, 0.69f, 0.85f, 0.49f, p.shirtColor);
-            AvatarBox(0, 1.7f, 0, 0.73f, 0.62f, 0.68f, p.skinColor);
-            AvatarBox(0, 2.27f, 0, 0.81f, 0.23f, 0.76f, p.hairColor);
-            AvatarBox(-0.26f, 2.13f, -0.36f, 0.24f, 0.16f, 0.09f, p.hairColor);
-            // Contact shadow underneath the feet.
-            if (!Minecart3D.IsRiding && !Mount3D.IsRiding)
-                AvatarBox(0, 0.02f, 0, 1.2f, 0.04f, 1.2f, new Color(40, 40, 40));
-            _avatar.CopyTo(_avatarBuffer);
-            _effect.World = Mount3D.RiderWorld(player);
-            DrawBoxes(gd, _avatarBuffer, _avatar.Count);
             _effect.World = Matrix.Identity;
         }
 
@@ -3083,7 +3039,7 @@ namespace Terrarium3D
             }
         }
 
-        private static Vector3 BillboardRight(Vector3 forward)
+        internal static Vector3 BillboardRight(Vector3 forward)
         {
             Vector3 right = Vector3.Cross(forward, Vector3.UnitY);
             return right.LengthSquared() < 1e-12f ? Vector3.UnitX : Vector3.Normalize(right);
@@ -3104,7 +3060,23 @@ namespace Terrarium3D
             {
                 _propEffect.ReferenceAlpha = 0;
                 gd.BlendState = BlendState.AlphaBlend;
-                DrawNpcSprites(gd, player, BillboardRight(forward));
+                Vector3 right = BillboardRight(forward);
+                DrawNpcSprites(gd, player, right);
+                if (TerrariumSystem.CurrentCameraMode != CameraMode.FirstPerson && PlayerBillboard3D.Frame is { } frame)
+                {
+                    Vector3 feet = player.Position;
+                    Matrix world = _propEffect.World;
+                    try
+                    {
+                        gd.DepthStencilState = DepthStencilState.Default;
+                        _propEffect.World = Minecart3D.IsRiding
+                            ? PlayerBillboard3D.CartWorld(feet, CartOrigin(player), Minecart3D.SlopePitch)
+                            : Mount3D.BillboardWorld(player);
+                        DrawSprite(gd, frame, frame.Bounds, right, feet.X, feet.Y - PlayerBillboard3D.BottomOffset,
+                            PlayerBillboard3D.Scale, World3D.GetTileLight((int)feet.X, (int)-feet.Y, PropFloor), false, feet.Z);
+                    }
+                    finally { _propEffect.World = world; }
+                }
             }
             finally
             {

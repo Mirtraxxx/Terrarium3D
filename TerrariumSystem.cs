@@ -95,6 +95,12 @@ namespace Terrarium3D
                     return;
                 orig(self);
             };
+            if (!Main.dedServ)
+                On_Main.Draw += (orig, self, time) =>
+                {
+                    PlayerBillboard3D.Prepare(self.GraphicsDevice);
+                    orig(self, time);
+                };
             if (!Main.dedServ && DebugCapture.Enabled)
             {
                 On_Main.Update += (orig, self, time) =>
@@ -134,10 +140,9 @@ namespace Terrarium3D
 
         private static void DisposeGraphicsOnMainThread(Renderer3D renderer, Texture2D bgPixel)
         {
-            if (renderer == null && bgPixel == null)
-                return;
             Main.QueueMainThreadAction(() =>
             {
+                try { PlayerBillboard3D.Dispose(); } catch { }
                 try { renderer?.Dispose(); } catch { }
                 try { bgPixel?.Dispose(); } catch { }
                 try { Melee3D.Dispose(); } catch { }
@@ -170,6 +175,7 @@ namespace Terrarium3D
             _mineCooldown = 0f;
             _placeCooldown = 0f;
             _mountCooldown = 0f;
+            PlayerBillboard3D.Reset();
             _isAttacking = _slashParity = false;
             _swingLoopPhase = _placeBounce = _stride = _sway = 0f;
             _lookLag = Vector2.Zero;
@@ -277,6 +283,12 @@ namespace Terrarium3D
             Active3D = true;
             CurrentCameraMode = mode;
             CurrentTarget = null;
+        }
+
+        internal static void GetDioramaCamera(Player3D player, out Vector3 eye, out Vector3 forward)
+        {
+            eye = new Vector3(player.Position.X, player.Position.Y + 6.5f, -19.5f);
+            forward = Vector3.Normalize(player.Position + Vector3.Up * 1.8f - eye);
         }
 
         // Mario-3D style behind-the-back chase camera: 8.5 tiles behind the
@@ -512,7 +524,10 @@ namespace Terrarium3D
                 {
                     Raycast3D.HitResult h = CurrentTarget.Value;
                     if (Placing3D.Place(local, torch, h.PlaceTx, h.PlaceTy, h.PlaceZ))
+                    {
+                        PlayerBillboard3D.Use(torch, Vector3.Zero, 0.25f);
                         _placeBounce = 1f;
+                    }
                     _torchCooldown = 0.25f;
                 }
                 else if (torch == null)
@@ -651,6 +666,7 @@ namespace Terrarium3D
             }
             if (!ridingCart)
                 Liquid3D.UpdatePlayerLiquid(dt, Player, jump);
+            PlayerBillboard3D.Tick(Player, local.HeldItem, ridingCart || Mount3D.IsRiding);
             Player.SyncToTerraria(local);
             Enemy3D.Update(dt, Player);
             if (!ridingCart)
@@ -667,8 +683,7 @@ namespace Terrarium3D
             if (DioramaMode)
             {
                 // Aim from the external diorama camera through the cursor.
-                eye = new Vector3(Player.Position.X, Player.Position.Y + 6.5f, -19.5f);
-                Vector3 fwd = Vector3.Normalize(Player.Position + new Vector3(0f, 1.8f, 0f) - eye);
+                GetDioramaCamera(Player, out eye, out Vector3 fwd);
                 Vector3 right = Vector3.Normalize(Vector3.Cross(fwd, Vector3.UnitY));
                 float kx = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenWidth * 0.5f);
                 float ky = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenHeight * 0.5f);
@@ -754,34 +769,37 @@ namespace Terrarium3D
 
                 if (Melee3D.TryAttack(local, Player, meleeOrigin, meleeDir, out float meleeCooldown))
                 {
+                    PlayerBillboard3D.Use(local.HeldItem, meleeDir, meleeCooldown);
                     _mineCooldown = meleeCooldown;
                 }
                 else if (RangedMagic3D.TryUse(local, Player, meleeOrigin, meleeDir, out float rangedCooldown))
                 {
+                    PlayerBillboard3D.Use(local.HeldItem, meleeDir, rangedCooldown);
                     _mineCooldown = rangedCooldown;
                 }
                 else if (local.HeldItem != null && local.HeldItem.axe > 0 && TryChopTree(eye, dir))
                 {
-                    // Chopped a real tree; cooldowns set inside TryChopTree.
+                    PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
                 }
                 else if (local.HeldItem != null && local.HeldItem.pick > 0
                     && Crafting3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine))
                 {
                     _mineCooldown = Math.Clamp(local.HeldItem.useTime / 60f, 0.12f, 0.35f);
+                    PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
                 }
                 else if (local.HeldItem != null && local.HeldItem.pick > 0
                     && TryFindSpecialPropHit(eye, dir, TileID.Heart, out Raycast3D.HitResult heartHit))
                 {
-                    UpdateMiningProgress(local, heartHit);
+                    UpdateMiningProgress(local, heartHit, dir);
                 }
                 else if (CurrentTarget.HasValue && local.HeldItem != null && local.HeldItem.pick > 0)
                 {
-                    UpdateMiningProgress(local, CurrentTarget.Value);
+                    UpdateMiningProgress(local, CurrentTarget.Value, dir);
                 }
                 else if (local.HeldItem?.hammer > 0
                     && TryFindSpecialPropHit(eye, dir, TileID.ShadowOrbs, out Raycast3D.HitResult orbHit))
                 {
-                    UpdateMiningProgress(local, orbHit);
+                    UpdateMiningProgress(local, orbHit, dir);
                 }
                 else if (local.HeldItem?.hammer > 0 && Player.CurrentLayer == World3D.HomeZ + 1 && dir.Z > 0f)
                 {
@@ -794,6 +812,8 @@ namespace Terrarium3D
                         && !Raycast3D.Cast(eye, dir, offset.Length(), out _))
                     {
                         World3D.EditTiles(tx, ty, () => WorldGen.KillWall(tx, ty));
+                        if (Main.tile[tx, ty].WallType == WallID.None)
+                            PlayerBillboard3D.Use(local.HeldItem, dir, 0.16f);
                         _mineCooldown = 0.16f;
                     }
                 }
@@ -875,6 +895,7 @@ namespace Terrarium3D
                 {
                     if (Placing3D.Place(local, local.HeldItem, h.PlaceTx, h.PlaceTy, h.PlaceZ))
                     {
+                        PlayerBillboard3D.Use(local.HeldItem, dir, 0.18f);
                         _placeCooldown = 0.18f;
                         _placeBounce = 1f;
                     }
@@ -1453,7 +1474,7 @@ namespace Terrarium3D
 
         // Progressive mining: each pickaxe swing deals pickPower damage until
         // the block's hardness is reached, then it breaks. InstantMine = 1 hit.
-        private void UpdateMiningProgress(Player local, Raycast3D.HitResult h)
+        private void UpdateMiningProgress(Player local, Raycast3D.HitResult h, Vector3 aim)
         {
             Item held = local.HeldItem;
             int pickPower = Math.Max(20, held?.pick ?? 20);
@@ -1482,12 +1503,15 @@ namespace Terrarium3D
                     && !World3D.MineOverrideProp(h.Tx, h.Ty, h.Z)
                     && !World3D.MineOverrideProp(h.PlaceTx, h.PlaceTy, h.PlaceZ))
                     _mineCooldown = 0.16f;
+                else
+                    PlayerBillboard3D.Use(held, aim, _mineCooldown);
                 _mineDamage = 0f;
                 _hasMineTarget = false;
                 SandboxHooks.HasMiningTarget = false;
                 return;
             }
 
+            PlayerBillboard3D.Use(held, aim, _mineCooldown);
             float hardness = isHeart ? pickPower * 2f
                 : isPlatform ? 50f
                 : isSolid ? GetHardness(solidType) : 50f;

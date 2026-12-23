@@ -50,6 +50,8 @@ public partial class Player3D
     private int _jumpTicks, _rocketDelay, _rocketSoundDelay, _runSoundDelay;
     private bool _releaseJump = true, _rocketRelease = true, _canRocket, _flapSound;
     private int _wingFrame, _wingFrameCounter;
+    internal int WingFrame => _wingFrame;
+    internal int WingFrameCounter => _wingFrameCounter;
     private float _extraJumpDuration;
     private float _flightTrailTimer;
     private float _accumulator;

@@ -14,6 +14,12 @@ install: `-p:tML=<folder>\`.
 
 | check | proves |
 | --- | --- |
+| avatar-facing | Chase and diorama directions, yaw wraparound and facing hysteresis |
+| avatar-walk | Equal X, Z and diagonal cadence, standing, apex, landing and riding |
+| avatar-wings | Simulated wing frames, fuel preservation and continuously animated wings |
+| avatar-items | Swing phases, torch hold, ranged aim, hidden items, drill and swaps |
+| avatar-restore | Player fields, menu and mount shader restored after a forced draw failure |
+| avatar-anchor | Foot placement, pixel scale, single mount seat offset and sloped cart |
 | match, match-config | `FillVoxels`, `TryGetTileType`, `TryGetPlatformType`, `IsSolid`, `GetPropZ` equal `RefWorld3D.cs` |
 | match-edits | the same after mining, placing, props, craters, external edits, save/load |
 | edit-log | craters and single edits are one `TryGetEditsSince` region; every changed voxel is within it plus the `Influence` constants; `Reset` returns false |

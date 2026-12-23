@@ -5,5 +5,10 @@
     <TargetFramework>net8.0</TargetFramework>
     <PlatformTarget>AnyCPU</PlatformTarget>
     <LangVersion>12.0</LangVersion>
+    <!-- tests/ is a separate console project; keep it out of the mod. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests/**</DefaultItemExcludes>
   </PropertyGroup>
+  <ItemGroup>
+    <AdditionalFiles Remove="tests/**" />
+  </ItemGroup>
 </Project>

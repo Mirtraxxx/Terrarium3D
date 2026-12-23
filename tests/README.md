@@ -1,0 +1,41 @@
+# Headless tests
+
+Compiles the mod's sources into a console program against the installed tModLoader
+(read only) and runs them on a synthetic world. No game, window or GraphicsDevice.
+
+From the mod folder (Git Bash; in PowerShell use `& "$env:USERPROFILE\.dotnet\dotnet"`):
+
+    "$USERPROFILE/.dotnet/dotnet" run -c Release --project tests -p:BuildMod=false
+    "$USERPROFILE/.dotnet/dotnet" run -c Release --project tests -p:BuildMod=false -- match edit-log
+
+Arguments are check names (`bench` runs both benchmarks). Exit code: 0 pass,
+1 failure, 2 unknown name. `TEST_TRACE=1` prints stack traces. Another tModLoader
+install: `-p:tML=<folder>\`.
+
+| check | proves |
+| --- | --- |
+| match, match-config | `FillVoxels`, `TryGetTileType`, `TryGetPlatformType`, `IsSolid`, `GetPropZ` equal `RefWorld3D.cs` |
+| match-edits | the same after mining, placing, props, craters, external edits, save/load |
+| edit-log | each crater is one `TryGetEditsSince` region covering every changed voxel; `Reset` returns false |
+| packaging | `build.txt` keeps `tests/` out of the mod |
+| bench-fill, bench-crater | ms, reference and current |
+
+`RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
+
+## Adding a check
+
+Write a method in `Checks.cs` that throws on failure and list it in `Checks.All`.
+
+## Reusing the world
+
+`SyntheticWorld.Build()` initialises Terraria and recreates `Main.tile` (call it
+again to undo edits; then `World3D.Reset()`). `SyntheticWorld.Areas` names the
+regions; `Set`, `Clear`, `Wall`, `Fill`, `Room`, `Pool` change the world.
+
+## Not covered
+
+- Anything drawing or reading a GraphicsDevice: renderer meshes, textures, shaders, VFX, HUD.
+- `WorldGen.KillTile` / `PlaceTile` are stubs (`Headless.cs`): no neighbour
+  collapse, multi-tile removal, framing on placement, item drops or dust.
+- Lighting (`AddLight` / `GetColor` throw and are swallowed), sound, liquid flow.
+- Real world generation, multiplayer, in-game frame time.

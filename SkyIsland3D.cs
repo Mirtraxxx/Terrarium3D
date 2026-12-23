@@ -18,6 +18,7 @@ public static class SkyIsland3D
     private const int HeaderLen = 14;
 
     private static readonly List<Island> _islands = new();
+    internal static IReadOnlyList<Island> HorizonIslands => _islands;
     private static bool _built;
     private static int _keyWorldId, _keyMaxX, _keyMaxY, _keyDepth;
 
@@ -486,6 +487,14 @@ public static class SkyIsland3D
             if (tx < X0 || tx >= X0 + W || z < 0 || z >= Depth) return 0;
             int i = At(tx, z);
             return wat[i] == None || ty < wat[i] || ty >= top[i] ? (byte)0 : ty == wat[i] ? amt[i] : (byte)255;
+        }
+
+        internal (int Top, int Bottom, float Water, ushort Material) Horizon(int x, int z)
+        {
+            int i = At(x, z);
+            if (top[i] == None) return default;
+            return (top[i], bot[i], wat[i] == None ? 0 : wat[i] + 1 - amt[i] / 255f,
+                soil[i] > 0 ? grass : body);
         }
 
         public (int top, int wat) Column(int tx, int z)

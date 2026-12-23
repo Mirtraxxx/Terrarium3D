@@ -341,10 +341,37 @@ public static class RendererChecks
     // Main-thread time per frame of the chunk cache. 30 tiles per second at 60 fps.
     public static void BenchWalk()
     {
+        Fresh();
+        HorizonChecks.Wide();
+        foreach (bool enabled in new[] { false, true })
+        {
+            using var wide = NewRenderer();
+            wide.HorizonEnabled = enabled;
+            Settle(wide, View(1000, 110, false));
+            var timeout = Stopwatch.StartNew();
+            while (enabled && !wide.Horizon.Idle)
+            {
+                Checks.Assert(timeout.Elapsed.TotalSeconds < 30, "wide horizon never settled");
+                wide.UpdateChunks(null, View(1000, 110, false));
+                Thread.Sleep(1);
+            }
+            GC.Collect();
+            int installed = wide.Horizon.Installed;
+            var frames = new List<double>();
+            for (int i = 0; i < 280; i++)
+            {
+                long start = Stopwatch.GetTimestamp();
+                wide.UpdateChunks(null, View(1000+i*.5f, 110, false));
+                frames.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                Thread.Sleep(Math.Max(0,16-(int)frames[^1]));
+            }
+            Checks.Assert(enabled ? wide.Horizon.Installed > installed : installed == 0, "wide horizon scheduler");
+            Report(enabled ? "wide horizon" : "wide baseline", frames);
+        }
         foreach (var (name, y, underground) in new[] { ("surface", 100, false), ("caves", 200, true) })
         {
             Fresh();
-            var renderer = NewRenderer();
+            using var renderer = NewRenderer();
             Settle(renderer, View(170, y, underground));
             GC.Collect();
             var ms = new List<double>();
@@ -373,6 +400,6 @@ public static class RendererChecks
     {
         ms.Sort();
         Console.WriteLine($"  {name,-14} ms per frame: median {ms[ms.Count / 2],6:F2}, "
-            + $"99% {ms[(int)((ms.Count - 1) * 0.99)],6:F2}, worst {ms[^1],6:F2} ({ms.Count} frames)");
+            + $"95% {ms[(int)((ms.Count - 1) * 0.95)],6:F2}, 99% {ms[(int)((ms.Count - 1) * 0.99)],6:F2}, worst {ms[^1],6:F2} ({ms.Count} frames)");
     }
 }

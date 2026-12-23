@@ -122,7 +122,7 @@ public static class World3D
     // (tx, z), scaled to [-3, +4], tapered smoothly over fromHome 2..6 so
     // HomeZ +/- 1 is strictly 0 and there is no cliff next to HomeZ.
     // Positive raises sandbars / shoreline, negative carves dips.
-    private static int OceanDeltaValue(int tx, int z, int homeZ)
+    internal static int OceanDeltaValue(int tx, int z, int homeZ)
     {
         int fromHome = Math.Abs(z - homeZ);
         if (fromHome < 2)
@@ -273,7 +273,7 @@ public static class World3D
     public static int GetValleyRimRaise(int tx, int z)
         => ValleyRimRaise(Depth, tx, z);
 
-    private static int ValleyRimRaise(int depth, int tx, int z)
+    internal static int ValleyRimRaise(int depth, int tx, int z)
     {
         if (depth < 60)
             return 0;

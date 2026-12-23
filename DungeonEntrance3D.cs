@@ -223,6 +223,18 @@ internal sealed class DungeonEntrance3D
         return new(new[] { cx, f, end, dominant + 1, lo, hi, gate, dir, keepDeck, porchDeck }, map, p);
     }
 
+    internal static (int Roof, int Deck, int Edge, int Lip, ushort Brick) Horizon(int x, int depth)
+    {
+        if (depth < 60 || current is not { } d || x < d.left || x > d.right) return default;
+        int roof = d.profile[(x - d.center + Radius) * Stride];
+        if (roof >= d.floor) return default;
+        int along = (x - d.gate) * d.facing;
+        int end = d.facing > 0 ? x - d.left : d.right - x;
+        int deck = along <= 0 ? d.keepDeck : d.porchDeck;
+        bool tower = along <= 0 ? end < 7 || along > -7 : deck - roof >= 3;
+        return (roof, deck, depth / 2 - (along > 0 ? 9 : tower ? 4 : 5), tower ? 6 : 1, (ushort)(d.brick - 1));
+    }
+
     internal static Column At(int x, int y, int depth)
     {
         if (depth < 60 || y >= (int)Main.worldSurface || Math.Abs(x - Main.dungeonX) > Radius) return default;

@@ -297,6 +297,8 @@ namespace Terrarium3D
         private int _lastDepth;
         private int _lastRoomDepth;
         private bool _underground;
+        internal readonly HorizonLod3D Horizon = new();
+        internal bool HorizonEnabled = true;
         private ulong _refreshLightAt;
         private float PropFloor => _underground ? 0.04f : 0.35f;
         internal static float WallZ => World3D.Depth - 0.04f;
@@ -351,7 +353,7 @@ namespace Terrarium3D
                 float fov = thirdPerson ? 66f : diorama ? 56f
                     : Math.Clamp(TerrariumConfig.Instance?.FieldOfView ?? 75f, 60f, 100f);
                 _effect.Projection = Matrix.CreatePerspectiveFieldOfView(
-                    MathHelper.ToRadians(fov), gd.Viewport.AspectRatio, 0.1f, 720f);
+                    MathHelper.ToRadians(fov), gd.Viewport.AspectRatio, 0.1f, _underground ? 720f : 1200f);
                 _effect.View = Matrix.CreateLookAt(eye, eye + forward, Vector3.Up);
 
                 // TerrariumSystem already drew the static real biome
@@ -361,19 +363,20 @@ namespace Terrarium3D
                 if (!_underground)
                     DrawSkyDome(gd, eye, player.Position.X, diorama);
 
-                // Surface: crisp to ~125 tiles, only the outer edge blends.
+                // Surface fog follows contiguous committed pages during streaming.
                 // Caves: black fog pushed out so torch light matters.
                 // Hell: volcanic dark-red fog pushed further out so the wide
                 // cavern reads as vast instead of pitch black.
                 bool inHell = Main.LocalPlayer?.ZoneUnderworldHeight == true;
-                float fogStart = inHell ? 52f : (_underground ? 38f : ViewRadiusX * 0.78f);
-                float fogEnd = inHell ? 125f : (_underground ? 74f : ViewRadiusX * 1.12f);
+                float fogEnd = inHell ? 125f : (_underground ? 74f : Horizon.FogEnd);
+                float fogStart = inHell ? 52f : (_underground ? 38f : fogEnd * (550f / 850f));
                 Vector3 fogVec = (_underground && !inHell) ? Vector3.Zero : fogColor.ToVector3();
 
                 _visibleChunks.Clear();
                 _frustum.Matrix = _effect.View * _effect.Projection;
                 foreach (Chunk chunk in _chunks.Values)
-                    if (chunk.Buffer != null && _frustum.Intersects(chunk.Bounds))
+                    if (chunk.Buffer != null && (_underground || !Horizon.Replaces(chunk.Core.Left))
+                        && _frustum.Intersects(chunk.Bounds))
                         _visibleChunks.Add(chunk);
                 AnimateProps();
                 // Opaque tile buckets, per chunk.
@@ -386,6 +389,11 @@ namespace Terrarium3D
                 _effect.FogEnd = fogEnd;
                 _effect.FogColor = fogVec;
 
+                if (!_underground && !inHell)
+                {
+                    Liquid3D.Prepare(player, diorama, false);
+                    Horizon.Draw(gd, _effect, _whiteTexture, _frustum);
+                }
                 DrawLayers(gd, _effect, Layer.Opaque, Layer.Models);
                 // Biome picture walls: wrapped UVs, visible from both sides.
                 gd.SamplerStates[0] = SamplerState.PointWrap;
@@ -436,7 +444,8 @@ namespace Terrarium3D
                     _effect.FogStart, _effect.FogEnd, _effect.FogColor);
 
                 // Crystal-clear 3D water, lava, honey, and shimmer volumes.
-                Liquid3D.DrawWorldLiquids(gd, _effect.View, _effect.Projection, player, diorama, _underground, fogStart, fogEnd, fogVec);
+                if (_underground || inHell) Liquid3D.Prepare(player, diorama, _underground);
+                Liquid3D.DrawPrepared(gd, _effect.View, _effect.Projection, player, diorama, _underground, fogStart, fogEnd, fogVec);
 
                 // Glass walls at z = 0 and z = Depth.
                 if (TerrariumConfig.Instance?.ShowGlassWalls == true)
@@ -906,6 +915,7 @@ namespace Terrarium3D
 
         public void Dispose()
         {
+            Horizon.Dispose();
             PlayerBillboard3D.Dispose();
             foreach (var crack in _cracks) crack?.Dispose();
             Array.Clear(_cracks);
@@ -1140,6 +1150,30 @@ namespace Terrarium3D
             if (edited)
                 ApplyEdits(gd, px, py);
             Stream(gd, px, py, clock);
+            if (!view.Underground && HorizonEnabled && py < World3D.UnderworldY)
+            {
+                var window = CommittedWindow(px, minBand, maxBand);
+                Horizon.Update(gd, px, depth, window, clock.Elapsed.TotalMilliseconds >= StreamBudgetMs);
+                Horizon.Connect(_chunks);
+            }
+        }
+
+        internal HorizonLod3D.Window CommittedWindow(int px, int minBand, int maxBand)
+        {
+            bool Complete(int x)
+            {
+                for (int y = minBand; y <= maxBand; y++)
+                    if (!_chunks.TryGetValue((x,y), out var chunk) || !chunk.Core.IsEmpty && !chunk.HasMesh) return false;
+                return true;
+            }
+            int left = FloorDiv(px, ChunkWidth), right = left;
+            if (Complete(left))
+            {
+                while (Complete(left - 1)) left--;
+                while (Complete(right)) right++;
+            }
+            return new(Math.Max(0,left*ChunkWidth), Math.Min(Main.maxTilesX,right*ChunkWidth),
+                minBand*ChunkHeight, (maxBand+1)*ChunkHeight);
         }
 
         private static Chunk NewChunk(int chunkX, int yBand)

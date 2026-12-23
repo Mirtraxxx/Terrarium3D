@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using Microsoft.Xna.Framework;
+using MonoMod.RuntimeDetour;
 using Terraria;
 using Terraria.ID;
 using static Terrarium3D.HorizonGeometry3D;
@@ -57,6 +58,21 @@ internal static class HorizonChecks
     internal static void Bounds()
     {
         Wide();
+        var sky = Main.ColorOfTheSkies;
+        bool day = Main.dayTime;
+        try
+        {
+            Main.dayTime = false;
+            Main.ColorOfTheSkies = Color.Black;
+            var night = Renderer3D.SurfaceDaylight();
+            Main.dayTime = true;
+            Main.ColorOfTheSkies = Color.White;
+            var sun = Renderer3D.SurfaceDaylight();
+            Assert(night.R > 0 && night.B < 90 && sun == Color.White, "horizon day/night tint");
+        }
+        finally { Main.dayTime = day; Main.ColorOfTheSkies = sky; }
+        TerrainDaylight();
+        Wide();
         foreach (int d in new[] {18,60,96,120})
         foreach (int x in new[] {0,Main.maxTilesX-1})
         foreach (int step in new[] {4,8})
@@ -77,6 +93,111 @@ internal static class HorizonChecks
         Assert(renderer.Horizon.Samples == 0 && renderer.Horizon.Counts == default,"underground scheduled horizon");
     }
 
+    // Unlit terrain, as far from the 2D viewport: the meshes show the outdoor
+    // daylight, or the 0.35 floor (89) where none reaches.
+    private static void TerrainDaylight()
+    {
+        static void Stone(int left, int top, int right, int bottom)
+        {
+            for (int x = left; x <= right; x++)
+            for (int y = top; y <= bottom; y++)
+            {
+                Tile t = Main.tile[x,y];
+                t.HasTile = true; t.TileType = TileID.Stone;
+            }
+        }
+        static void Air(int left, int top, int right, int bottom, ushort wall = WallID.None)
+        {
+            for (int x = left; x <= right; x++)
+            for (int y = top; y <= bottom; y++)
+            {
+                Tile t = Main.tile[x,y];
+                t.HasTile = false; t.LiquidAmount = 0; t.WallType = wall;
+            }
+        }
+
+        Wide();
+        Air(1030,0,1125,107); Stone(1030,108,1125,129); // flat ground
+        Stone(1038,30,1052,36);                         // sky island over it
+        Stone(1096,60,1120,107);                        // cliff, west face at x 1096
+        Stone(1062,101,1078,107); Air(1063,102,1077,107,WallID.Wood); // walled house
+        Air(1055,160,1058,162);                         // cave below the surface
+        // One-tile walled pockets, to see the light inside solid ground.
+        Air(1034,111,1034,111,WallID.Stone);
+        Air(1056,115,1056,115,WallID.Stone);
+        Air(1101,90,1101,90,WallID.Stone);
+        Air(1105,90,1105,90,WallID.Stone);
+        World3D.Reset();
+
+        var sky = Main.ColorOfTheSkies;
+        bool day = Main.dayTime;
+        var lighting = typeof(Lighting).GetMethod("GetColor", new[] { typeof(int), typeof(int) });
+        using var unlit = new Hook(lighting, new Func<Func<int,int,Color>,int,int,Color>((_,_,_) => Color.Black));
+        try
+        {
+            Main.dayTime = true; Main.ColorOfTheSkies = Color.White;
+            using var renderer = RendererChecks.NewRenderer();
+            var view = RendererChecks.View(1070,100,false);
+            RendererChecks.Settle(renderer,view);
+
+            // Brightest corner of the face of tile tx,ty towards dx,dy at HomeZ.
+            int Face(int tx, int ty, int dx, int dy)
+            {
+                var centre = new Vector3(tx+.5f+dx*.5f, -ty-.5f-dy*.5f, World3D.HomeZ+.5f);
+                foreach (var chunk in renderer.Chunks)
+                foreach (var range in chunk.Ranges)
+                {
+                    if (range.Layer is not (Renderer3D.Layer.Opaque or Renderer3D.Layer.GrassTop)) continue;
+                    for (int i = range.Start; i < range.Start+range.Count; i += 6)
+                    {
+                        Vector3 min = new(float.MaxValue), max = new(float.MinValue);
+                        int red = 0;
+                        for (int k = i; k < i+6; k++)
+                        {
+                            var v = chunk.CpuVertices[k];
+                            min = Vector3.Min(min,v.Position); max = Vector3.Max(max,v.Position);
+                            red = Math.Max(red,v.Color.R);
+                        }
+                        if ((min+max)/2 == centre) return red;
+                    }
+                }
+                throw new Exception($"no face on tile {tx},{ty} towards {dx},{dy}");
+            }
+
+            const int Sun = 200, Dark = 90;
+            Assert(Face(1034,108,0,-1) > Sun, "flat ground is dark");
+            Assert(Face(1045,108,0,-1) > Sun, "ground under a sky island is dark");
+            Assert(Face(1096,95,-1,0) > Sun, "cliff face is dark");
+            int shallow = Face(1034,110,0,1), deep = Face(1056,114,0,1);
+            Assert(shallow > deep + 10 && shallow < Sun/2, $"no fade into the ground ({shallow}, {deep})");
+            Assert(deep < 55, "daylight reached deep into the ground");
+            Assert(Face(1070,108,0,-1) <= Dark, "walled house floor has daylight");
+            Assert(Face(1056,163,0,-1) <= Dark, "cave below the surface has daylight");
+
+            // Opening the pocket at x 1101 (chunk 68) lights the tile at 1104 (chunk 69).
+            int buried = Face(1104,90,1,0);
+            Assert(buried < 77, "buried rock has daylight"); // an unlit x side is 75 at most
+            int Wall(ushort wall)
+            {
+                var t = Main.tile[1101,90];
+                t.WallType = wall;
+                World3D.NotifyExternalTileEdit(1101,90);
+                renderer.UpdateChunks(null,view);
+                typeof(Main).GetField("_gameUpdateCount", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                    .SetValue(null, Main.GameUpdateCount + 13); // the deferred relight
+                RendererChecks.Settle(renderer,view);
+                return Face(1104,90,1,0);
+            }
+            Assert(Wall(WallID.None) > buried + 20, "opening did not light the next chunk");
+            Assert(Wall(WallID.Stone) == buried, "closing left the next chunk lit");
+
+            Main.dayTime = false;
+            RendererChecks.Settle(renderer,view);
+            Assert(Face(1070,108,0,-1) <= Dark && Face(1056,163,0,-1) <= Dark, "daylight indoors at night");
+        }
+        finally { Main.dayTime = day; Main.ColorOfTheSkies = sky; }
+    }
+
     internal static void Seam()
     {
         Wide();
@@ -86,9 +207,14 @@ internal static class HorizonChecks
         var chunks = renderer.Chunks.Where(c => !c.Core.IsEmpty).ToArray();
         var near = renderer.CommittedWindow(1040,-1,6);
         Assert(near.Left == chunks.Min(c => c.Core.Left) && near.Right == chunks.Max(c => c.Core.Right),"retained chunk omitted");
-        var missing = chunks.First(c => c.ChunkX == 73);
+        var deep = chunks.First(c => c.ChunkX == 65 && c.YBand == 6);
+        deep.HasMesh = false;
+        Assert(renderer.CommittedWindow(1040,-1,6) == near,"deep rebuild collapsed surface");
+        deep.HasMesh = true;
+        var missing = chunks.First(c => c.ChunkX == 73 && c.YBand == 3);
         missing.HasMesh = false;
         Assert(renderer.CommittedWindow(1040,-1,6).Right == 73*16,"crossed missing job");
+        Assert(renderer.Horizon.Detailed.Contains(74*16),"pending strip hid a loaded neighbor");
         missing.HasMesh = true; missing.NeedsMesh = true;
         Assert(renderer.CommittedWindow(1040,-1,6) == near,"lost committed replacement");
         for (int offset = 0; offset < 16; offset++)
@@ -148,6 +274,20 @@ internal static class HorizonChecks
     internal static void Island()
     {
         Wide();
+        int canopy = 960;
+        foreach (ushort type in new ushort[] { TileID.LeafBlock, TileID.LivingMahoganyLeaves,
+            TileID.LivingWood, TileID.LivingMahogany, TileID.Hive, TileID.Cobweb, TileID.LivingFire, TileID.SnowBlock })
+        {
+            var t = Main.tile[canopy,20]; t.HasTile = true; t.TileType = type;
+            canopy += 4;
+        }
+        using (var tree = Page(960))
+        {
+            for (int x = 960; x < canopy; x += 4)
+                Assert(tree.Columns[x-960] is { Ground: >= 106, Roof: 0 }, "tree became ground or roof");
+            using var mesh = Build(tree);
+            Assert(mesh.Vertices.Take(mesh.V).All(v => v.Position.Y <= -96), "sky-high tree ramp");
+        }
         foreach (int center in new[] {1000,1100})
         {
             for (int x = center-22; x <= center+22; x++)
@@ -220,8 +360,11 @@ internal static class HorizonChecks
         for (int i = 0; i < 200; i++) lod.Update(null,1100,96,View(1100));
         Assert(GC.GetAllocatedBytesForCurrentThread() == bytes && lod.Samples == samples,"stationary allocation or sampling");
         Assert(lod.FogEnd == 850,"full fog range");
+        lod.Update(null,1101,96,View(1101));
+        Assert(lod.FogEnd == 850,"walking snapped fog");
         World3D.NotifyExternalTileEdit(1501,105);
         Fill(lod,1100);
+        Assert(lod.FogEnd == 850,"editing snapped fog");
         Assert(lod.Installed == count+1,"unrelated page rebuilt");
         World3D.NotifyExternalTileEdit(1501,105);
         lod.Update(null,1100,96,View(1100));

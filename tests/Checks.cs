@@ -60,6 +60,7 @@ public static class Checks
         ("old-man", TownChecks.OldMan),
         ("open-door", OpenDoor),
         ("mod-windows", WindowChecks.CheatSheet),
+        ("projectile-depth", ProjectileChecks.Run),
         ("hell", Hell),
         ("dungeon-entrance", DungeonEntranceChecks.Run),
         ("sky-islands", SkyIslandChecks.Run),

@@ -40,6 +40,7 @@ public static class Checks
         ("mount-vanilla", MountChecks.MatchesVanilla),
         ("mount-drill", MountChecks.Drill),
         ("mount-lifecycle", MountChecks.Lifecycle),
+        ("old-man", TownChecks.OldMan),
     };
 
     private const int ChunkW = 18, ChunkH = 34;

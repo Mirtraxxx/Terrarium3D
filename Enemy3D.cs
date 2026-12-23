@@ -23,6 +23,7 @@ public static class Enemy3D
     private const float Skin = 0.003f;
     private const float MinZ = 0.7f;
     private const float ControlRange = 110f;
+    private const float TownSightRange = 60f; // vanilla moves town NPCs home only out of sight
 
     private struct MobState
     {
@@ -66,6 +67,9 @@ public static class Enemy3D
         if (!IsBossSupportedIn3D(npc) && npc.boss)
             return false;
         if (npc.realLife >= 0 || npc.aiStyle == NPCAIStyleID.Worm)
+            return false;
+        // Cursed, or Skeletron is dead: vanilla's AI is what removes him.
+        if (npc.type == NPCID.OldMan && (npc.ai[3] == 1f || NPC.downedBoss3))
             return false;
         float range = npc.boss ? 140f : ControlRange;
         float dx = npc.Center.X / 16f - TerrariumSystem.Player.Position.X;
@@ -157,6 +161,10 @@ public static class Enemy3D
                     s.ActionTimer = 1.35f;
                 }
             }
+            if (npc.townNPC)
+                KeepAtHome(ref s, npc, player, halfW, height, justInit);
+            else if (justInit && IsPassive(npc))
+                StandClear(ref s, halfW, height);
             bool wasOnGround = s.OnGround;
             float prevY = s.Pos.Y;
 
@@ -271,6 +279,61 @@ public static class Enemy3D
         s.FlankAngle = (Hash01(i, 11) - 0.5f) * 1.1f;
         s.HomeX = s.Pos.X;
         s.BossPhase = 0; s.BossCounter = 0; s.BossTimer = 0f; s.DashDir = Vector3.Zero;
+    }
+
+    // PreAI replaces the vanilla AI, and with it the rule that puts a town NPC back
+    // home at night (the Old Man always) while nobody is looking.
+    private static void KeepAtHome(ref MobState s, NPC npc, Player3D player, float halfW, float height, bool justInit)
+    {
+        bool oldMan = npc.type == NPCID.OldMan;
+        int homeX = oldMan ? Main.dungeonX : npc.homeTileX;
+        int homeY = oldMan ? Main.dungeonY : npc.homeTileY;
+        if ((oldMan || !npc.homeless) && WorldGen.InWorld(homeX, homeY, 20))
+        {
+            s.HomeX = homeX + 0.5f;
+            if (oldMan || !Main.dayTime || Main.raining || Main.eclipse || Main.slimeRain)
+            {
+                while (!WorldGen.SolidOrSlopedTile(homeX, homeY) && homeY < Main.maxTilesY - 20)
+                    homeY++;
+                bool away = MathF.Abs(s.Pos.X - s.HomeX) > 14f || MathF.Abs(s.Pos.Y + homeY) > 6f;
+                bool unseen = MathF.Abs(s.Pos.X - player.Position.X) > TownSightRange
+                    && MathF.Abs(s.HomeX - player.Position.X) > TownSightRange;
+                // The Old Man may already be lost near the player when 3D takes over.
+                if (away && (unseen || (oldMan && justInit)))
+                {
+                    s.Pos = new Vector3(s.HomeX, -homeY, World3D.HomeZ + 0.5f);
+                    s.Vel = Vector3.Zero;
+                    justInit = true;
+                }
+            }
+        }
+        if (justInit)
+            StandClear(ref s, halfW, height);
+    }
+
+    // Other layers can be solid where the vanilla slice is open: take the nearest
+    // depth with room for the body, preferably with ground under it.
+    private static void StandClear(ref MobState s, float halfW, float height)
+    {
+        float wanted = s.Pos.Z;
+        float clear = World3D.HomeZ + 0.5f;
+        bool anyClear = false;
+        for (int step = 0; step <= 24; step++)
+        {
+            s.Pos.Z = wanted + (step % 2 == 0 ? step / 2 : -(step + 1) / 2);
+            if (s.Pos.Z < halfW + 0.1f || s.Pos.Z > World3D.Depth - halfW - 0.1f
+                || AabbHitsSolid(ref s, halfW, height, out _, out _, out _, out _, out _, out _))
+                continue;
+            float ground = GroundTopBelow(ref s);
+            if (ground > float.MinValue && s.Pos.Y - ground <= 3f)
+                return;
+            if (!anyClear)
+            {
+                anyClear = true;
+                clear = s.Pos.Z;
+            }
+        }
+        s.Pos.Z = clear;
     }
 
     private static void SyncBack(NPC npc, MobState s)
@@ -416,6 +479,8 @@ public static class Enemy3D
 
     private static (float, float, float, bool) SteerTown(ref MobState s, NPC npc, Player3D player, float dt, float dx, float dz, float distH)
     {
+        if (Main.LocalPlayer?.talkNPC == npc.whoAmI)
+            return (YawFromVector(dx, dz), 0f, 2.5f, false); // listening
         if (s.PauseTimer > 0f)
         {
             s.PauseTimer -= dt;
@@ -433,6 +498,12 @@ public static class Enemy3D
         else
             s.ActionTimer -= dt;
 
+        // Turn on the spot at a wall or ledge: walking on while turning went over it.
+        if (ProbeBlocked(ref s))
+        {
+            s.WanderYaw = s.Yaw + (s.TurnSpeed < 0f ? -0.6f : 0.6f);
+            return (s.WanderYaw, 0f, 2.4f, false);
+        }
         float target = s.WanderYaw;
         if (MathF.Abs(s.Pos.X - s.HomeX) > 12f)
             target = YawFromVector(s.HomeX - s.Pos.X, 0f); // curve gently back home
@@ -441,8 +512,6 @@ public static class Enemy3D
             s.WanderYaw += s.TurnSpeed * dt;
             target = s.WanderYaw;
         }
-        if (ProbeBlocked(ref s))
-            s.WanderYaw += MathF.Sign(s.TurnSpeed == 0f ? 1f : s.TurnSpeed) * 2.4f * dt;
         return (target, 1.2f + Hash01(npc.whoAmI, 7) * 0.8f, 2.0f, true);
     }
 

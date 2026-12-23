@@ -38,8 +38,10 @@ public static class Headless
         // Replace them with the only part the voxel rules can see.
         killHook = new Hook(typeof(WorldGen).GetMethod("KillTile", Any),
             new Action<Action<int, int, bool, bool, bool>, int, int, bool, bool, bool>(
-                (_, i, j, _, _, _) =>
+                (_, i, j, fail, effectOnly, _) =>
                 {
+                    if (fail || effectOnly)
+                        return; // dust only: a grappling hook latching leaves the tile
                     Tile t = Main.tile[i, j];
                     t.HasTile = false;
                 }));

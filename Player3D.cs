@@ -143,6 +143,8 @@ public partial class Player3D
 
     private void UpdatePhysics(float dt, Vector3 wish, bool jump, bool sprint, bool dropThrough, Player local, Vector3 dashWish, bool ropeDown, bool ropeUpByLook)
     {
+        if (MoveGrappled(dt, local, wish, jump, dropThrough, ropeUpByLook))
+            return;
         if (Mount3D.UpdateRide(this, local, wish, jump, dropThrough, out Mount3D.Ride ride))
         {
             _prevJump = jump;
@@ -159,7 +161,7 @@ public partial class Player3D
         _rocketTimeMax = local?.rocketTimeMax ?? 0;
         if (_wingsLogic == 0) _wingTime = 0f;
         if (_rocketBoots == 0) _rocketTime = _rocketDelay = 0;
-        bool hasGear = _wingsLogic > 0 || _rocketBoots > 0;
+        bool hasGear = _wingsLogic > 0 || _rocketBoots > 0 || local != null && (_jumpTicks > 0 || GrappleFling); // vanilla arc after a hook
         if (OnGround || onRope)
             RefreshExtraJumps(local);
 
@@ -644,7 +646,7 @@ public partial class Player3D
         // Running shoes anywhere, or wings in the air, move the vanilla way. Otherwise: instant walk/sprint.
         bool boots = local != null && local.accRunSpeed > 4f;
         bool winged = _wingsLogic > 0 && !OnGround;
-        if (SandboxHooks.FlyMode || !(boots || winged))
+        if (SandboxHooks.FlyMode || !(boots || winged || GrappleFling && local != null))
         {
             float speed = 18f;
             if (!SandboxHooks.FlyMode)

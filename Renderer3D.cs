@@ -442,6 +442,7 @@ namespace Terrarium3D
                 MobilityVfx3D.Draw(gd, _effect.View, _effect.Projection, player);
                 Mount3D.Draw(gd, _effect.View, _effect.Projection, player, !thirdPerson && !diorama, diorama,
                     _effect.FogStart, _effect.FogEnd, _effect.FogColor);
+                Grapple3D.Draw(gd, _effect.View, _effect.Projection, player, PropFloor, fogStart, fogEnd, fogVec);
 
                 // Crystal-clear 3D water, lava, honey, and shimmer volumes.
                 if (_underground || inHell) Liquid3D.Prepare(player, diorama, _underground);
@@ -3326,6 +3327,8 @@ namespace Terrarium3D
                 Projectile proj = Main.projectile[i];
                 if (proj == null || !proj.active || proj.type < ProjectileID.None || proj.type >= TextureAssets.Projectile.Length)
                     continue;
+                if (proj.aiStyle == ProjAIStyleID.Hook)
+                    continue; // Grapple3D draws hooks, at their own depth
 
                 float ix = proj.Center.X / 16f;
                 float iy = -proj.Center.Y / 16f;

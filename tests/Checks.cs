@@ -22,6 +22,8 @@ public static class Checks
         ("packaging", Packaging),
         ("bench-fill", BenchFill),
         ("bench-crater", BenchCrater),
+        ("liquid", LiquidChecks.Incremental),
+        ("bench-liquid", LiquidChecks.Bench),
     };
 
     private const int ChunkW = 18, ChunkH = 34;

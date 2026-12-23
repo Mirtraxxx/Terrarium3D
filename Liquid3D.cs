@@ -64,9 +64,10 @@ public static class Liquid3D
     // Column solidity survives between rebuilds, so a rebuild only queries
     // tiles that are new or near a change. A column depends on tiles around it
     // (rim hills, cave mouths, arches); a sky island depends on its whole span.
+    // EditMargin is how far outside an edited tile derived voxels can change.
     private const int ColumnsWide = 128, ColumnsHigh = 64; // window 113x61 plus neighbours
     private const int SeenWide = 256, SeenHigh = 128;      // window plus dependency margin
-    private const int TileReachX = 6, TileReachY = 12, WetReach = 2, SkyReach = 46;
+    private const int EditMargin = 12, WetReach = 2, SkyReach = 46;
 
     private struct Column
     {
@@ -234,6 +235,24 @@ public static class Liquid3D
             c.Epoch = 0;
     }
 
+    // Drops the cached columns an edit of these tiles can have changed.
+    private static void InvalidateAround(int cx, int cy, int minTx, int minTy, int maxTx, int maxTy)
+    {
+        for (int y = Math.Max(minTy - EditMargin, cy - 31); y <= Math.Min(maxTy + EditMargin, cy + 31); y++)
+        for (int x = Math.Max(minTx - EditMargin, cx - 57); x <= Math.Min(maxTx + EditMargin, cx + 57); x++)
+            Invalidate(x, y, false);
+        InvalidateSky(minTx, minTy, maxTx, maxTy);
+    }
+
+    private static void InvalidateSky(int minTx, int minTy, int maxTx, int maxTy)
+    {
+        if (_skyColumns == 0)
+            return;
+        for (int y = minTy - EditMargin; y <= maxTy + EditMargin; y++)
+        for (int x = minTx - SkyReach; x <= maxTx + SkyReach; x++)
+            Invalidate(x, y, true);
+    }
+
     private static void RefreshColumns(int cx, int cy, int depth)
     {
         _pass++;
@@ -251,16 +270,12 @@ public static class Liquid3D
             _epoch++;
         _cacheVersion = World3D.Version;
         foreach (World3D.EditRegion r in _edits)
-        {
-            for (int y = Math.Max(r.MinTy - 1, cy - 31); y <= Math.Min(r.MaxTy + 1, cy + 31); y++)
-            for (int x = Math.Max(r.MinTx - 1, cx - 57); x <= Math.Min(r.MaxTx + 1, cx + 57); x++)
-                Invalidate(x, y, false);
-        }
+            InvalidateAround(cx, cy, r.MinTx, r.MinTy, r.MaxTx, r.MaxTy);
 
         // Terraria changes tiles without logging them (liquid, grass, doors), so
         // compare everything a cached column can depend on with the last rebuild.
         _changed.Clear();
-        int spanX = 57 + SkyReach, spanY = 31 + TileReachY;
+        int spanX = 57 + SkyReach, spanY = 31 + EditMargin;
         for (int y = Math.Max(0, cy - spanY); y <= Math.Min(Main.maxTilesY - 1, cy + spanY); y++)
         for (int x = Math.Max(0, cx - spanX); x <= Math.Min(Main.maxTilesX - 1, cx + spanX); x++)
         {
@@ -273,17 +288,19 @@ public static class Liquid3D
                 _changed.Add((x, y, (seen.State ^ state) == 2));
             seen = (key, _pass, state);
         }
-        foreach (var change in _changed)
+        foreach (var (x, y, wetOnly) in _changed)
         {
-            int reachX = change.WetOnly ? WetReach : TileReachX;
-            int reachY = change.WetOnly ? WetReach : TileReachY;
-            for (int y = change.Y - reachY; y <= change.Y + reachY; y++)
-            for (int x = change.X - reachX; x <= change.X + reachX; x++)
-                Invalidate(x, y, false);
-            if (_skyColumns > 0)
-                for (int y = change.Y - TileReachY; y <= change.Y + TileReachY; y++)
-                for (int x = change.X - SkyReach; x <= change.X + SkyReach; x++)
-                    Invalidate(x, y, true);
+            if (!wetOnly)
+            {
+                InvalidateAround(cx, cy, x, y, x, y);
+                continue;
+            }
+            // Liquid appearing or leaving only reaches its neighbours, except on
+            // a sky island, whose shape depends on holding any liquid at all.
+            for (int dy = -WetReach; dy <= WetReach; dy++)
+            for (int dx = -WetReach; dx <= WetReach; dx++)
+                Invalidate(x + dx, y + dy, false);
+            InvalidateSky(x, y, x, y);
         }
 
         int minX = Math.Max(0, cx - 56), maxX = Math.Min(Main.maxTilesX - 1, cx + 56);
@@ -366,12 +383,16 @@ public static class Liquid3D
         // Version bumps without a logged region have no known location.
         if (!World3D.TryGetEditsSince(since, _edits) || World3D.Version - since != _edits.Count)
             return true;
+        // A sky island can change from much farther than EditMargin.
+        if (_skyColumns > 0 && _edits.Count > 0)
+            return true;
         foreach (World3D.EditRegion r in _edits)
         {
-            if ((long)(r.MaxTx - r.MinTx + 5) * (r.MaxTy - r.MinTy + 5) > 2048)
+            const int reach = EditMargin + 1; // a face also reads the next column
+            if ((long)(r.MaxTx - r.MinTx + 2 * reach) * (r.MaxTy - r.MinTy + 2 * reach) > 4096)
                 return true;
-            for (int y = Math.Max(0, r.MinTy - 2); y <= Math.Min(Main.maxTilesY - 1, r.MaxTy + 2); y++)
-            for (int x = Math.Max(0, r.MinTx - 2); x <= Math.Min(Main.maxTilesX - 1, r.MaxTx + 2); x++)
+            for (int y = Math.Max(0, r.MinTy - reach); y <= Math.Min(Main.maxTilesY - 1, r.MaxTy + reach); y++)
+            for (int x = Math.Max(0, r.MinTx - reach); x <= Math.Min(Main.maxTilesX - 1, r.MaxTx + reach); x++)
                 if (Main.tile[x, y].LiquidAmount > 0)
                     return true;
         }

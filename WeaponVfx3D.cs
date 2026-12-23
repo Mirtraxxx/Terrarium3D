@@ -53,7 +53,7 @@ public static class WeaponVfx3D
     {
         speed = Math.Max(1, speed);
         Add(new Fx { Type = Kind.Wave, Position = origin, Direction = Unit(dir, Vector3.Forward),
-            Roll = _reverseWave ? -0.42f : 0.42f,
+            Roll = _reverseWave ? -0.28f : 0.28f,
             Speed = speed, Life = Math.Min(3f, 105f / speed), Sprite = ProjectileID.TerraBlade2Shot });
         _reverseWave = !_reverseWave;
     }
@@ -240,9 +240,12 @@ public static class WeaponVfx3D
             p += dir * (1.2f * (1f - launch) * (1f - visibility));
 
             Basis(dir, out var u, out var v);
-            Vector3 span = Radial(u, v, fx.Roll);
-            // Pitch the blade plane 30 degrees so the curve stays visible down the flight axis.
-            Vector3 lead = dir * 0.8660254f + Vector3.Cross(span, dir) * 0.5f;
+            Vector3 upAxis = v.Y < 0f ? -v : v;
+            Vector3 span = Radial(upAxis, u, fx.Roll);
+            // Turn the curve sideways so it stays visible down the flight axis.
+            Vector3 side = Unit(Vector3.Cross(span, dir), u);
+            float sideSign = MathF.Sign(fx.Roll);
+            Vector3 lead = dir * 0.82f + side * (0.57f * sideSign);
             // Frame 3's central rim spans pixels 164-165 of the 170-pixel mask.
             float rimRadius = 2.48f * scale;
             Vector3 origin = p - lead * (rimRadius * 80f / 85f);

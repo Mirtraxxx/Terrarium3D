@@ -406,21 +406,78 @@ public static class World3D
 
     public static void NotifyExternalTileEdit(int tx, int ty) => RecordSingleEdit(tx, ty);
 
+    // Inclusive tile rectangle touched by one edit, across all z layers.
+    public readonly record struct EditRegion(int MinTx, int MinTy, int MaxTx, int MaxTy);
+
+    private const int MaxEditLog = 4096;
+    private static readonly List<(int Version, EditRegion Region)> EditLog = new();
+    private static int _editLogStart; // edits after this version are all in EditLog
+
+    // Appends every edit made after `version`. Returns false when the caller
+    // must treat the whole world as changed (reset, import, or log overrun).
+    public static bool TryGetEditsSince(int version, List<EditRegion> output)
+    {
+        if (version < _editLogStart)
+            return false;
+        foreach (var (editVersion, region) in EditLog)
+            if (editVersion > version)
+                output.Add(region);
+        return true;
+    }
+
+    public static void NotifyExternalTileEdits(int minTx, int minTy, int maxTx, int maxTy)
+    {
+        RecordRegion(new EditRegion(minTx, minTy, maxTx, maxTy));
+        LastEditSingleTile = false;
+    }
+
+    private static void RecordRegion(EditRegion region)
+    {
+        lastSkyTx = int.MinValue;
+        Version++;
+        if (EditLog.Count >= MaxEditLog)
+        {
+            _editLogStart = EditLog[MaxEditLog / 2 - 1].Version;
+            EditLog.RemoveRange(0, MaxEditLog / 2);
+        }
+        EditLog.Add((Version, region));
+    }
+
+    private static void RecordWorldChange()
+    {
+        lastSkyTx = int.MinValue;
+        LastEditSingleTile = false;
+        Version++;
+        EditLog.Clear();
+        _editLogStart = Version;
+    }
+
     private static void RecordSingleEdit(int tx, int ty)
     {
         LastEditTx = tx;
         LastEditTy = ty;
         LastEditSingleTile = true;
-        lastSkyTx = int.MinValue;
-        Version++;
+        RecordRegion(new EditRegion(tx, ty, tx, ty));
+    }
+
+    // Fills cells[((ty - minTy) * width + (tx - minTx)) * Depth + z] with
+    // 0 for empty, else type + 1, where type is what TryGetTileType returns,
+    // falling back to TryGetPlatformType. Out-of-world cells are 0.
+    public static void FillVoxels(int minTx, int minTy, int width, int height, ushort[] cells)
+    {
+        int depth = Depth;
+        int i = 0;
+        for (int ty = minTy; ty < minTy + height; ty++)
+            for (int tx = minTx; tx < minTx + width; tx++)
+                for (int z = 0; z < depth; z++)
+                    cells[i++] = TryGetTileType(tx, ty, z, out ushort type)
+                        || TryGetPlatformType(tx, ty, z, out type) ? (ushort)(type + 1) : (ushort)0;
     }
 
     public static void Reset()
     {
         Overrides.Clear();
-        LastEditSingleTile = false;
-        lastSkyTx = int.MinValue;
-        Version++;
+        RecordWorldChange();
     }
 
     // Unpacks the Overrides dictionary into parallel arrays for TagCompound saving.
@@ -454,8 +511,7 @@ public static class World3D
             if (InBounds(xs[i], ys[i], zs[i]))
                 Overrides[Key(xs[i], ys[i], zs[i])] = vals[i];
         }
-        LastEditSingleTile = false;
-        Version++;
+        RecordWorldChange();
     }
 
     public static bool InBounds(int tx, int ty, int z)
@@ -1522,8 +1578,7 @@ public static class World3D
         if (carved > 0)
         {
             Item3D.RecordDropHint(cx + 0.5f, -cy - 0.5f, cz + 0.5f);
-            LastEditSingleTile = false;
-            Version++;
+            NotifyExternalTileEdits(cx - r, cy - r, cx + r, cy + r);
         }
         return carved;
     }

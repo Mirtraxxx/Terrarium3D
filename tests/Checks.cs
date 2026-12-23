@@ -51,6 +51,7 @@ public static class Checks
         ("open-door", OpenDoor),
         ("mod-windows", WindowChecks.CheatSheet),
         ("hell", Hell),
+        ("ocean", OceanChecks.Run),
     };
 
     // Opening a door must only clear the doorway: the walls beside it in depth

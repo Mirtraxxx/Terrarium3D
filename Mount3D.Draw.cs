@@ -135,6 +135,8 @@ public static partial class Mount3D
             local.fullRotation = 0f;
             for (int layer = 0; layer < 4; layer++)
             {
+                if (drill && firstPerson && layer == 0)
+                    continue; // the hoop circles the rider and would cover the view
                 Draws.Clear();
                 // PlayerDrawSet lifts the whole drawing by PlayerOffset and Mount.Draw takes it back.
                 mount.Draw(Draws, layer, local, new Vector2(-local.width * 0.5f, -pxHalf - mount.PlayerOffset), light, SpriteEffects.None, 0f);
@@ -172,9 +174,7 @@ public static partial class Mount3D
                         * Matrix.CreateRotationZ(rotation)
                         * Matrix.CreateScale(1f / 16f, -1f / 16f, 1f / 16f);
                     Vector3 at = new(d.position.X / 16f, (pxHalf - d.position.Y) / 16f, 0f);
-                    if (ring && firstPerson)
-                        at.Z = -1.15f; // the hoop circles the rider: keep it off the line of sight
-                    else if (ring && diorama)
+                    if (ring && diorama)
                         at.Z = 0.8f * Math.Clamp(-MathF.Sin(yaw) * 3f, -1f, 1f); // behind the rider, as in 2D
                     if (diode)
                     {

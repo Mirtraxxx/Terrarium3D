@@ -355,6 +355,8 @@ namespace Terrarium3D
                 RangedMagic3D.DrawWorldProjectiles(gd, _effect.View, _effect.Projection);
                 WeaponVfx3D.Draw(gd, _effect.View, _effect.Projection, player);
                 MobilityVfx3D.Draw(gd, _effect.View, _effect.Projection, player);
+                Mount3D.Draw(gd, _effect.View, _effect.Projection, player, !thirdPerson && !diorama, diorama,
+                    _effect.FogStart, _effect.FogEnd, _effect.FogColor);
 
                 // Crystal-clear 3D water, lava, honey, and shimmer volumes.
                 Liquid3D.DrawWorldLiquids(gd, _effect.View, _effect.Projection, player, diorama, _underground);
@@ -2043,7 +2045,7 @@ namespace Terrarium3D
             void AvatarBox(float x, float y, float z, float w, float h, float d, Color c)
                 => Box(_avatar, pos, x * cos + z * sin, y, -x * sin + z * cos, w, h, d, c);
             float speed = new Vector2(player.Velocity.X, player.Velocity.Z).Length();
-            float stride = player.OnGround
+            float stride = Mount3D.IsRiding ? 0f : player.OnGround
                 ? MathF.Sin(Main.GlobalTimeWrappedHourly * 13f) * Math.Min(1f, speed * 0.3f)
                 : 0.65f;
             for (int i = -1; i <= 1; i += 2)
@@ -2051,8 +2053,9 @@ namespace Terrarium3D
                 float step = i * stride;
                 // Mid-air: both legs tucked/lifted instead of one planted.
                 float lift = player.OnGround ? Math.Max(0, step) * 0.19f : 0.12f;
-                AvatarBox(i * 0.19f, lift, step * 0.17f, 0.32f, 0.2f, 0.51f, p.shoeColor);
-                AvatarBox(i * 0.19f, lift + 0.2f, step * 0.14f, 0.31f, 0.66f - lift, 0.36f, p.pantsColor);
+                float legs = i * (Mount3D.IsRiding ? 0.42f : 0.19f); // astride a mount
+                AvatarBox(legs, lift, step * 0.17f, 0.32f, 0.2f, 0.51f, p.shoeColor);
+                AvatarBox(legs, lift + 0.2f, step * 0.14f, 0.31f, 0.66f - lift, 0.36f, p.pantsColor);
                 AvatarBox(i * 0.46f, 1.12f, -step * 0.18f, 0.22f, 0.52f, 0.35f, p.shirtColor);
                 AvatarBox(i * 0.46f, 0.91f, -step * 0.18f, 0.21f, 0.21f, 0.32f, p.skinColor);
                 AvatarBox(i * 0.16f, 2.01f, -0.35f, 0.1f, 0.14f, 0.04f, p.eyeColor);
@@ -2062,10 +2065,12 @@ namespace Terrarium3D
             AvatarBox(0, 2.27f, 0, 0.81f, 0.23f, 0.76f, p.hairColor);
             AvatarBox(-0.26f, 2.13f, -0.36f, 0.24f, 0.16f, 0.09f, p.hairColor);
             // Contact shadow underneath the feet.
-            if (!Minecart3D.IsRiding)
+            if (!Minecart3D.IsRiding && !Mount3D.IsRiding)
                 AvatarBox(0, 0.02f, 0, 1.2f, 0.04f, 1.2f, new Color(40, 40, 40));
             _avatar.CopyTo(_avatarBuffer);
+            _effect.World = Mount3D.RiderWorld(player);
             DrawBoxes(gd, _avatarBuffer, _avatar.Count);
+            _effect.World = Matrix.Identity;
         }
 
         private static Texture2D LoadWallTexture(ushort type)

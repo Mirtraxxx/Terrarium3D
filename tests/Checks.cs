@@ -32,6 +32,9 @@ public static class Checks
         ("boots-vanilla", MovementChecks.BootsMatchVanilla),
         ("fast-collision", MovementChecks.FastMovementCollides),
         ("frame-rate", MovementChecks.FrameRateIndependent),
+        ("mount-vanilla", MountChecks.MatchesVanilla),
+        ("mount-drill", MountChecks.Drill),
+        ("mount-lifecycle", MountChecks.Lifecycle),
     };
 
     private const int ChunkW = 18, ChunkH = 34;

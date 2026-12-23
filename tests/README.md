@@ -48,6 +48,8 @@ install: `-p:tML=<folder>\`.
 | liquid-flow | gravity liquid flow off HomeZ: bottom and side breaks, platforms, sky-lake drain, settled = 0 work, save/load |
 | liquid-range | water at dx 120 / dy 80, 8-tile walk cached == full, pools 128 apart do not alias, cache tables are powers of two with headroom |
 | ranged-mobs | real `NPC.UpdateNPC`: a Skeleton Archer, Necromancer, Hornet and Spiked Slime off HomeZ fire vanilla's projectile and hurt the player at vanilla damage (the archer at vanilla arrow speed, standing still), none hurts through a wall across the depth, a Goblin Sorcerer casts and teleports, a Zombie keeps 3D steering and 2D is vanilla |
+| shot-homing | at a player 20 layers deeper, the shots of a Nebula Soldier, Brain and Beast, a Stardust Jellyfish and a Ragged Caster home or launch into depth and hurt |
+| shot-following | a Desert Djinn's curse and a dandelion seed drift after a player 6 layers deeper as they do after one 6 tiles to the side |
 | breath-3d | breath/wet follow 3D position: HomeZ water does not drain breath at HomeZ + 20, off-HomeZ bowl water does |
 | projectile-depth | real `Projectile.Update`: an NPC's aimed shot reaches a player 20 layers from HomeZ at vanilla speed, a shot on another layer does no damage, a wall that exists only off HomeZ blocks in Z and in X, a reused slot inherits nothing, no per-tick allocation in open air, sprite angle from front and back, 2D mode unchanged |
 

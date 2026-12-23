@@ -63,6 +63,8 @@ public static class Checks
         ("mod-windows", WindowChecks.CheatSheet),
         ("projectile-depth", ProjectileChecks.Run),
         ("ranged-mobs", RangedChecks.Run),
+        ("shot-homing", RangedChecks.ShotHoming),
+        ("shot-following", RangedChecks.ShotFollowing),
         ("hell", Hell),
         ("dungeon-entrance", DungeonEntranceChecks.Run),
         ("sky-islands", SkyIslandChecks.Run),

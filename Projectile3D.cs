@@ -23,6 +23,7 @@ public static class Projectile3D
         public float Z;     // tiles
         public float Vz;    // px per update, like Projectile.velocity
         public float Turn;  // px per update, the homing strength seen in X/Y
+        public float HeadingX, HeadingZ; // Drifts(): the plane its AI runs in
     }
 
     private const float AimCone = 0.707f;   // cos 45: beyond that the shot was not meant for the player
@@ -159,6 +160,26 @@ public static class Projectile3D
         float level = run < 0.01f ? 0f : speed * MathF.Cos(pitch);
         p.velocity = new Vector2(run < 0.01f ? 0f : level * dx / run, -speed * MathF.Sin(pitch));
         s.Vz = run < 0.01f ? 0f : level * dz / run;
+    }
+
+    // Shots that drift after the player without ever turning sharply: AfterAI cannot
+    // see that in X/Y, so their AI runs in the plane through them and the player.
+    private static bool Drifts(int type)
+        => type is ProjectileID.DesertDjinnCurse or ProjectileID.DandelionSeed;
+
+    private static void Drift(On_Projectile.orig_VanillaAI orig, Projectile p, ref State s)
+    {
+        var at = new Vector3(p.Center.X / 16f, -p.Bottom.Y / 16f, s.Z);
+        Vector2 real = Enemy3D.EnterPlane(p, at, ref s.HeadingX, ref s.HeadingZ);
+        float along = p.velocity.X * s.HeadingX + s.Vz * s.HeadingZ;
+        var across = new Vector2(p.velocity.X - along * s.HeadingX, s.Vz - along * s.HeadingZ);
+        p.velocity.X = along;
+        try { orig(p); }
+        finally { Enemy3D.LeavePlane(real); }
+        across *= 0.9f; // the speed across the plane is not vanilla's to see: let it die out
+        float after = p.velocity.X;
+        p.velocity.X = after * s.HeadingX + across.X;
+        s.Vz = after * s.HeadingZ + across.Y;
     }
 
     // Whatever vanilla AI did to the horizontal speed, Z gets too.
@@ -428,17 +449,23 @@ public static class Projectile3D
             Follow(self, ref s);
     }
 
-    private static void OnAI(On_Projectile.orig_AI orig, Projectile self)
+    private static void OnVanillaAI(On_Projectile.orig_VanillaAI orig, Projectile self)
     {
         if (_moving < 0 || Main.projectile[_moving] != self)
         {
             orig(self);
             return;
         }
+        ref State s = ref States[_moving];
+        if (s.Npc && self.hostile && Drifts(self.type))
+        {
+            Drift(orig, self, ref s);
+            return;
+        }
         Vector2 before = self.velocity;
         orig(self);
         if (self.active)
-            AfterAI(self, ref States[_moving], before);
+            AfterAI(self, ref s, before);
     }
 
     private static void OnHandleMovement(On_Projectile.orig_HandleMovement orig, Projectile self,
@@ -503,7 +530,9 @@ public static class Projectile3D
     {
         On_Projectile.NewProjectile_IEntitySource_float_float_float_float_int_int_float_int_float_float_float += OnNewProjectile;
         On_Projectile.Update += OnUpdate;
-        On_Projectile.AI += OnAI;
+        // Not AI(): it is small enough to be inlined into an Update hook compiled before
+        // this one (Grapple3D has one), which left the hook dead.
+        On_Projectile.VanillaAI += OnVanillaAI;
         On_Projectile.HandleMovement += OnHandleMovement;
         On_Projectile.UpdatePosition += OnUpdatePosition;
 

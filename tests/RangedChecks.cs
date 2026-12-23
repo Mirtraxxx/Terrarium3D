@@ -5,6 +5,7 @@ using System.Reflection;
 using Microsoft.Xna.Framework;
 using MonoMod.RuntimeDetour;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.ID;
 
 namespace Terrarium3D.Tests;
@@ -156,6 +157,70 @@ public static class RangedChecks
             result.Damage = Life - player.statLife;
         }
         return result;
+    }
+
+    // Shots whose homing or launch only Projectile3D can carry into depth: each comes
+    // from the mob that fires it, at a player 20 tiles deeper.
+    public static void ShotHoming()
+        => AtDepth(failures =>
+        {
+            foreach (var (name, type, shot) in new[]
+            {
+                ("nebula soldier", 424, 573), ("nebula brain", 420, 576), ("nebula beast", 423, 575),
+                ("stardust jellyfish", 407, 539), ("ragged caster", 281, 293),
+            })
+                foreach (float z in new[] { Home, Home + 20f })
+                {
+                    Result r = Fight(type, shot, false, z, 10, wall: false, ticks: 1800);
+                    if (r.Damage == 0)
+                        failures.Add($"{name}: projectile {shot} never hurt the player {z - Home} tiles deeper ({r.Shots} fired)");
+                }
+        });
+
+    // Shots that drift after the player without ever turning sharply.
+    public static void ShotFollowing()
+        => AtDepth(failures =>
+        {
+            foreach (var (name, type, y, velocity) in new[]
+            {
+                ("djinn curse", 596, 24, Vector2.Zero),
+                ("dandelion seed", 836, 38, new Vector2(1f, 0f)), // hovers at the player's head
+            })
+                // The same 6 tiles to travel: along X, then in depth.
+                foreach (var (x, z) in new[] { (Px - 6, Home), (Px, Home + 6f) })
+                {
+                    Setup();
+                    Stand(z);
+                    Main.windSpeedCurrent = 0.6f;
+                    NPC from = Spawn(NPCID.Zombie, Px - 30, Home); // only the shot's source, on its own layer
+                    Projectile.NewProjectile(new EntitySource_Parent(from), new Vector2(x * 16, FloorY * 16 - y),
+                        velocity, type, 20, 1f, Main.myPlayer);
+                    for (int t = 0; t < 900 && player.statLife == Life; t++)
+                        Tick();
+                    if (player.statLife == Life)
+                        failures.Add($"{name}: projectile {type} never hurt the player {z - Home} tiles deeper");
+                }
+        });
+
+    private static void AtDepth(Action<List<string>> run)
+    {
+        var failures = new List<string>();
+        try
+        {
+            Mode(true);
+            run(failures);
+        }
+        finally
+        {
+            Mode(false);
+            Main.windSpeedCurrent = 0f;
+            foreach (NPC n in Main.npc)
+                n.active = false;
+            foreach (Projectile p in Main.projectile)
+                p.active = false;
+            Enemy3D.Reset();
+        }
+        Checks.Assert(failures.Count == 0, string.Join("\n  ", failures));
     }
 
     public static void Run()

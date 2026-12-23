@@ -18,8 +18,8 @@ public static partial class Enemy3D
     // Vanilla has no data saying who attacks at range.
     private static readonly bool[] Ranged = RangedTypes();
 
-    private static NPC _frame; // the mob whose vanilla AI is running swung
-    private static Vector3 _at; // its 3D bottom when that began
+    private static Entity _frame; // the mob or shot whose vanilla AI is running swung
+    private static Vector3 _at; // where it was in 3D when that began
     private static float _hx, _hz; // vanilla's +X in X/Z
     private static float _cx; // its center X, px
     private static readonly int[] Spawns = new int[8], Shots = new int[16];
@@ -67,23 +67,9 @@ public static partial class Enemy3D
         }
         ref MobState s = ref States[npc.whoAmI];
         Player body = Main.player[Main.myPlayer];
-        Vector2 real = body.position;
         Vector3 goal = TerrariumSystem.Player.Position;
-        float dx = goal.X - s.Pos.X, dz = goal.Z - s.Pos.Z;
-        float flat = MathF.Sqrt(dx * dx + dz * dz);
-        // +X stays on the side it was: a mob that passes the player finds them at -X, as
-        // in 2D, so directions vanilla keeps in ai[] still mean the same way.
-        float along = s.HeadingX == 0f && s.HeadingZ == 0f ? dx : dx * s.HeadingX + dz * s.HeadingZ;
-        float side = along < 0f ? -1f : 1f;
-        if (flat > 0.05f)
-            (s.HeadingX, s.HeadingZ) = (side * dx / flat, side * dz / flat);
-        else if (s.HeadingX == 0f && s.HeadingZ == 0f)
-            s.HeadingX = 1f;
-        (_hx, _hz) = (s.HeadingX, s.HeadingZ);
-        _cx = npc.Center.X;
-        _at = s.Pos;
         _spawns = _shots = 0;
-
+        Vector2 real = EnterPlane(npc, s.Pos, ref s.HeadingX, ref s.HeadingZ);
         // A caster's sphere aims once, on its first tick, and then flies straight.
         bool flying = npc.aiStyle == NPCAIStyleID.Spell && npc.type != NPCID.SolarFlare && npc.target != 255;
         bool teleporting = s.Spot != default && npc.ai[2] != 0f && npc.ai[3] != 0f;
@@ -99,9 +85,7 @@ public static partial class Enemy3D
         npc.direction = npc.spriteDirection = facing;
         npc.wet = Liquid3D.IsPointSubmerged(s.Pos + Vector3.Up * (npc.height / 32f), out _);
 
-        body.position.X = _cx + side * flat * 16f - body.width / 2f;
         Vector2 stood = npc.position;
-        _frame = npc;
         try
         {
             orig(npc);
@@ -116,8 +100,7 @@ public static partial class Enemy3D
         }
         finally
         {
-            _frame = null;
-            body.position = real;
+            LeavePlane(real);
         }
 
         for (int i = 0; i < _spawns; i++) // some are thrown after NewNPC returns
@@ -159,6 +142,36 @@ public static partial class Enemy3D
         float forward = s.Vel.X * _hx + s.Vel.Z * _hz;
         Vector2 across = new Vector2(s.Vel.X - forward * _hx, s.Vel.Z - forward * _hz) * 0.9f;
         s.Vel = SwungBack(v) + new Vector3(across.X, 0f, across.Y);
+    }
+
+    // Swings the player around `who` into its X/Y plane. +X points at them and stays on
+    // the side it was: what passes the player finds them at -X, as in 2D, so directions
+    // vanilla keeps in ai[] still mean the same way. Returns where the player really is.
+    internal static Vector2 EnterPlane(Entity who, Vector3 at, ref float headingX, ref float headingZ)
+    {
+        Vector3 goal = TerrariumSystem.Player.Position;
+        float dx = goal.X - at.X, dz = goal.Z - at.Z;
+        float flat = MathF.Sqrt(dx * dx + dz * dz);
+        float along = headingX == 0f && headingZ == 0f ? dx : dx * headingX + dz * headingZ;
+        float side = along < 0f ? -1f : 1f;
+        if (flat > 0.05f)
+            (headingX, headingZ) = (side * dx / flat, side * dz / flat);
+        else if (headingX == 0f && headingZ == 0f)
+            headingX = 1f;
+        (_hx, _hz) = (headingX, headingZ);
+        _cx = who.Center.X;
+        _at = at;
+        _frame = who;
+        Player body = Main.player[Main.myPlayer];
+        Vector2 real = body.position;
+        body.position.X = _cx + side * flat * 16f - body.width / 2f;
+        return real;
+    }
+
+    internal static void LeavePlane(Vector2 real)
+    {
+        _frame = null;
+        Main.player[Main.myPlayer].position = real;
     }
 
     // 3D velocity (tiles/s, +Y up) as vanilla's px/tick in the swung plane, and back.

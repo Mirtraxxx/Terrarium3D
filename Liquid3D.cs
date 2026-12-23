@@ -185,6 +185,44 @@ public static class Liquid3D
         return false;
     }
 
+    // Head/eye at the player's actual 3D position, not the hidden HomeZ slice.
+    public static bool IsHeadSubmerged(Player3D player, out int liquidType)
+        => IsPointSubmerged(player.Position + new Vector3(0f, Player3D.EyeHeight, 0f), out liquidType);
+
+    // Vanilla checks only Main.tile[x, y] on HomeZ, so it drains breath in
+    // mid-air when HomeZ holds water and misses off-HomeZ water. Drive wet
+    // and breath from the 3D body/head instead, one tick per call.
+    public static void UpdatePlayerBreath(Player local, Player3D player)
+    {
+        bool bodyInLiquid = IsPlayerInLiquid(player, out int bodyType);
+        local.wet = bodyInLiquid && bodyType != LiquidID.Lava;
+        if (SandboxHooks.GodMode)
+        {
+            local.breath = local.breathMax;
+            return;
+        }
+        bool headSubmerged = IsHeadSubmerged(player, out int headType);
+        if (!headSubmerged || headType == LiquidID.Lava || local.gills || local.accMerman)
+        {
+            // Dry 3D air (even if HomeZ has water): recover at vanilla cadence.
+            local.breathCD = 0;
+            if (local.breath < local.breathMax)
+                local.breath = Math.Min(local.breathMax, local.breath + 3);
+        }
+        else if (local.breathCD > 0)
+        {
+            local.breathCD--;
+        }
+        else
+        {
+            // Drain -1 every 7 ticks; vanilla drowning damage applies at 0.
+            local.breathCD = 6;
+            if (local.breath > 0)
+                local.breath--;
+        }
+        local.breath = Math.Clamp(local.breath, 0, local.breathMax);
+    }
+
     // Call after movement. Terraria remains responsible for breath and environmental damage.
     public static void UpdatePlayerLiquid(float dt, Player3D player, bool jumpHeld)
     {

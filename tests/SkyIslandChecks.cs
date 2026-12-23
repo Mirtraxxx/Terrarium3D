@@ -167,6 +167,26 @@ public static class SkyIslandChecks
         foreach (int z in new[] { home - 6, home + 6 })
             Checks.Assert(World3D.IsSolid(HouseCx - 7, HouseTop - 5, z),
                 $"DiscWall air wall at z={z} is not sealed");
+        // Every DiscWall interior tile at HomeZ ± 6 is Sunplate, including
+        // middle tiles far from any Sunplate block (zero Stone).
+        foreach (int z in new[] { home - 6, home + 6 })
+            for (int x = HouseCx - 7; x <= HouseCx + 7; x++)
+                for (int y = HouseTop - 9; y <= HouseTop - 2; y++)
+                    Checks.Assert(World3D.TryGetTileType(x, y, z, out ushort wall)
+                        && wall == TileID.Sunplate,
+                        $"DiscWall interior {x},{y} at z={z} is {(World3D.TryGetTileType(x, y, z, out ushort t3) ? t3.ToString() : "air")}, expected Sunplate");
+        // Door jambs (x = HouseCx - 8) are Sunplate at HomeZ ± 2..6 and
+        // air outside HomeZ ± 6.
+        for (int y = HouseTop - 3; y <= HouseTop - 1; y++)
+        {
+            foreach (int dz in new[] { -6, -5, -4, -3, -2, 2, 3, 4, 5, 6 })
+                Checks.Assert(World3D.TryGetTileType(HouseCx - 8, y, home + dz, out ushort jamb)
+                    && jamb == TileID.Sunplate,
+                    $"door jamb {HouseCx - 8},{y} at HomeZ {dz:+0;-0;+0} is {(World3D.TryGetTileType(HouseCx - 8, y, home + dz, out ushort t4) ? t4.ToString() : "air")}, expected Sunplate");
+            foreach (int dz in new[] { -8, -7, 7, 8 })
+                Checks.Assert(!World3D.IsSolid(HouseCx - 8, y, home + dz),
+                    $"door jamb {HouseCx - 8},{y} at HomeZ {dz:+0;-0;+0} should be air outside ±6");
+        }
     }
 
     private static void SnowTypes(SkyIsland3D.Island island)

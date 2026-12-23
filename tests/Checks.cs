@@ -30,6 +30,7 @@ public static class Checks
         ("liquid", LiquidChecks.Incremental),
         ("bench-liquid", LiquidChecks.Bench),
         ("liquid-range", LiquidChecks.Range),
+        ("breath-3d", LiquidChecks.Breath3D),
         ("craft-stations", CraftingChecks.Stations),
         ("craft-legacy", CraftingChecks.LegacyProps),
         ("craft-mining", CraftingChecks.Mining),

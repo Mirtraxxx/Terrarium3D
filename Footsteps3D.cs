@@ -14,7 +14,7 @@ public static class Footsteps3D
 
     public static void Update(float dt, Player3D player, bool sprinting)
     {
-        if (player == null || !player.OnGround)
+        if (player == null || !player.OnGround || player.IsBootRunning)
             return;
 
         float vx = player.Velocity.X;
@@ -23,7 +23,8 @@ public static class Footsteps3D
             return;
 
         _stepTimer += dt;
-        float interval = sprinting ? 0.27f : 0.40f;
+        // Fast without Shift too (boots still below their run speed): use the quick cadence.
+        float interval = sprinting || vx * vx + vz * vz > 11.5f * 11.5f ? 0.27f : 0.40f;
         if (_stepTimer < interval)
             return;
 

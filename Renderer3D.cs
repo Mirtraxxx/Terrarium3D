@@ -1589,7 +1589,7 @@ namespace Terrarium3D
                         Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, shade, biomeUv);
                 }
             }
-            if (t.WallType != WallID.None)
+            if (t.WallType != WallID.None && !DungeonEntrance3D.At(tx, ty, World3D.Depth).Owned)
             {
                 // Suppress floating sky ribbons: Living walls above the
                 // surface with no solid LivingWood enclosure on >=2 sides.

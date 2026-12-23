@@ -28,7 +28,8 @@ install: `-p:tML=<folder>\`.
 | mesh-faces | every open block face near the crimson chasm is meshed exactly once at every depth (no holes in cave walls) |
 | mesh-bomb | a crater shows in the same frame, rebuilds only chunks around it, and ends equal to a fresh build |
 | mesh-stations | a crafting station off HomeZ is drawn over its whole footprint with the frames vanilla gives it; one without a record stays 1x1 |
-| old-man | the Old Man stands at the dungeon door on clear ground, is back there when the player returns, and leaves after the curse |
+| dungeon-entrance | Depth-adaptive mirrored keeps (60?120), natural edge margins, six pillar rows, unsafe-wall pillar strips, unobstructed sky, stairs, shaft, center slices, bulk queries and persisted edits in all three brick colors |
+| old-man | all 40 Old Man identities stand on clear ground in both the original and colonnade fixtures, is back there when the player returns, and leaves after the curse |
 | open-door | opening a door clears only the doorway; the walls beside it in depth stay, whichever way it swings |
 | mod-windows | an open Cheat Sheet window counts as UI, so the mouse is released; a closed or closing one does not |
 | mesh-palms | palms are drawn with vanilla's frames, lean and crown, scattered over the depth, and an axe fells them where they are drawn |

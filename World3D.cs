@@ -629,6 +629,14 @@ public static class World3D
                 {
                     int i = ((ty - minTy) * width + (tx - minTx)) * depth;
                     bool edited = OverrideColumns.Contains(Key(tx, ty, 0) >> 8);
+                    var entrance = DungeonEntrance3D.At(tx, ty, depth);
+                    if (entrance.Owned)
+                    {
+                        for (int z = 0; z < depth; z++)
+                            cells[i + z] = edited && Overrides.TryGetValue(Key(tx, ty, z), out ushort edit)
+                                ? OverrideVoxel(edit) : entrance.Voxel(z - e.HomeZ);
+                        continue;
+                    }
                     var column = new Column(tx, ty) { Shared = true, SharedBase = (tx - minTx) * depth };
                     for (int z = 0; z < depth; z++)
                     {
@@ -696,6 +704,7 @@ public static class World3D
 
     public static void Reset()
     {
+        DungeonEntrance3D.Reset();
         SkyIsland3D.Reset();
         ClearOverrides();
         RecordWorldChange();
@@ -1041,6 +1050,14 @@ public static class World3D
                 || !Main.tileSolid[ovType] || Main.tileSolidTop[ovType])
                 return false;
             tileType = ovType;
+            return true;
+        }
+        var entrance = DungeonEntrance3D.At(tx, ty, e.Depth);
+        if (entrance.Owned)
+        {
+            int code = entrance.Evaluate(z - e.HomeZ);
+            if (code <= 0) { tileType = 0; return false; }
+            tileType = (ushort)(code - 1);
             return true;
         }
         var column = new Column(tx, ty);
@@ -1919,6 +1936,14 @@ public static class World3D
             return true;
         }
 
+        var entrance = DungeonEntrance3D.At(tx, ty, Depth);
+        if (entrance.Owned)
+        {
+            int code = entrance.Evaluate(z - HomeZ);
+            if (code >= 0) return false;
+            tileType = (ushort)(-code - 1);
+            return true;
+        }
         Tile t = Main.tile[tx, ty];
         if (!t.HasTile)
             return false;
@@ -1959,12 +1984,13 @@ public static class World3D
 
     private static void SnapshotOtherLayers(in Env e, ref Column column, int tx, int ty)
     {
+        var entrance = DungeonEntrance3D.At(tx, ty, e.Depth);
         for (int z = 0; z < e.Depth; z++)
         {
             long key = Key(tx, ty, z);
             if (z != e.HomeZ && !Overrides.ContainsKey(key))
             {
-                ushort voxel = column.Voxel(e, z);
+                ushort voxel = entrance.Owned ? entrance.Voxel(z - e.HomeZ) : column.Voxel(e, z);
                 // A HomeZ station must not be copied into every layer.
                 SetOverride(key, voxel > 0 && Crafting3D.IsStationTile(voxel - 1) ? (ushort)0 : voxel);
             }
@@ -2297,6 +2323,7 @@ public static class World3D
                 }
 
                 var column = new Column(tx, ty);
+                var entrance = DungeonEntrance3D.At(tx, ty, e.Depth);
                 int before = carved;
                 int zMax = Math.Min(e.Depth - 1, cz + r);
                 for (int z = Math.Max(0, cz - r); z <= zMax; z++)
@@ -2306,7 +2333,8 @@ public static class World3D
                         continue;
                     long key = Key(tx, ty, z);
                     ushort voxel = Overrides.TryGetValue(key, out ushort stored)
-                        ? OverrideVoxel(stored) : column.Voxel(e, z);
+                        ? OverrideVoxel(stored)
+                        : entrance.Owned ? entrance.Voxel(z - e.HomeZ) : column.Voxel(e, z);
                     if (voxel == 0)
                         continue;
                     carved++;

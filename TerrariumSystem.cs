@@ -246,6 +246,7 @@ namespace Terrarium3D
                 tag["zs"] = zs;
                 tag["vals"] = valsInt;
             }
+            DungeonEntrance3D.Save(tag);
             SkyIsland3D.SaveWorldData(tag);
         }
 
@@ -262,6 +263,7 @@ namespace Terrarium3D
                     vals[i] = (ushort)valsInt[i];
                 World3D.ImportOverrides(xs, ys, zs, vals);
             }
+            DungeonEntrance3D.Load(tag);
             SkyIsland3D.LoadWorldData(tag);
         }
 

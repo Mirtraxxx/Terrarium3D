@@ -33,6 +33,9 @@ public static class Checks
         ("boots-vanilla", MovementChecks.BootsMatchVanilla),
         ("fast-collision", MovementChecks.FastMovementCollides),
         ("frame-rate", MovementChecks.FrameRateIndependent),
+        ("mesh-faces", RendererChecks.MeshFaces),
+        ("mesh-bomb", RendererChecks.MeshBomb),
+        ("bench-walk", RendererChecks.BenchWalk),
     };
 
     private const int ChunkW = 18, ChunkH = 34;

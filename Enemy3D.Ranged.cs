@@ -133,7 +133,8 @@ public static partial class Enemy3D
                 && npc.type is not (NPCID.VortexRifleman or NPCID.VortexHornetQueen or NPCID.GigaZapper))
                 v.Y = MathF.Max(v.Y, 0f);
             // And the wall really ahead is only known here.
-            if (v.Y >= 0f && MathF.Abs(v.X) > 0.2f && TallWallAhead(ref s))
+            if (v.Y >= 0f && MathF.Abs(v.X) > 0.2f && TallWallAhead(ref s)
+                && !DoorAhead(s, npc, DoorProbe, out _, out _))
                 v.Y = -7f;
         }
         if (npc.direction != 0)
@@ -290,6 +291,31 @@ public static partial class Enemy3D
         return false;
     }
 
+    private static bool DoorInReach(int x)
+        => _frame is NPC npc && OnDoorway(States[npc.whoAmI], WalkerHalfWidth(npc))
+            && (x * 16 + 8 - npc.Center.X) * npc.direction * _hx > 0f;
+
+    // The edit itself is in the world, not the swung plane: opening cuts what hangs there.
+    private static bool OpenInFrame(On_WorldGen.orig_OpenDoor orig, int i, int j, int direction)
+    {
+        Entity frame = _frame;
+        bool done = false;
+        _frame = null;
+        try { World3D.EditTiles(i, j, () => done = orig(i, j, direction)); }
+        finally { _frame = frame; }
+        return done;
+    }
+
+    private static bool GateInFrame(On_WorldGen.orig_ShiftTallGate orig, int i, int j, bool closing, bool forced)
+    {
+        Entity frame = _frame;
+        bool done = false;
+        _frame = null;
+        try { World3D.EditTiles(i, j, () => done = orig(i, j, closing, forced)); }
+        finally { _frame = frame; }
+        return done;
+    }
+
     internal static void InstallHooks()
     {
         On_NPC.VanillaAI += OnVanillaAI;
@@ -320,12 +346,15 @@ public static partial class Enemy3D
             int x, int y, int range, int clearance, int fluff, bool centered, bool inAir) =>
             _frame == self ? TeleportAround(self, ref tile, range, clearance, fluff, inAir)
                 : orig(self, ref tile, x, y, range, clearance, fluff, centered, inAir);
-        // Doors vanilla finds ahead are the 2D map's, not the mob's layer: leave them alone.
-        On_WorldGen.OpenDoor += (orig, i, j, direction) => _frame == null && orig(i, j, direction);
-        On_WorldGen.ShiftTallGate += (orig, i, j, closing, forced) => _frame == null && orig(i, j, closing, forced);
+        // A door vanilla finds at the mob's X is only the mob's to use if it is ahead of it
+        // on its own layer. Other tiles are the 2D map's: leave them alone.
+        On_WorldGen.OpenDoor += (orig, i, j, direction) =>
+            _frame == null ? orig(i, j, direction) : DoorInReach(i) && OpenInFrame(orig, i, j, direction);
+        On_WorldGen.ShiftTallGate += (orig, i, j, closing, forced) =>
+            _frame == null ? orig(i, j, closing, forced) : DoorInReach(i) && GateInFrame(orig, i, j, closing, forced);
         On_WorldGen.KillTile += (orig, i, j, fail, effectOnly, noItem) =>
         {
-            if (_frame == null)
+            if (_frame == null || (fail && DoorInReach(i))) // the knock
                 orig(i, j, fail, effectOnly, noItem);
         };
         On_NPC.NPCCanStickToWalls += (orig, self) => _frame == null && orig(self);

@@ -22,10 +22,10 @@ public static class RangedChecks
     private static Player player;
     private static float Home => World3D.HomeZ + 0.5f;
 
-    private static void Mode(bool threeD)
+    internal static void Mode(bool threeD)
         => typeof(TerrariumSystem).GetProperty("Active3D", Any).SetValue(null, threeD);
 
-    private static void Setup()
+    internal static void Setup()
     {
         player = ProjectileChecks.Setup();
         for (int i = 1; i < Main.player.Length; i++)
@@ -68,7 +68,7 @@ public static class RangedChecks
         Main.screenHeight = 1080;
     }
 
-    private static NPC Spawn(int type, int tx, float z)
+    internal static NPC Spawn(int type, int tx, float z)
     {
         int i = (int)typeof(Enemy3D).GetMethod("SpawnStamped", Any)
             .Invoke(null, new object[] { type, new Vector2(tx * 16 + 8, FloorY * 16), z });
@@ -76,9 +76,11 @@ public static class RangedChecks
         return Main.npc[i];
     }
 
-    private static void Stand(float z)
+    private static void Stand(float z) => Stand(Px, z);
+
+    internal static void Stand(int x, float z)
     {
-        TerrariumSystem.Player.Position = new Vector3(Px + 0.5f, -FloorY, z);
+        TerrariumSystem.Player.Position = new Vector3(x + 0.5f, -FloorY, z);
         TerrariumSystem.Player.SyncToTerraria(player);
         player.statLife = player.statLifeMax = player.statLifeMax2 = Life;
         player.immune = false;
@@ -86,7 +88,7 @@ public static class RangedChecks
         Array.Clear(player.hurtCooldowns, 0, player.hurtCooldowns.Length);
     }
 
-    private static void Tick()
+    internal static void Tick()
     {
         TerrariumSystem.Player.SyncToTerraria(player);
         for (int i = 0; i < Main.maxNPCs; i++)

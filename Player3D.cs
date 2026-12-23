@@ -407,6 +407,7 @@ public class Player3D
     // same 3D layer as the player (within 0.85 tiles of the prop's Z).
     public bool IsTouchingRope()
     {
+        bool IsRopeTile(ushort tt) => tt is TileID.Rope or TileID.SilkRope or TileID.VineRope or TileID.WebRope or TileID.MysticSnakeRope;
         int x0 = (int)MathF.Floor(Position.X - HalfWidth);
         int x1 = (int)MathF.Floor(Position.X + HalfWidth - Eps);
         int y0 = (int)MathF.Floor(Position.Y);
@@ -420,13 +421,12 @@ public class Player3D
             int ty = -iy - 1;
             if (ty < 0 || ty >= Main.maxTilesY || ix < 0 || ix >= Main.maxTilesX)
                 continue;
+            if (iz >= 0 && iz < World3D.Depth && World3D.TryGetOverride(ix, ty, iz, out ushort ov) && IsRopeTile(ov))
+                return true;
             Tile tile = Main.tile[ix, ty];
-            if (!tile.HasTile)
+            if (!tile.HasTile || !IsRopeTile(tile.TileType))
                 continue;
-            ushort tt = tile.TileType;
-            if (tt is not (TileID.Rope or TileID.SilkRope or TileID.VineRope or TileID.WebRope or TileID.MysticSnakeRope))
-                continue;
-            if (MathF.Abs(Position.Z - World3D.GetPropZ(ix, ty, tt)) <= 0.85f)
+            if (MathF.Abs(Position.Z - World3D.GetPropZ(ix, ty, tile.TileType)) <= 0.85f)
                 return true;
         }
         return false;

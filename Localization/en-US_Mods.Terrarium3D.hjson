@@ -136,6 +136,21 @@ Configs: {
 			Label: Structure Room Depth
 			Tooltip: ""
 		}
+
+		AllowSprint: {
+			Label: Allow Sprint
+			Tooltip: ""
+		}
+
+		BackgroundMode: {
+			Label: Background Mode
+			Tooltip: ""
+		}
+
+		WeaponVfxMode: {
+			Label: Weapon Vfx Mode
+			Tooltip: ""
+		}
 	}
 
 	CameraMode: {
@@ -153,6 +168,39 @@ Configs: {
 
 		Diorama25D: {
 			Label: Diorama25 D
+			Tooltip: ""
+		}
+	}
+
+	BackgroundStyle: {
+		Tooltip: ""
+
+		CloseDiorama: {
+			Label: Close Diorama
+			Tooltip: ""
+		}
+
+		CurvedHorizonMist: {
+			Label: Curved Horizon Mist
+			Tooltip: ""
+		}
+
+		ElevatedClassicParallax: {
+			Label: Elevated Classic Parallax
+			Tooltip: ""
+		}
+	}
+
+	WeaponVfxStyle: {
+		Tooltip: ""
+
+		TerrariaOriginal3D: {
+			Label: Terraria Original3 D
+			Tooltip: ""
+		}
+
+		AstraCreative3D: {
+			Label: Astra Creative3 D
 			Tooltip: ""
 		}
 	}

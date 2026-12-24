@@ -396,17 +396,26 @@ public static partial class Enemy3D
         return Vector3.Dot(Side(States[head].Yaw), right) < 0f;
     }
 
+    // Up on screen for a sprite at center: the quad leans toward the eye, so a head
+    // hovering almost overhead in first person stays a head instead of a flat sliver.
+    private static Vector3 Lean(Vector3 center, Vector3 right, Vector3 eye)
+    {
+        Vector3 up = Vector3.Cross(eye - center, right);
+        return up.LengthSquared() > 1e-6f ? Vector3.Normalize(up) : Vector3.Up;
+    }
+
     // A camera-facing quad turned by vanilla's rotation.
-    internal static int SpriteQuad(NPC npc, Vector3 right, Rectangle frame, int width, int height, Color shade,
+    internal static int SpriteQuad(NPC npc, Vector3 right, Vector3 eye, Rectangle frame, int width, int height, Color shade,
         VertexPositionColorTexture[] into)
     {
         float scale = npc.scale / 32f;
         bool mirrored = Mirrored(npc, right);
         bool flip = npc.type == NPCID.SkeletronHand && (npc.ai[0] < 0f) != mirrored;
         (float sin, float cos) = MathF.SinCos(mirrored ? -npc.rotation : npc.rotation);
-        Vector3 across = (right * cos - Vector3.Up * sin) * (frame.Width * scale);
-        Vector3 up = (right * sin + Vector3.Up * cos) * (frame.Height * scale);
         Vector3 center = GetWorldBottom(npc) + Vector3.Up * (frame.Height * scale);
+        Vector3 lean = Lean(center, right, eye);
+        Vector3 across = (right * cos - lean * sin) * (frame.Width * scale);
+        Vector3 up = (right * sin + lean * cos) * (frame.Height * scale);
         float u0 = (frame.X + 0.5f) / width, u1 = (frame.Right - 0.5f) / width;
         float v0 = (frame.Y + 0.5f) / height, v1 = (frame.Bottom - 0.5f) / height;
         if (flip)
@@ -420,7 +429,7 @@ public static partial class Enemy3D
 
     // The two bones vanilla draws from a hand toward points beside its head
     // (Main.DrawNPCExtras), at the same distances, each turned to the camera about its length.
-    internal static int ArmQuads(NPC hand, Vector3 right, int width, int height, Color shade,
+    internal static int ArmQuads(NPC hand, Vector3 right, Vector3 eye, int width, int height, Color shade,
         VertexPositionColorTexture[] into)
     {
         if (hand.type != NPCID.SkeletronHand)
@@ -430,7 +439,6 @@ public static partial class Enemy3D
             return 0;
         float way = hand.ai[0];
         Vector3 side = Side(States[head.whoAmI].Yaw), headCenter = GetWorldCenter(head);
-        Vector3 back = Vector3.Cross(right, Vector3.Up); // toward the camera
         Vector3 from = GetWorldBottom(hand) + Vector3.Up * ((hand.height - 20f) / 16f) - side * (5f * way / 16f);
         int count = 0;
         for (int bone = 0; bone < 2; bone++)
@@ -439,10 +447,11 @@ public static partial class Enemy3D
                 - Vector3.Up * ((bone == 0 ? 130f : 80f) / 16f);
             Vector3 along = Vector3.Normalize(joint - from);
             Vector3 middle = from + along * ((bone == 0 ? 92f : 60f) / 16f);
-            Vector3 across = Vector3.Cross(along, back);
+            Vector3 toEye = Vector3.Normalize(eye - middle);
+            Vector3 across = Vector3.Cross(along, toEye);
             across = (across.LengthSquared() > 0.0001f ? Vector3.Normalize(across) : right) * (width / 32f);
             Vector3 half = along * (height / 32f);
-            Vector3 at = middle - back * 0.06f; // behind the hand sprite
+            Vector3 at = middle - toEye * 0.06f; // behind the hand sprite
             into[count++] = new(at - half - across, shade, new Vector2(0f, 0f));
             into[count++] = new(at - half + across, shade, new Vector2(1f, 0f));
             into[count++] = new(at + half + across, shade, new Vector2(1f, 1f));
@@ -457,10 +466,11 @@ public static partial class Enemy3D
     public static void DrawSkeletron(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex,
         Rectangle frame, Vector3 right, Color shade)
     {
+        Vector3 eye = Matrix.Invert(effect.View).Translation;
         var bone = TextureAssets.BoneArm;
         if (npc.type == NPCID.SkeletronHand && bone?.IsLoaded == true)
-            Draw(gd, effect, bone.Value, ArmQuads(npc, right, bone.Value.Width, bone.Value.Height, shade, Quads));
-        Draw(gd, effect, tex, SpriteQuad(npc, right, frame, tex.Width, tex.Height, shade, Quads));
+            Draw(gd, effect, bone.Value, ArmQuads(npc, right, eye, bone.Value.Width, bone.Value.Height, shade, Quads));
+        Draw(gd, effect, tex, SpriteQuad(npc, right, eye, frame, tex.Width, tex.Height, shade, Quads));
     }
 
     private static void Draw(GraphicsDevice gd, AlphaTestEffect effect, Texture2D tex, int vertices)

@@ -203,7 +203,7 @@ public static class SkeletronChecks
         public int SpinStart = -1, SpinEnd = -1, FirstRaise = -1, SecondRaise = -1, Raise, Windup;
         public float HoverTop, SpinSpeed, SlamSpeed, SwipeSpeed, SlamAim = 1f, SwipeAim = 1f;
         public int HoverDefense, SpinDefense, HeadDamage, SpinDamage, HandDamage, HeadLife, HandLife;
-        public float Closest = float.MaxValue, Spread, SideDrift, DepthTravel, Height;
+        public float Closest = float.MaxValue, Spread, DepthTravel, Height;
         public int Slams, Swipes, Skulls, SkullDamage, SkullHurt, FirstSkull = -1;
         public float SkullSpeed;
         public long Bytes;

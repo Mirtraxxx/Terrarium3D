@@ -14,7 +14,8 @@ public static partial class Enemy3D
         or ProjectileID.QueenSlimeGelAttack or ProjectileID.QueenSlimeSmash
         or >= ProjectileID.CultistBossIceMist and <= ProjectileID.CultistBossFireBallClone or ProjectileID.CultistRitual
         or ProjectileID.AncientDoomProjectile
-        or ProjectileID.SeedPlantera or ProjectileID.PoisonSeedPlantera or ProjectileID.ThornBall;
+        or ProjectileID.SeedPlantera or ProjectileID.PoisonSeedPlantera or ProjectileID.ThornBall
+        or ProjectileID.Fireball or ProjectileID.EyeBeam;
 
     // How far a shot reaches in depth, px, where that is not the smaller of its sides.
     internal static float ShotDepth(Projectile p) => p.type switch

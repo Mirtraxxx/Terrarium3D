@@ -52,6 +52,7 @@ public static partial class Enemy3D
             370, 371, 372, 373, 657, // Duke Fishron, his bubbles and sharks, and Queen Slime
             439, 440, 454, 455, 456, 457, 458, 459, 521, 522, 523, // the Cultist (Enemy3D.Cultist.cs)
             262, 263, 264, 265, // Plantera, her hooks, vines and spores (Enemy3D.Plantera.cs)
+            245, 246, 247, 248, 249, // Golem (Enemy3D.Golem.cs)
         })
             ranged[type] = true;
         return ranged;
@@ -246,7 +247,7 @@ public static partial class Enemy3D
             AimShot(npc, p, out z, out vz);
             return true;
         }
-        if (PlaceDoubleShot(npc, p, out z, out vz))
+        if (PlaceDoubleShot(npc, p, out z, out vz) || PlaceGaze(npc, p, out z, out vz))
             return true;
         PlaceInPlane(p, out z, out vz);
         if (_shots < Shots.Length)
@@ -307,7 +308,7 @@ public static partial class Enemy3D
         MoveAxis(ref s, ref s.Vel.X, dt, axis: 0, halfW, height, wasOnGround, allowStep: walks);
         MoveAxis(ref s, ref s.Vel.Z, dt, axis: 2, halfW, height, wasOnGround, allowStep: walks);
         MoveAxis(ref s, ref s.Vel.Y, dt, axis: 1, halfW, height, wasOnGround, allowStep: false);
-        if (walks && s.Vel.Y <= 0f)
+        if (walks && s.Vel.Y <= 0f && !(IsSwungBoss(npc) && TerrariumSystem.Player.Position.Y + Player3D.Height < s.Pos.Y)) // a boss drops through to a player below
             TryLandOnPlatform(ref s, prevY, halfW);
         if (!walks)
             s.OnGround = false;
@@ -415,6 +416,14 @@ public static partial class Enemy3D
             Vector3 at = Unswung(position.X + width / 2f, position.Y + height / 2f);
             return Projectile3D.Overlaps(new Vector2(at.X * 16f - width / 2f, position.Y), width, height,
                 (int)MathF.Floor(at.Z), false);
+        };
+        // Golem is let through what it leapt into until there is room for all of it.
+        On_Collision.SolidTiles_Vector2_int_int += (orig, position, width, height) =>
+        {
+            if (_frame == null)
+                return orig(position, width, height);
+            var body = new MobState { Pos = Unswung(position.X + width / 2f, position.Y + height) };
+            return AabbHitsSolid(ref body, width / 32f, height / 16f, out _, out _, out _, out _, out _, out _);
         };
         On_NPC.AI_AttemptToFindTeleportSpot += (On_NPC.orig_AI_AttemptToFindTeleportSpot orig, NPC self, ref Vector2 tile,
             int x, int y, int range, int clearance, int fluff, bool centered, bool inAir) =>

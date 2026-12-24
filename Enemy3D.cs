@@ -295,6 +295,7 @@ public static partial class Enemy3D
                 s.Pos.Z = Math.Clamp(s.Pos.Z, halfW + 0.1f, World3D.Depth - halfW - 0.1f);
             SyncBack(npc, s);
         }
+        SeatGolem();
     }
 
     private static void Initialize(ref MobState s, NPC npc, int i)

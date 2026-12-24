@@ -22,7 +22,7 @@ public static partial class Enemy3D
 
     // Mechdusa is one figure built in X/Y: it stays vanilla's.
     internal static bool IsSwungBoss(NPC npc)
-        => npc.type is NPCID.DukeFishron or NPCID.QueenSlimeBoss || IsCultistPart(npc) || IsPlanteraPart(npc)
+        => npc.type is NPCID.DukeFishron or NPCID.QueenSlimeBoss || IsCultistPart(npc) || IsPlanteraPart(npc) || IsGolemPart(npc)
             || (IsTwin(npc) || IsPrimeArm(npc) || npc.type == NPCID.SkeletronPrime) && !NPC.IsMechQueenUp;
 
     private static bool _aims; // what is shot now flies at the player, not along the plane
@@ -61,6 +61,10 @@ public static partial class Enemy3D
             SwingHook(orig, npc);
         else if (npc.type == NPCID.PlanterasTentacle)
             SwingTentacle(orig, npc);
+        else if (npc.type == NPCID.GolemHead && Colossus is { } shoulders)
+            SwingGolemHead(orig, npc, shoulders);
+        else if (IsGolemFist(npc) && Colossus is { } body)
+            SwingFist(orig, npc, body);
         else
             SwingBoss(orig, npc);
     }

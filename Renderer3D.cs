@@ -994,6 +994,7 @@ namespace Terrarium3D
             _glassTexture = null;
             GrassTops.Dispose();
             Enemy3D.DisposeSolids();
+            Enemy3D.DisposeHeadLights();
             ClearChunks();
             _crown = null;
             _tileTextures.Clear();
@@ -3495,6 +3496,11 @@ namespace Terrarium3D
                     Enemy3D.DrawFishron(gd, _propEffect, npc, tex, frame, shade);
                 else if (Enemy3D.IsPlanteraPart(npc))
                     Enemy3D.DrawPlantera(gd, _propEffect, npc, tex, frame, npc.GetAlpha(shade));
+                else if (Enemy3D.IsGolemPart(npc))
+                {
+                    if (!npc.boss) DrawBossEffects(gd, npc, pos, right, frame.Height * scale);
+                    Enemy3D.DrawGolem(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                }
                 else if (Enemy3D.IsDragon(npc))
                     Enemy3D.DrawDragon(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
                 else if (Enemy3D.IsCultistPart(npc))

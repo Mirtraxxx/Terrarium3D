@@ -417,12 +417,13 @@ public static partial class Enemy3D
     }
 
     // Draws the quads in Quads as solid bodies. `glow` is what shines on them, by day as by night and
-    // through a body that has faded out; `skin` is what they show instead of `tex`. Both are sheets
-    // laid out as `tex` is.
+    // through a body that has faded out, `lights` the same made here; `skin` is what they show instead
+    // of `tex`. All are sheets laid out as `tex` is.
     private static void DrawSolid(GraphicsDevice gd, AlphaTestEffect effect, Texture2D tex, int count, Spin spin = Spin.None, float depth = 1f,
-        Asset<Texture2D> glow = null, Color? shine = null, Texture2D skin = null)
+        Asset<Texture2D> glow = null, Color? shine = null, Texture2D skin = null, Texture2D lights = null)
     {
-        bool glows = glow is { IsLoaded: true } && glow.Value.Width == tex.Width && glow.Value.Height == tex.Height;
+        lights ??= glow is { IsLoaded: true } ? glow.Value : null;
+        bool glows = lights != null && lights.Width == tex.Width && lights.Height == tex.Height;
         Vector3 eye = Matrix.Invert(effect.View).Translation;
         DepthStencilState before = gd.DepthStencilState;
         for (int first = 0; first + 6 <= count; first += 6)
@@ -467,7 +468,7 @@ public static partial class Enemy3D
                 Show(shade);
             if (glows && (shine ?? Color.White) * clear is { A: > 0 } bright)
             {
-                effect.Texture = glow.Value;
+                effect.Texture = lights;
                 Show(bright);
             }
             gd.DepthStencilState = before;

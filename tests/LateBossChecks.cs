@@ -7,13 +7,14 @@ using static Terrarium3D.Tests.BossArena;
 
 namespace Terrarium3D.Tests;
 
-// The later bosses that run vanilla's AI swung, against vanilla: Duke Fishron, Queen Slime, the Cultist and Plantera.
+// The later bosses that run vanilla's AI swung, against vanilla: Duke Fishron, Queen Slime, the Cultist, Plantera and Golem.
 public static class LateBossChecks
 {
     public static void Fishron() => BossArena.Run(FishronFights, FishronDodged, FishronTornado);
     public static void QueenSlime() => BossArena.Run(QueenFights, QueenTeleports, QueenSmashes);
     public static void Cultist() => BossArena.Run(CultistFights, CultistRitual, CultistLightning, CultistDoom);
     public static void Plantera() => BossArena.Run(PlanteraFights, PlanteraHangs);
+    public static void Golem() => BossArena.Run(GolemFights, GolemHolds, GolemGaze);
 
     private static Trace Meet(int type, bool in3D, float side, bool expert, float life, int ticks, Func<NPC, int> phase, float up = 12f)
     {
@@ -379,6 +380,116 @@ public static class LateBossChecks
         {
             NPC root = n.ai[3] > 0f ? Main.npc[(int)n.ai[3] - 1] : her;
             Expect((At(n) - At(root)).Length() is > 4f and < 28f, $"a vine {(At(n) - At(root)).Length():0} from its root");
+        }
+        OutOfJungle(tall);
+    }
+
+    // ---- Golem ----
+
+    private static NPC Part(int type) => Main.npc.FirstOrDefault(n => n.active && n.type == type);
+
+    private static NPC Wake(Vector3 at, float life = 1f, bool headless = false, bool in3D = true)
+    {
+        Fresh(in3D, Home);
+        NPC golem = Spawn(NPCID.Golem, at);
+        for (int t = 0; t < 20; t++) Tick(_ => { });
+        if (headless)
+            Part(NPCID.GolemHead).StrikeInstantKill();
+        golem.life = (int)(golem.lifeMax * life);
+        if (Part(NPCID.GolemHead) is { } head)
+            head.life = (int)(head.lifeMax * life);
+        return golem;
+    }
+
+    private static void GolemFights()
+    {
+        int tall = Main.maxTilesY;
+        InJungle();
+        Follow(Wake(new Vector3(22f, 4f, 0f), 0.7f, true), 700, _ => 0); // what is only allocated once
+        foreach (var (life, headless, ticks) in new[] { (1f, false, 1500), (0.35f, false, 600), (0.7f, true, 600), (0.15f, true, 500) })
+            Same($"Golem {life:P0}{(headless ? " without its head" : "")}", (deep, side) =>
+                Follow(Wake(Bearing(side) * 22f + Vector3.Up * 4f, life, headless, deep), ticks, n => (int)n.ai[0], true), 6, 3f, 0.9f, loose: 0.15f, dice: 0.25f);
+        OutOfJungle(tall);
+        Follow(Wake(new Vector3(22f, 4f, 0f), 0.7f, true), 700, _ => 0);
+        Same("Golem out of its temple", (deep, side) =>
+            Follow(Wake(Bearing(side) * 22f + Vector3.Up * 4f, 0.7f, true, deep), 700, n => (int)n.ai[0], true), 6, 3f, 0.9f, loose: 0.15f, dice: 0.25f);
+    }
+
+    // Its head sits on it and its fists hang at its sides, wherever it leaps. One is thrown at the
+    // player and comes back.
+    private static void GolemHolds()
+    {
+        int tall = Main.maxTilesY;
+        InJungle();
+        NPC golem = Wake(new Vector3(9f, 3.2f, 14f)), head = Part(NPCID.GolemHead);
+        NPC[] fists = { Part(NPCID.GolemFistLeft), Part(NPCID.GolemFistRight) };
+        int thrown = 0, home = 0;
+        var waited = new[] { 999f, 999f };
+        float near = float.MaxValue;
+        for (int t = 0; t < 1500; t++)
+        {
+            Tick(_ => { });
+            Vector3 off = At(head) - At(golem);
+            Expect(MathF.Abs(off.Y - 57f / 16f) < 0.1f && Level(off) < 0.3f, $"its head is at {off}");
+            Vector3 to = Me - At(golem);
+            Vector3 ahead = new Vector3(to.X, 0f, to.Z) / MathF.Max(Level(to), 0.01f);
+            int resting = 0;
+            for (int i = 0; i < 2; i++)
+            {
+                NPC fist = fists[i];
+                bool waits = fist.ai[0] == 0f && fist.ai[1] > waited[i];
+                waited[i] = fist.ai[0] == 0f ? fist.ai[1] : 999f;
+                Vector3 at = At(fist) - At(golem);
+                if (fist.ai[0] == 2f)
+                {
+                    thrown += fist.ai[1] == 1f ? 1 : 0;
+                    near = MathF.Min(near, (At(fist) - Me).Length());
+                }
+                else if (waits)
+                {
+                    home++;
+                    resting++;
+                    Expect(MathF.Abs(Level(at) - 5f) < 0.6f, $"a fist rests {at} from it");
+                    Expect(Level(to) < 3f || MathF.Abs(Vector3.Dot(at, ahead)) < 1.5f, $"a fist rests {Vector3.Dot(at, ahead):0.0} in front of it");
+                }
+            }
+            Expect(Level(At(fists[0]) - At(fists[1])) > 8f || resting < 2, "both fists are on one side");
+        }
+        Console.WriteLine($"  fists thrown {thrown} times, at rest for {home}, as near as {near:0.0}");
+        Expect(thrown > 3 && home > 300, $"fists thrown {thrown} times, at rest for {home}");
+        Expect(near < 1.5f, $"no fist comes nearer than {near:0.0}");
+        OutOfJungle(tall);
+    }
+
+    // The free head's two beams come out of two eyes and meet at the player.
+    private static void GolemGaze()
+    {
+        int tall = Main.maxTilesY;
+        InJungle();
+        foreach (float side in new[] { 0f, 60f, 200f })
+        {
+            Wake(Bearing(side) * 22f + Vector3.Up * 4f, 0.2f, true);
+            var pair = new System.Collections.Generic.List<Vector3>();
+            int pairs = 0;
+            for (int t = 0; t < 1200; t++)
+            {
+                pair.Clear();
+                Tick(p =>
+                {
+                    if (p.type != ProjectileID.EyeBeam) return;
+                    Vector3 at = new(p.Center.X / 16f, -p.Center.Y / 16f, Projectile3D.GetZ(p)), v = new(p.velocity.X, -p.velocity.Y, Projectile3D.GetVz(p));
+                    pair.Add(at);
+                    v.Normalize();
+                    float miss = Vector3.Cross(Me - at, v).Length();
+                    Expect(miss < 0.3f, $"a beam from {side:0}° misses by {miss:0.0}");
+                });
+                if (pair.Count != 2) continue;
+                pairs++;
+                Vector3 apart = pair[1] - pair[0], look = Me - (pair[0] + pair[1]) / 2f;
+                Expect(MathF.Abs(apart.Length() - 28f / 16f) < 0.3f, $"its eyes are {apart.Length():0.0} apart");
+                Expect(Level(look) < 2f || MathF.Abs(Vector3.Dot(Vector3.Normalize(apart), Vector3.Normalize(new Vector3(look.X, 0f, look.Z)))) < 0.2f, "one beam is behind the other");
+            }
+            Expect(pairs > 0, "it shoots no beams");
         }
         OutOfJungle(tall);
     }

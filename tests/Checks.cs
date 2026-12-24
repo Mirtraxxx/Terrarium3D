@@ -75,6 +75,7 @@ public static class Checks
         ("queen-slime", LateBossChecks.QueenSlime),
         ("lunatic-cultist", LateBossChecks.Cultist),
         ("plantera", LateBossChecks.Plantera),
+        ("golem", LateBossChecks.Golem),
         ("boss-bodies", SolidChecks.Bodies),
         ("boss-switch", SolidChecks.Switch),
         ("open-door", OpenDoor),

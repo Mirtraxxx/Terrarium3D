@@ -239,9 +239,10 @@ public static class BossArena
     public static void Near(string what, float vanilla, float ours, float slack)
         => Expect(MathF.Abs(vanilla - ours) <= slack, $"{what}: 3D {ours:0.##}, vanilla {vanilla:0.##}");
 
-    // The same fight, 2D against 3D from these sides. `late` ticks any phase may be off by.
+    // The same fight, 2D against 3D from these sides. `late` ticks any phase may be off by;
+    // `dice`: how much of its shots are.
     public static void Same(string label, Func<bool, float, Trace> fight, int late = 6, float near = 1.5f, float aim = 0.97f, bool aimed = true,
-        float loose = 0.08f, float[] sides = null)
+        float loose = 0.08f, float[] sides = null, float dice = 0.12f)
     {
         Trace flat = fight(false, 0f);
         Console.WriteLine($"  {label}\n    2D      {flat}");
@@ -266,7 +267,7 @@ public static class BossArena
             foreach (int type in flat.Shots.Keys.Intersect(deep.Shots.Keys))
             {
                 var (count, speed, damage, toward) = flat.Shots[type];
-                Near($"{at}shots {type}", count, deep.Shots[type].Count, MathF.Max(1f, count * 0.12f));
+                Near($"{at}shots {type}", count, deep.Shots[type].Count, MathF.Max(1f, count * dice));
                 Near($"{at}shot {type} speed", speed, deep.Shots[type].Speed, MathF.Max(0.6f, speed * (0.12f + loose)));
                 Near($"{at}shot {type} damage", damage, deep.Shots[type].Damage, 0);
                 Expect(!aimed || deep.Shots[type].Toward > MathF.Min(aim, toward - 0.03f), $"{at}shot {type} goes {deep.Shots[type].Toward:0.00} toward the player, vanilla {toward:0.00}");

@@ -108,7 +108,7 @@ public static partial class Enemy3D
         if (!TerrariumSystem.Active3D || source is not EntitySource_Parent { Entity: { } parent })
             return;
         float z;
-        if (parent is NPC npc && Main.npc[npc.whoAmI] == npc && States[npc.whoAmI].Active && (IsDestroyer(npc) || IsWallPart(npc)))
+        if (parent is NPC npc && Main.npc[npc.whoAmI] == npc && States[npc.whoAmI].Active && (IsDestroyer(npc) || IsWallPart(npc) || IsGolemPart(npc)))
             z = States[npc.whoAmI].Pos.Z;
         else if (parent is Projectile { hostile: true } shot)
             z = Projectile3D.GetZ(shot);

@@ -459,6 +459,7 @@ namespace Terrarium3D
                 MobilityVfx3D.Draw(gd, _effect.View, _effect.Projection, player);
                 Mount3D.Draw(gd, _effect.View, _effect.Projection, player, !thirdPerson && !diorama, diorama,
                     _effect.FogStart, _effect.FogEnd, _effect.FogColor);
+                Grapple3D.Draw(gd, _effect.View, _effect.Projection, player, PropFloor, fogStart, fogEnd, fogVec);
 
                 // Crystal-clear 3D water, lava, honey, and shimmer volumes.
                 if (_underground || inHell) Liquid3D.Prepare(player, diorama, _underground);
@@ -3467,6 +3468,8 @@ namespace Terrarium3D
                 Projectile proj = Main.projectile[i];
                 if (proj == null || !proj.active || proj.type < ProjectileID.None || proj.type >= TextureAssets.Projectile.Length)
                     continue;
+                if (proj.aiStyle == ProjAIStyleID.Hook)
+                    continue; // Grapple3D draws hooks, at their own depth
 
                 float ix = proj.Center.X / 16f;
                 float iy = -proj.Center.Y / 16f;
@@ -3485,7 +3488,23 @@ namespace Terrarium3D
                 Rectangle frame = StripFrame(tex, count, proj.frame);
                 float scale = 1.2f / Math.Max(frame.Width, frame.Height);
                 Color shade = World3D.GetTileLight((int)ix, (int)-iy, PropFloor);
-                DrawSprite(gd, tex, frame, right, ix, iy - frame.Height * scale * 0.5f, scale, shade);
+                Projectile3D.GetSpritePose(proj, right, out float angle, out bool flip);
+                (float sin, float cos) = MathF.SinCos(angle);
+                Vector3 across = (right * cos - Vector3.Up * sin) * (frame.Width * scale * 0.5f);
+                Vector3 up = (right * sin + Vector3.Up * cos) * (frame.Height * scale * 0.5f);
+                Vector3 center = new(ix, iy, Projectile3D.GetZ(proj));
+                UVRect uv = FrameUv(tex, frame);
+                float left = flip ? uv.U1 : uv.U0, rightU = flip ? uv.U0 : uv.U1;
+                _sprite[0] = _sprite[3] = new(center - across - up, shade, new Vector2(left, uv.V1));
+                _sprite[1] = new(center + across - up, shade, new Vector2(rightU, uv.V1));
+                _sprite[2] = _sprite[4] = new(center + across + up, shade, new Vector2(rightU, uv.V0));
+                _sprite[5] = new(center - across + up, shade, new Vector2(left, uv.V0));
+                _propEffect.Texture = tex;
+                foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
+                {
+                    pass.Apply();
+                    gd.DrawUserPrimitives(PrimitiveType.TriangleList, _sprite, 0, 2);
+                }
             }
         }
 

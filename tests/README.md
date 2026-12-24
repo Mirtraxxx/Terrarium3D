@@ -39,6 +39,7 @@ install: `-p:tML=<folder>\`.
 | grass-tops | the top of every vanilla grass type, plain and painted, is drawn close to the blade colour of that type's own sheet (read from the installed game), whatever zone the player is in |
 | daylight-props | far from the 2D viewport, plants, trunks, furniture, sprites and walls in open air get the ground's daylight and Blood Moon tint; indoors and sealed caves stay dim |
 | daylight-water | daylight dims and turns blue with water depth, on the bed, coral and sprites |
+| mesh-trees | no tree type gets untextured geometry near it: crowns and branches come from vanilla's own sheets |
 | horizon-bounds | Clipped page vertices and indices at both world ends for depths 18, 60, 96 and 120, underground scheduling, and daylight in the chunk meshes: open ground, under a sky island, cliff faces and a few blocks deep, none indoors or in caves below the surface, refreshed by edits across a chunk border |
 | horizon-seam | Committed and retained chunks, missing and replacing jobs, all 16 chunk offsets and eight liquid offsets, shared 4/8 grid edge |
 | horizon-ocean | Fractional lake and ocean levels, exposed water runs and dry sandbars |

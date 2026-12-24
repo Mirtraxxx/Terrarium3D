@@ -39,6 +39,7 @@ public static class Checks
         ("daylight-props", DaylightChecks.Props),
         ("daylight-water", DaylightChecks.Water),
         ("horizon-grass", GrassTopChecks.Distance),
+        ("mesh-trees", RendererChecks.MeshTrees),
         ("horizon-bounds", HorizonChecks.Bounds),
         ("horizon-seam", HorizonChecks.Seam),
         ("horizon-ocean", HorizonChecks.Ocean),

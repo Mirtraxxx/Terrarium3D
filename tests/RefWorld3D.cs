@@ -643,6 +643,19 @@ public static class RefWorld3D
     public static bool IsTree(ushort type) => type is TileID.PalmTree or TileID.Cactus
         || (type < TileID.Sets.IsATreeTrunk.Length && TileID.Sets.IsATreeTrunk[type]);
 
+    // The trunk column a tree tile belongs to: branches and roots stand beside it,
+    // and vanilla's frame says on which side.
+    private static int TreeColumn(int tx, int ty)
+    {
+        int frameX = Main.tile[tx, ty].TileFrameX, frameY = Main.tile[tx, ty].TileFrameY;
+        if ((frameX == 66 && frameY <= 45) || (frameX == 44 && frameY >= 132))
+            return tx + 1;
+        if ((frameX == 88 && frameY is >= 66 and <= 110) || (frameX == 66 && frameY >= 198)
+            || (frameX == 22 && frameY is >= 132 and < 198))
+            return tx - 1;
+        return tx;
+    }
+
     private static float GetTreeZ(int tx, int ty, ushort tileType)
     {
         bool Trunk(int x, int y) => InBounds(x, y, HomeZ) && Main.tile[x, y].HasTile && Main.tile[x, y].TileType == tileType;
@@ -656,8 +669,7 @@ public static class RefWorld3D
                     rootTx = Trunk(tx - 1, up) ? tx - 1 : Trunk(tx + 1, up) ? tx + 1 : tx;
         }
         else if (tileType != TileID.PalmTree)
-            rootTx = Trunk(tx - 1, ty) && Trunk(tx - 1, ty - 1) ? tx - 1
-                : Trunk(tx + 1, ty) && Trunk(tx + 1, ty - 1) ? tx + 1 : tx;
+            rootTx = TreeColumn(tx, ty);
         int groundY = ty;
         while (groundY < Main.maxTilesY && !IsSolidPlane(rootTx, groundY))
             groundY++;
@@ -1028,47 +1040,6 @@ public static class RefWorld3D
             return HomeZ + 0.5f;
         if (!InBounds(tx, ty, HomeZ))
             return HomeZ + 0.5f;
-        if (tileType == TileID.Trees)
-        {
-            int rootTx = tx;
-            if (tx - 1 >= 0 && ty - 1 >= 0
-                && Main.tile[tx - 1, ty].HasTile && Main.tile[tx - 1, ty].TileType == TileID.Trees
-                && Main.tile[tx - 1, ty - 1].HasTile && Main.tile[tx - 1, ty - 1].TileType == TileID.Trees)
-                rootTx = tx - 1;
-            else if (tx + 1 < Main.maxTilesX && ty - 1 >= 0
-                && Main.tile[tx + 1, ty].HasTile && Main.tile[tx + 1, ty].TileType == TileID.Trees
-                && Main.tile[tx + 1, ty - 1].HasTile && Main.tile[tx + 1, ty - 1].TileType == TileID.Trees)
-                rootTx = tx + 1;
-            uint th = unchecked((uint)((rootTx * 73856093) ^ (Main.worldID * 19349663)));
-            th ^= th >> 13;
-            th *= 0x5bd1e995u;
-            th ^= th >> 15;
-            int groundY = -1;
-            for (int y = ty; y < Main.maxTilesY; y++)
-            {
-                if (IsSolidPlane(rootTx, y))
-                {
-                    groundY = y;
-                    break;
-                }
-            }
-            if (groundY < 0) return HomeZ + 0.5f;
-            int lo, hi;
-            if (IsSkyZone(rootTx, groundY))
-            {
-                lo = Math.Max(0, HomeZ - 10);
-                hi = Math.Min(Depth - 1, HomeZ + 10);
-            }
-            else
-            {
-                int margin = PropMargin();
-                lo = margin;
-                hi = Depth - 1 - margin;
-            }
-            if (ProbeProp(th, lo, hi, z => IsSolid(rootTx, groundY, z), out int zFound))
-                return zFound + 0.5f;
-            return HomeZ + 0.5f;
-        }
         if (IsTree(tileType))
             return GetTreeZ(tx, ty, tileType);
 

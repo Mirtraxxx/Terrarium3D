@@ -84,9 +84,22 @@ namespace Terrarium3D
             return count == 0 ? null : total / count;
         }
 
-        private void Fill(int slot, ushort type, bool unpainted, Vector3? sheetColour)
+        // The mean colour of a type's swatch, for what sees it from too far for the
+        // speckle. Without a sheet it is forest grass, like the swatch. Main thread only.
+        internal Color Mean(ushort type, Texture2D sheet, byte paint = 0, Texture2D painted = null)
         {
-            _pixels ??= new Color[Size * Size];
+            Vector3 mean = Vector3.Zero;
+            foreach (Vector3 shade in Shades(type, paint == 0, sheet == null ? null : BladeColour(sheet, painted)))
+                for (int step = 0; step < 16; step++) // each texel clips like the swatch's
+                    mean += Texel(shade, step).ToVector3() / (Forest.Length * 16);
+            return new Color(mean);
+        }
+
+        // A shade with one of the swatch's 16 steps of jitter, around 1.
+        private static Color Texel(Vector3 shade, int step) => new(shade * (0.92f + step * (0.16f / 15f)));
+
+        private static Vector3[] Shades(ushort type, bool unpainted, Vector3? sheetColour)
+        {
             bool forest = sheetColour == null || (unpainted && type is TileID.Grass or TileID.GolfGrass);
             static float Lightness(Color c) => Vector3.Dot(c.ToVector3(), new Vector3(0.3f, 0.59f, 0.11f));
             float middle = 0f;
@@ -102,14 +115,19 @@ namespace Terrarium3D
             if (TileID.Sets.Conversion.GolfGrass[type])
                 for (int i = 0; i < shades.Length; i++)
                     shades[i] = Vector3.Lerp(average, shades[i], 0.4f); // mowed: an even lawn
+            return shades;
+        }
 
+        private void Fill(int slot, ushort type, bool unpainted, Vector3? sheetColour)
+        {
+            _pixels ??= new Color[Size * Size];
+            Vector3[] shades = Shades(type, unpainted, sheetColour);
             for (int y = 0; y < Swatch; y++)
                 for (int x = 0; x < Swatch; x++)
                 {
                     int hash = Hash((x * 73856093) ^ (y * 19349663));
-                    float jitter = 0.92f + ((hash >> 4) & 0xF) * (0.16f / 15f);
                     _pixels[(slot / Columns * Swatch + y) * Size + slot % Columns * Swatch + x]
-                        = new Color(shades[(hash & 0x7fffffff) % shades.Length] * jitter);
+                        = Texel(shades[(hash & 0x7fffffff) % shades.Length], (hash >> 4) & 0xF);
                 }
         }
 

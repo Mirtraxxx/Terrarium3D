@@ -39,7 +39,9 @@ install: `-p:tML=<folder>\`.
 | horizon-seam | Committed and retained chunks, missing and replacing jobs, all 16 chunk offsets and eight liquid offsets, shared 4/8 grid edge |
 | horizon-ocean | Fractional lake and ocean levels, exposed water runs and dry sandbars |
 | horizon-island, horizon-dungeon | Cloud underside, air gap, house, lake, vertical coverage and dungeon parapet height and color |
-| horizon-overlap | Coarse and detailed geometry never share a 16x32 chunk cell and no cell is left with neither: dungeon with a deep shaft from four viewpoints, sky islands from four heights, a house and a deep pit, settled and while chunks stream in |
+| horizon-overlap | Coarse and detailed geometry never share a 16x32 chunk cell and no cell is left with neither: dungeon with a deep shaft from four viewpoints, sky islands from four heights, a house and a deep pit seen from beside it and from high above, settled and while chunks stream in |
+| horizon-lake | every water surface has exactly one owner, coarse strip or liquid window, wherever the window's top and bottom edges fall across a sky lake and the ocean |
+| horizon-grass | the distant horizon's colour matches the near grass top of every vanilla grass type, plain and painted (step of at most 4 RGB units) |
 | horizon-cache | Warm allocations, edit locality, stale job rejection after teleport, depth change and disposal |
 | bench-horizon | Main-thread scheduler slices for cold fill, entry, teleport and edits. Reports median, p95, p99, worst, cached vertices and triangles. Excludes background time, sleep and GPU work. |
 | bench-walk | Paired 280-frame wide-world walk with the horizon disabled and enabled, followed by surface and cave walks and bombs |

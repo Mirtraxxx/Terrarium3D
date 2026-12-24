@@ -269,6 +269,12 @@ public static partial class Enemy3D
     {
         Vector3 to = TerrariumSystem.Player.Position + Vector3.Up * Player3D.EyeHeight - center;
         float down = Math.Clamp(MathF.Atan2(-to.Y, MathF.Max(1f, Flat(to))), -0.5f, 1.2f);
+        // Spinning about any other line would bring its crown round to the player instead of its face.
+        if (npc.ai[1] is 1f or 2f && Flat(to) > 0.01f)
+        {
+            look = Vector3.Normalize(new Vector3(to.X, 0f, to.Z));
+            down = MathF.Atan2(-to.Y, Flat(to));
+        }
         return Matrix.CreateScale(SpriteScale(npc)) * Matrix.CreateRotationZ(-npc.rotation) * Matrix.CreateRotationX(down)
             * Stand(Vector3.Up, look) * Matrix.CreateTranslation(center);
     }

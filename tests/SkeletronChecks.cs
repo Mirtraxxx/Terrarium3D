@@ -560,6 +560,19 @@ public static class SkeletronChecks
                 Stand(Body.Position + new Vector3(0f, 0f, 12f));
                 for (int t = 0; t < 120; t++) { Heal(); Tick(); }
                 Expect(MathF.Abs(Enemy3D.GetZ(guardian) - Body.Position.Z) < 1.5f, "Guardian did not follow in depth");
+                // It spins, but with its face at a player who flies back and forth over it.
+                float off = 0f;
+                for (int t = 0; t < 600; t++)
+                {
+                    Stand(new Vector3(Px + 0.5f + 12f * MathF.Sin(t / 25f), -FloorY + 8f + 6f * MathF.Sin(t / 40f), Home + 8f * MathF.Cos(t / 30f)));
+                    Tick();
+                    Vector3 center = Enemy3D.GetWorldCenter(guardian), to = Body.Position + Vector3.Up * Player3D.EyeHeight - center;
+                    if (to.Length() < 1f) continue;
+                    var look = (Vector3)typeof(Enemy3D).GetMethod("LookOf", Any).Invoke(null, new object[] { guardian });
+                    Vector3 face = Vector3.TransformNormal(Vector3.UnitZ, Enemy3D.HeadStand(guardian, center, look));
+                    off = MathF.Max(off, MathF.Acos(Math.Clamp(Vector3.Dot(Vector3.Normalize(face), Vector3.Normalize(to)), -1f, 1f)));
+                }
+                Expect(off < 0.1f, $"the Guardian's face is {MathHelper.ToDegrees(off):0} degrees off the player");
             }
         }
         Expect(MathF.Abs(speed[0] - speed[1]) < 0.2f, $"Guardian speed: 3D {speed[1]:0.0}, vanilla {speed[0]:0.0}");

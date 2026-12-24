@@ -34,6 +34,7 @@ public static class Checks
         ("mesh-bomb", RendererChecks.MeshBomb),
         ("mesh-stations", RendererChecks.MeshStations),
         ("mesh-palms", RendererChecks.MeshPalms),
+        ("tree-depth", RendererChecks.TreeDepth),
         ("horizon-bounds", HorizonChecks.Bounds),
         ("horizon-seam", HorizonChecks.Seam),
         ("horizon-ocean", HorizonChecks.Ocean),

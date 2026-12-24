@@ -253,6 +253,96 @@ public static class RendererChecks
         Checks.Assert(layers.Count > palms.Count / 2, $"{palms.Count} palms share {layers.Count} layers");
     }
 
+    // Every tile of a tree or tall plant stands on one layer, above the sky row or
+    // below it, and an edit at its footing redraws all of it, across chunk rows.
+    public static void TreeDepth()
+    {
+        Fresh();
+        for (int x = 20; x <= 150; x++)
+            for (int y = 20; y <= 100; y++)
+            {
+                SyntheticWorld.Clear(x, y);
+                SyntheticWorld.Wall(x, y, (ushort)0);
+            }
+        // Rows 45 (the sky zone's edge: spawn 100) and 64 (a chunk border) are
+        // crossed by these.
+        var things = new List<(string Name, List<(int X, int Y)> Tiles, int FootX, int FootY)>();
+        List<(int, int)> Column(ushort type, int x, int top, int bottom)
+        {
+            var tiles = new List<(int, int)>();
+            for (int y = top; y <= bottom; y++)
+            {
+                SyntheticWorld.Set(x, y, type, type == TileID.PalmTree ? 22 : 0);
+                tiles.Add((x, y));
+            }
+            return tiles;
+        }
+        void Rooted(string name, ushort type, ushort soil, int x, int ground, int tall)
+        {
+            SyntheticWorld.Fill(x - 2, ground, x + 2, ground + 3, soil);
+            things.Add((name, Column(type, x, ground - tall, ground - 1), x, ground - 1));
+        }
+        Rooted("palm over the chunk border", TileID.PalmTree, TileID.Sand, 30, 75, 22);
+        Rooted("palm into the sky rows", TileID.PalmTree, TileID.Sand, 44, 55, 22);
+        foreach (var (name, x, ground) in new[] { ("tree over the chunk border", 60, 72), ("tree into the sky rows", 76, 56) })
+        {
+            Rooted(name, TileID.Trees, TileID.Grass, x, ground, 18);
+            SyntheticWorld.Set(x - 1, ground, TileID.Grass);
+
+            SyntheticWorld.Clear(x + 1, ground); // a slope under the roots
+            foreach (var (dx, up) in new[] { (-1, 1), (-1, 6), (1, 9), (-1, 13) })
+            {
+                SyntheticWorld.Set(x + dx, ground - up, TileID.Trees, 44, 198);
+                things[^1].Tiles.Add((x + dx, ground - up));
+            }
+        }
+        Rooted("cactus", TileID.Cactus, TileID.Sand, 92, 52, 12);
+        foreach (var (x, y) in new[] { (93, 45), (93, 44), (93, 43), (93, 42) })
+        {
+            SyntheticWorld.Set(x, y, TileID.Cactus);
+            things[^1].Tiles.Add((x, y));
+        }
+        Rooted("bamboo", TileID.Bamboo, TileID.JungleGrass, 104, 72, 16);
+        Rooted("cattail", TileID.Cattail, TileID.Grass, 112, 70, 10);
+        SyntheticWorld.Fill(118, 49, 122, 50, TileID.Grass);
+        things.Add(("vine", Column(TileID.Vines, 120, 51, 70), 120, 51));
+
+        float Depth(string name, List<(int X, int Y)> tiles)
+        {
+            float z = World3D.GetPropZ(tiles[0].X, tiles[0].Y, Main.tile[tiles[0].X, tiles[0].Y].TileType);
+            foreach (var (x, y) in tiles)
+            {
+                float other = World3D.GetPropZ(x, y, Main.tile[x, y].TileType);
+                Checks.Assert(other == z, $"{name} is torn apart: row {tiles[0].Y} at {z}, {x},{y} at {other}");
+            }
+            return z;
+        }
+
+        var torn = new List<string>();
+        foreach (var (name, tiles, _, _) in things)
+            try { Depth(name, tiles); }
+            catch (Exception e) { torn.Add(e.Message); }
+        Checks.Assert(torn.Count == 0, string.Join("; ", torn));
+
+        var renderer = NewRenderer();
+        var view = View(85, 64, false);
+        Settle(renderer, view);
+        foreach (var (name, tiles, footX, footY) in things)
+        {
+            float z = Depth(name, tiles);
+            int support = name == "vine" ? footY - 1 : footY + 1;
+            Checks.Assert(World3D.MineBlock(footX, support, (int)z), $"{name}: nothing to mine at its foot, {footX},{support},{(int)z}");
+            Checks.Assert(Depth(name, tiles) != z, $"{name}: mining its footing did not move it");
+            Settle(renderer, view);
+            var scratch = NewRenderer();
+            Settle(scratch, view);
+            var expected = scratch.Chunks.ToDictionary(c => (c.ChunkX, c.YBand));
+            foreach (var chunk in renderer.Chunks)
+                Checks.Assert(chunk.Core.IsEmpty || chunk.CpuVertices.AsSpan().SequenceEqual(
+                    expected[(chunk.ChunkX, chunk.YBand)].CpuVertices), $"{name}: chunk {chunk.Core} is stale after the edit");
+        }
+    }
+
     // A station off HomeZ is one override plus a Crafting3D record. It is drawn as the
     // whole object, cell for cell with the frames vanilla writes for the same station at HomeZ.
     public static void MeshStations()

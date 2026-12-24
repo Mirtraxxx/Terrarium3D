@@ -799,7 +799,7 @@ public static class World3D
         h *= 0x5bd1e995u;
         h ^= h >> 15;
         bool Valid(int z) => IsSolid(rootTx, groundY, z) && !IsSolid(rootTx, groundY - 1, z) && !IsSolid(rootTx, groundY - 4, z);
-        PropSpan(tx, ty, out int lo, out int hi);
+        PropSpan(rootTx, groundY, out int lo, out int hi);
         return ProbeProp(h, lo, hi, Valid, out int found) ? found + 0.5f : HomeZ + 0.5f;
     }
 
@@ -1024,7 +1024,7 @@ public static class World3D
                 }
             }
             if (groundY < 0) return HomeZ + 0.5f;
-            PropSpan(tx, ty, out int lo, out int hi);
+            PropSpan(rootTx, groundY, out int lo, out int hi); // the root decides for every tile
             if (ProbeProp(th, lo, hi, z => IsSolid(rootTx, groundY, z), out int zFound))
                 return zFound + 0.5f;
             return HomeZ + 0.5f;

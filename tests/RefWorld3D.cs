@@ -669,7 +669,7 @@ public static class RefWorld3D
         h ^= h >> 15;
         bool Valid(int z) => IsSolid(rootTx, groundY, z) && !IsSolid(rootTx, groundY - 1, z) && !IsSolid(rootTx, groundY - 4, z);
         int lo, hi;
-        if (IsSkyZone(tx, ty))
+        if (IsSkyZone(rootTx, groundY))
         {
             lo = Math.Max(0, HomeZ - 10);
             hi = Math.Min(Depth - 1, HomeZ + 10);
@@ -1024,7 +1024,7 @@ public static class RefWorld3D
             }
             if (groundY < 0) return HomeZ + 0.5f;
             int lo, hi;
-            if (IsSkyZone(tx, ty))
+            if (IsSkyZone(rootTx, groundY))
             {
                 lo = Math.Max(0, HomeZ - 10);
                 hi = Math.Min(Depth - 1, HomeZ + 10);

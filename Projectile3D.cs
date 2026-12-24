@@ -61,6 +61,9 @@ public static class Projectile3D
         return States[p.whoAmI].Set ? States[p.whoAmI].Z : Default(p).Z;
     }
 
+    // Depth speed, in px per update like Projectile.velocity.
+    internal static float GetVz(Projectile p) => Owns(p) && States[p.whoAmI].Set ? States[p.whoAmI].Vz : 0f;
+
     private static State Default(Projectile p)
         => new() { Set = true, Z = Friendly(p) ? TerrariumSystem.Player.Position.Z : HomeZ };
 

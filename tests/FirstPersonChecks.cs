@@ -3,7 +3,9 @@ using System.Diagnostics;
 using System.Reflection;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.ID;
+using Terraria.ModLoader;
 
 namespace Terrarium3D.Tests;
 
@@ -63,6 +65,7 @@ public static class FirstPersonChecks
         FirstPerson3D.Reset();
         Danger3D.Reset();
         Weather3D.Reset();
+        Projectile3D.Reset();
     }
 
     // ---- danger arrows ----
@@ -143,6 +146,9 @@ public static class FirstPersonChecks
                 var box = new Rectangle((int)p.X - 40, (int)p.Y - 40, 80, 80);
                 foreach (Rectangle r in reserved)
                     Require(!r.Intersects(box), $"arrow at {a} deg covers {r} on {w}x{h} x{ui}");
+                // The control hints: right-aligned, one text row above the status line, never UI-scaled.
+                var hints = new Rectangle(Math.Max(12, w - 900), h - 68, Math.Min(900, w - 24), 32);
+                Require(!hints.Intersects(box), $"arrow at {a} deg covers the control hints on {w}x{h} x{ui}");
                 Require(p.X > 0 && p.Y > 0 && p.X < w && p.Y < h, $"arrow off screen at {a} deg on {w}x{h}");
                 // It still points the right way from the centre.
                 Require(Vector2.Dot(p - new Vector2(w, h) * 0.5f, d) > 0, $"arrow at {a} deg crossed the centre");
@@ -228,6 +234,57 @@ public static class FirstPersonChecks
         Danger3D.RegisterHit(Eye + new Vector3(0, 0, -7), 20, 200);
         Frames(1);
         Require(Danger3D.HitArrow.Alpha == 0f, "hit arrow for a source in view");
+        OffSliceShot(shot);
+    }
+
+    // Puts a projectile off the home layer, as Projectile3D has it after flying there.
+    private static void Deep(Projectile p, float z, float vz)
+    {
+        var states = (Array)typeof(Projectile3D).GetField("States", Any).GetValue(null);
+        object state = states.GetValue(p.whoAmI);
+        state.GetType().GetField("Set").SetValue(state, true);
+        state.GetType().GetField("Z").SetValue(state, z);
+        state.GetType().GetField("Vz").SetValue(state, vz);
+        states.SetValue(state, p.whoAmI);
+    }
+
+    // A shot moving only in depth: 20 tiles behind, flying at the player at 30 tiles/s.
+    private static void OffSliceShot(Projectile shot)
+    {
+        Frames(100);
+        shot.active = true;
+        shot.velocity = Vector2.Zero;
+        shot.Center = new Vector2(Eye.X * 16f, -Eye.Y * 16f);
+        Deep(shot, Eye.Z + 20f, -8f);
+        Frames(60);
+        var arrow = Only();
+        Require(arrow.Behind && arrow.Direction.Y > 0.97f && arrow.Key >= 1000, $"shot coming along Z: {arrow.Direction}, behind {arrow.Behind}");
+        Deep(shot, Eye.Z + 20f, 8f);
+        Frames(60);
+        Require(Shown() == 0, "a shot flying away along Z keeps its arrow");
+
+        // Hit by it, through the game's own hook: the arrow points back the way it came.
+        Deep(shot, Eye.Z, -8f);
+        Player before = Main.player[Main.myPlayer];
+        var local = before ?? new Player { active = true, whoAmI = Main.myPlayer };
+        Main.player[Main.myPlayer] = local;
+        var active = typeof(TerrariumSystem).GetProperty("Active3D", Any);
+        object was = active.GetValue(null);
+        try
+        {
+            active.SetValue(null, true);
+            var hurt = new DangerPlayer();
+            typeof(DangerPlayer).GetProperty("Entity", Any).SetValue(hurt, local);
+            hurt.PostHurt(new Player.HurtInfo { DamageSource = PlayerDeathReason.ByProjectile(-1, 0), Damage = 20 });
+        }
+        finally
+        {
+            active.SetValue(null, was);
+            Main.player[Main.myPlayer] = before;
+        }
+        shot.active = false;
+        Frames(1);
+        Require(Danger3D.HitArrow.Alpha > 0.9f && Danger3D.HitArrow.Behind, $"hit by a shot along Z: alpha {Danger3D.HitArrow.Alpha}");
     }
 
     // ---- speed view and jolts ----

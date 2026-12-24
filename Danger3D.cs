@@ -15,6 +15,7 @@ public static class Danger3D
     private const float NpcNear = 12f, NpcFar = 45f, ShotNear = 7f, ShotFar = 40f;
     private const float NpcWarnSeconds = 1.6f, ShotWarnSeconds = 1.2f;
     internal const float HitSeconds = 1.6f;
+    private const float HitTraceTiles = 6f;
     private const float SampleSeconds = 0.1f;
     private const float MergeCos = 0.92f; // arrows within ~23 degrees become one
     private const float PxTick = 3.75f;   // 1 px/tick in tiles/s
@@ -243,13 +244,11 @@ public static class Danger3D
             Projectile shot = Main.projectile[i];
             if (shot == null || !shot.active || !shot.hostile || shot.friendly || shot.damage <= 0)
                 continue;
-            // Projectiles live on the home layer. Projectile3D's depth replaces this when merged.
-            var target = new Vector3(shot.Center.X / 16f, -shot.Center.Y / 16f, World3D.HomeZ + 0.5f);
+            Flight(shot, out Vector3 target, out Vector3 velocity);
             Vector3 rel = target - _eye;
             float distance = rel.Length();
             if (distance > ShotFar)
                 continue;
-            var velocity = new Vector3(shot.velocity.X * PxTick, -shot.velocity.Y * PxTick, 0f) * (1 + shot.extraUpdates);
             float closing = distance > 0.01f ? Vector3.Dot(_playerVelocity - velocity, rel / distance) : 0f;
             if (distance > ShotNear && !(closing > 4f && distance / closing < ShotWarnSeconds))
                 continue;
@@ -257,6 +256,21 @@ public static class Danger3D
                 continue;
             Offer(1000 + i, target, distance / MathF.Max(closing, 6f), 1f - distance / ShotFar);
         }
+    }
+
+    // Where a projectile is, depth included, and how fast it flies in tiles/s.
+    private static void Flight(Projectile shot, out Vector3 position, out Vector3 velocity)
+    {
+        position = new Vector3(shot.Center.X / 16f, -shot.Center.Y / 16f, Projectile3D.GetZ(shot));
+        velocity = new Vector3(shot.velocity.X, -shot.velocity.Y, Projectile3D.GetVz(shot)) * (PxTick * (1 + shot.extraUpdates));
+    }
+
+    // Where a shot that hit came from: at impact it is inside the player, so step back along its flight.
+    internal static Vector3 HitFrom(Projectile shot)
+    {
+        Flight(shot, out Vector3 position, out Vector3 velocity);
+        float speed = velocity.Length();
+        return speed > 1f ? position - velocity * (HitTraceTiles / speed) : position;
     }
 
     // Keeps the most urgent few, one per direction.
@@ -287,14 +301,15 @@ public static class Danger3D
 
     // ---- placement and drawing ----
 
-    // Vanilla's hotbar and buffs; life, mana and minimap; and the 3D status line.
+    // Vanilla's hotbar and buffs; life, mana and minimap; and the 3D status line with the control hints
+    // right-aligned above it, which TerrariumSystem draws unscaled across the whole bottom.
     internal static void Reserved(int width, int height, float uiScale, Span<Rectangle> into)
     {
         int S(float v) => (int)(v * uiScale);
         // The minimap first: passing it sideways can lead under the hotbar, which then pushes down.
         into[0] = new Rectangle(width - S(300), 0, S(300), S(360));
         into[1] = new Rectangle(0, 0, S(580), S(150));
-        into[2] = new Rectangle(0, height - S(80), S(760), S(80));
+        into[2] = new Rectangle(0, height - 80, width, 80);
     }
 
     // On an ellipse near the screen edge; where the HUD is, it slides past it by the shorter way.
@@ -378,7 +393,7 @@ public sealed class DangerPlayer : ModPlayer
             source = entity switch
             {
                 NPC npc => Enemy3D.GetWorldCenter(npc),
-                Projectile shot => new Vector3(shot.Center.X / 16f, -shot.Center.Y / 16f, World3D.HomeZ + 0.5f),
+                Projectile shot => Danger3D.HitFrom(shot),
                 Player other when other.whoAmI != Player.whoAmI
                     => new Vector3(other.Center.X / 16f, -other.Center.Y / 16f, World3D.HomeZ + 0.5f),
                 _ => null

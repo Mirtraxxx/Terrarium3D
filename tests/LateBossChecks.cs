@@ -7,7 +7,7 @@ using static Terrarium3D.Tests.BossArena;
 
 namespace Terrarium3D.Tests;
 
-// The later bosses that run vanilla's AI swung, against vanilla: Duke Fishron, Queen Slime, the Cultist, Plantera and Golem.
+// The later bosses that run vanilla's AI swung, against vanilla: Duke Fishron, Queen Slime, the Cultist, Plantera, Golem and the Empress.
 public static class LateBossChecks
 {
     public static void Fishron() => BossArena.Run(FishronFights, FishronDodged, FishronTornado);
@@ -15,6 +15,7 @@ public static class LateBossChecks
     public static void Cultist() => BossArena.Run(CultistFights, CultistRitual, CultistLightning, CultistDoom);
     public static void Plantera() => BossArena.Run(PlanteraFights, PlanteraHangs);
     public static void Golem() => BossArena.Run(GolemFights, GolemHolds, GolemGaze);
+    public static void Empress() => BossArena.Run(EmpressFights, EmpressLances, EmpressSun);
 
     private static Trace Meet(int type, bool in3D, float side, bool expert, float life, int ticks, Func<NPC, int> phase, float up = 12f)
     {
@@ -492,5 +493,99 @@ public static class LateBossChecks
             Expect(pairs > 0, "it shoots no beams");
         }
         OutOfJungle(tall);
+    }
+
+    // ---- the Empress of Light ----
+
+    private static NPC Bloom(Vector3 at, bool in3D, bool expert, bool second)
+    {
+        Fresh(in3D, Home, expert);
+        NPC she = Spawn(NPCID.HallowBoss, at);
+        she.alpha = 0;
+        she.ai[0] = 1f;
+        she.ai[3] = second ? 1f : 0f;
+        if (second) she.life = she.lifeMax * 2 / 5;
+        return she;
+    }
+
+    private static void EmpressFights()
+    {
+        Follow(Bloom(new Vector3(20f, 12f, 0f), true, true, true), 1500, _ => 0); // what is only allocated once
+        foreach (var (expert, second) in new[] { (false, false), (true, false), (true, true) })
+            Same($"Empress {(expert ? "Expert" : "Normal")}, phase {(second ? 2 : 1)}", (deep, side) =>
+                Follow(Bloom(Bearing(side) * 20f + Vector3.Up * 12f, deep, expert, second), 1500, n => n.ai[0] == 9f ? 8 : (int)n.ai[0], true), 6, 4f, aimed: false, loose: 0.15f, sides: new[] { 0f, 20f, 200f }); // she dashes further than the world is deep
+    }
+
+    private static Vector3 ShotAt(Projectile p) => new(p.Center.X / 16f, -p.Center.Y / 16f, Projectile3D.GetZ(p));
+    private static Vector3 Points(Projectile p) => Projectile3D.Heading(p) * MathF.Cos(p.ai[0]) - Vector3.Up * MathF.Sin(p.ai[0]);
+
+    // One by one they come from all around and point at where the player will be; the walls of them
+    // stand along the way the player runs.
+    private static void EmpressLances()
+    {
+        foreach (Vector3 runs in new[] { Vector3.Zero, new Vector3(0f, 0f, 12f), new Vector3(9f, 3f, -9f) })
+        {
+            NPC she = Bloom(new Vector3(14f, 18f, 6f), true, true, true);
+            int single = 0, walls = 0;
+            var from = new System.Collections.Generic.List<Vector3>();
+            void Stay() => typeof(Player3D).GetField("Velocity").SetValue(Body, runs);
+            foreach (int attack in new[] { 4, 7, 11 })
+            {
+                she.ai[0] = attack;
+                she.ai[1] = 0f;
+                for (int t = 0; t < 100; t++)
+                {
+                    Stay();
+                    Tick(p =>
+                    {
+                        if (p.type != ProjectileID.FairyQueenLance) return;
+                        Vector3 way = Points(p), off = Me - ShotAt(p);
+                        if (attack == 7)
+                        {
+                            walls++;
+                            if (runs.Z == 12f)
+                                Expect(MathF.Abs(off.X) < 0.1f, $"a wall stands {off.X:0.0} beside the way the player runs");
+                            return;
+                        }
+                        single++;
+                        if (attack == 4) from.Add(Vector3.Normalize(off));
+                        Vector3 goal = off + runs * 1.5f;
+                        Expect((goal - way * Vector3.Dot(goal, way)).Length() < 0.2f && Vector3.Dot(goal, way) > 0f, $"attack {attack}: a lance misses where the player will be by {(goal - way * Vector3.Dot(goal, way)).Length():0.0}");
+                        Expect(off.Length() > (attack == 4 ? 28f : 6f), $"attack {attack}: a lance appears {off.Length():0.0} from the player");
+                    });
+                }
+            }
+            float deep = from.Max(d => d.Z) - from.Min(d => d.Z), wide = from.Max(d => d.X) - from.Min(d => d.X);
+            Console.WriteLine($"  running {runs}: {single} lances one by one from {wide:0.0} x {deep:0.0} around, {walls} in walls");
+            Expect(single > 50 && walls > 50, $"{single} lances and {walls} in walls");
+            Expect(runs != Vector3.Zero || deep > 1.2f && wide > 1.2f, "every lance comes from one plane");
+            typeof(Player3D).GetField("Velocity").SetValue(Body, Vector3.Zero);
+        }
+    }
+
+    // Her dance reaches a player who walks around her, and hits only where a ray is.
+    private static void EmpressSun()
+    {
+        NPC she = Bloom(new Vector3(8f, 10f, 0f), true, false, false);
+        she.ai[0] = 6f;
+        she.ai[1] = 0f;
+        int hurt = 0, rays = 0, ticks = 0;
+        for (int t = 0; t < 280; t++)
+        {
+            Stand(new Vector3(Px + 0.5f, -FloorY, Home + t * 0.03f));
+            Tick();
+            Projectile[] sun = Main.projectile.Where(p => p.active && p.type == ProjectileID.FairyQueenSunDance).ToArray();
+            rays = Math.Max(rays, sun.Length);
+            foreach (Projectile p in sun)
+                Expect((ShotAt(p) - At(she)).Length() < 1f, $"a ray starts {(ShotAt(p) - At(she)).Length():0.0} from her");
+            if (sun.Length == 0 || t < 60) continue;
+            Vector3 off = Me - At(she), plane = Projectile3D.Heading(sun[0]);
+            ticks++;
+            Expect(MathF.Abs(off.X * plane.Z - off.Z * plane.X) < 1.5f, $"her dance misses the player's plane by {off.X * plane.Z - off.Z * plane.X:0.0}");
+            hurt += sun.Any(p => p.Colliding(p.Hitbox, player.getRect())) ? 1 : 0;
+        }
+        Console.WriteLine($"  {rays} rays, on the player for {hurt} ticks of {ticks}");
+        Expect(rays >= 12, $"{rays} rays");
+        Expect(hurt > 5 && hurt < ticks * 0.8f, $"her rays touch the player for {hurt} ticks of {ticks}");
     }
 }

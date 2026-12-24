@@ -3505,6 +3505,8 @@ namespace Terrarium3D
                     Enemy3D.DrawDragon(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
                 else if (Enemy3D.IsCultistPart(npc))
                     Enemy3D.DrawCultist(gd, _propEffect, npc, tex, frame, right, shade);
+                else if (npc.type == NPCID.HallowBoss)
+                    Enemy3D.DrawEmpress(gd, _propEffect, npc, tex, frame, right, shade);
                 else if (npc.type == NPCID.QueenSlimeBoss)
                     Enemy3D.DrawQueenSlime(gd, _propEffect, npc, tex, right, shade);
                 else if (Enemy3D.IsDestroyer(npc))

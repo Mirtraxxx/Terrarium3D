@@ -15,13 +15,15 @@ public static partial class Enemy3D
         or >= ProjectileID.CultistBossIceMist and <= ProjectileID.CultistBossFireBallClone or ProjectileID.CultistRitual
         or ProjectileID.AncientDoomProjectile
         or ProjectileID.SeedPlantera or ProjectileID.PoisonSeedPlantera or ProjectileID.ThornBall
-        or ProjectileID.Fireball or ProjectileID.EyeBeam;
+        or ProjectileID.Fireball or ProjectileID.EyeBeam
+        or >= ProjectileID.HallowBossLastingRainbow and <= ProjectileID.HallowBossDeathAurora or ProjectileID.FairyQueenLance or ProjectileID.FairyQueenSunDance;
 
     // How far a shot reaches in depth, px, where that is not the smaller of its sides.
     internal static float ShotDepth(Projectile p) => p.type switch
     {
         ProjectileID.Sharknado or ProjectileID.Cthulunado => p.width * 0.7f, // round, and drawn so
         ProjectileID.CultistBossIceMist when p.ai[1] != 1f => 30f, // a shard of it
+        ProjectileID.FairyQueenSunDance => 40f * p.scale, // a ray is round
         _ => Math.Min(p.width, p.height),
     };
 
@@ -66,6 +68,23 @@ public static partial class Enemy3D
                 return true;
             case ProjectileID.CultistBossLightningOrbArc:
                 DrawBolt(gd, effect, p);
+                return true;
+            case ProjectileID.FairyQueenLance:
+                DrawLance(gd, effect, p);
+                return true;
+            case ProjectileID.FairyQueenSunDance:
+                DrawRay(gd, effect, p);
+                return true;
+            case ProjectileID.HallowBossLastingRainbow:
+                DrawRibbon(gd, effect, p, p.AI_173_GetColor(), 0.55f);
+                DrawStar(gd, effect, p);
+                return true;
+            case ProjectileID.HallowBossRainbowStreak:
+                DrawRibbon(gd, effect, p, p.AI_171_GetColor() * Rise(0f, 20f, p.timeLeft), 0.35f);
+                DrawSparkle(gd, effect, p);
+                return true;
+            case ProjectileID.HallowBossDeathAurora:
+                DrawAurora(gd, effect, p);
                 return true;
         }
         return false;
@@ -114,6 +133,155 @@ public static partial class Enemy3D
             Vector3 way = heading * sin + Vector3.Up * cos, at = center + way * far, across = Vector3.Cross(way, eye - at);
             across = across.LengthSquared() > 1e-4f ? Vector3.Normalize(across) : heading;
             Picture(at, across * (tex.Width * p.scale / 32f), way * (-tall * p.scale / 32f), new Rectangle(0, i % 3 * tall, tex.Width, tall), tex.Width, tex.Height, shade, Quads);
+            Draw(gd, effect, tex, 6);
+        }
+    }
+
+    // ---- the Empress's (Main.DrawProj_Inner, DrawProj_FairyQueenLance, DrawMurderAurora) ----
+
+    // The way a shot that lies in its plane points.
+    private static Vector3 Points(Projectile p)
+    {
+        (float sin, float cos) = MathF.SinCos(p.rotation);
+        return Projectile3D.Heading(p) * cos - Vector3.Up * sin;
+    }
+
+    // A picture whose left end is at `from`, along `way`, turned to the eye about that; px.
+    private static void Along(GraphicsDevice gd, AlphaTestEffect effect, Vector3 from, Vector3 way, Vector3 eye, Texture2D tex, Rectangle frame,
+        float length, float wide, Color color)
+    {
+        Vector3 up = Vector3.Cross(way, eye - from), half = way * (length / 32f);
+        up = up.LengthSquared() > 1e-4f ? Vector3.Normalize(up) : Vector3.Up;
+        float past = Vector3.Distance(eye, from + way * Math.Clamp(Vector3.Dot(eye - from, way), 0f, length / 16f));
+        color *= Math.Clamp(past - 0.5f, 0f, 1f); // through the camera it would fill the screen
+        Picture(from + half, half, up * (wide / 32f), frame, tex.Width, tex.Height, color, Quads);
+        Draw(gd, effect, tex, 6);
+    }
+
+    private static void DrawLance(GraphicsDevice gd, AlphaTestEffect effect, Projectile p)
+    {
+        if (PictureOf(p) is not { } tex)
+            return;
+        Vector3 eye = Matrix.Invert(effect.View).Translation, center = ShotCenter(p), way = Points(p);
+        float t = p.localAI[0], strong = Rise(10f, 60f, t), size = MathHelper.Lerp(0.7f, 1f, Rise(55f, 60f, t));
+        Color light = p.AI_171_GetColor(), solid = light;
+        light.A = 0;
+        solid.A /= 2;
+        if (Layer(ExtrasID.FairyQueenLance) is { } line) // where it will go
+        {
+            Color warns = light * (Rise(60f, 55f, t) * Rise(0f, 10f, t));
+            Along(gd, effect, center, way, eye, line, line.Bounds, 1800f, 4f, warns);
+            Along(gd, effect, center, way, eye, line, line.Bounds, 3600f, 4f, warns * 0.3f);
+        }
+        void Put(float behind, float scale, Color color)
+            => Along(gd, effect, center - way * ((behind + tex.Width * scale / 2f) / 16f), way, eye, tex, tex.Bounds, tex.Width * scale, tex.Height * scale, color);
+        if (t >= 60f)
+            for (int i = 6; i > 0; i--)
+                Put(20f * i, size, light * (strong * (1f - i / 6f)));
+        Put(0f, size * 1.2f, solid * strong);
+        Color white = Color.White * Rise(0f, 20f, t);
+        white.A /= 2;
+        Put(0f, size, white);
+    }
+
+    private static void DrawRay(GraphicsDevice gd, AlphaTestEffect effect, Projectile p)
+    {
+        if (PictureOf(p) is not { } tex)
+            return;
+        Vector3 eye = Matrix.Invert(effect.View).Translation, center = ShotCenter(p), way = Points(p);
+        float t = p.localAI[0], hue = p.ai[0] / MathHelper.TwoPi + t / 180f, strong = Rise(0f, 30f, t) * Rise(180f, 150f, t), opens = Rise(40f, 60f, t);
+        Rectangle edge = Strip(tex, 2, 0), glow = Strip(tex, 2, 1);
+        Color Hue(float more, float light)
+        {
+            Color color = NPC.ShouldEmpressBeEnraged() ? Main.OurFavoriteColor * strong : Main.hslToRgb((hue + more) % 1f, 1f, light) * strong;
+            color = Color.Lerp(color, Color.White, 0.1f);
+            color.A /= 2;
+            return color;
+        }
+        void Put(Rectangle part, float scale, Color color)
+            => Along(gd, effect, center - way * (part.Width * 0.03f * scale * p.scale / 16f), way, eye, tex, part, part.Width * scale * p.scale,
+                part.Height * MathHelper.Lerp(0.25f, 0.7f, opens) * scale * p.scale, color);
+        Put(glow, 1.2f, Hue(0.3f, MathHelper.Lerp(0.3f, 0.66f, opens)));
+        Put(glow, 1.1f, Hue(0.15f, MathHelper.Lerp(0.3f, 0.5f, opens)));
+        Put(edge, 1f, Color.White * (strong * 0.5f));
+        Put(glow, 1f, Color.White * (strong * opens));
+    }
+
+    private static readonly VertexPositionColorTexture[] Ribbon = new VertexPositionColorTexture[80 * 6];
+
+    private static void DrawRibbon(GraphicsDevice gd, AlphaTestEffect effect, Projectile p, Color color, float half)
+    {
+        effect.Texture = TextureAssets.MagicPixel.Value;
+        Vector3 eye = Matrix.Invert(effect.View).Translation;
+        color.A = 0;
+        for (int layer = 0; layer < 3; layer++)
+        {
+            Color head = layer == 2 ? Color.Lerp(color, new Color(255, 255, 255, 0) * p.Opacity, 0.6f) : color * (0.3f + 0.3f * layer);
+            int count = TrailQuads(p, eye, half * (1f - 0.38f * layer), head, color * 0f, Ribbon);
+            if (count > 0)
+                foreach (EffectPass pass in effect.CurrentTechnique.Passes)
+                {
+                    pass.Apply();
+                    gd.DrawUserPrimitives(PrimitiveType.TriangleList, Ribbon, 0, count / 3);
+                }
+        }
+    }
+
+    // At the head of a ribbon.
+    private static void DrawStar(GraphicsDevice gd, AlphaTestEffect effect, Projectile p)
+    {
+        if (PictureOf(p) is not { } tex)
+            return;
+        Vector3 eye = Matrix.Invert(effect.View).Translation, center = ShotCenter(p), look = Vector3.Normalize(center - eye);
+        // It trails off behind it, as far as one sees that from here.
+        Vector3 way = new Vector3(p.velocity.X, -p.velocity.Y, Projectile3D.GetVz(p)), up = way - look * Vector3.Dot(way, look);
+        float seen = up.Length() / MathF.Max(way.Length(), 0.01f), scale = p.scale * 0.9f / 32f;
+        up = seen > 0.01f ? Vector3.Normalize(up) : Vector3.Normalize(Vector3.Cross(look, Vector3.UnitX));
+        var star = new Rectangle(0, 0, tex.Width / 2, tex.Height);
+        Picture(center, Vector3.Cross(look, up) * (star.Width * scale), up * (star.Height * scale * MathF.Max(seen, 0.2f)), star, tex.Width, tex.Height,
+            new Color(255, 255, 255, 0) * p.Opacity, Quads);
+        Draw(gd, effect, tex, 6);
+    }
+
+    private static void DrawSparkle(GraphicsDevice gd, AlphaTestEffect effect, Projectile p)
+    {
+        if (PictureOf(p) is not { } tex || Layer(ExtrasID.SharpTears) is not { } beam)
+            return;
+        Vector3 eye = Matrix.Invert(effect.View).Translation, center = ShotCenter(p), right = Vector3.Cross(center - eye, Vector3.Up);
+        right = right.LengthSquared() > 1e-4f ? Vector3.Normalize(right) : Vector3.UnitX;
+        Vector3 up = Vector3.Normalize(Vector3.Cross(right, center - eye));
+        Color white = Color.White * p.Opacity, color = p.AI_171_GetColor() * 0.5f;
+        white.A /= 2;
+        color.A = 0;
+        Upright(center, right, eye, tex.Bounds, tex.Width, tex.Height, p.scale / 32f, 0f, white, Quads);
+        Draw(gd, effect, tex, 6);
+        float size = Rise(15f, 30f, p.timeLeft) * Rise(240f, 200f, p.timeLeft) * 0.8f * (1f + 0.2f * MathF.Cos(Main.GlobalTimeWrappedHourly * 6f * MathHelper.TwoPi));
+        for (int i = 0; i < 2; i++) // a cross of light, wider than it is high
+        {
+            (Vector3 x, Vector3 y, float length) = i == 0 ? (up, right, 5f) : (right, up, 2f);
+            Picture(center, x * (beam.Width * 0.5f * size / 32f), y * (beam.Height * length * size / 32f), beam.Bounds, beam.Width, beam.Height, color * size, Quads);
+            Draw(gd, effect, beam, 6);
+        }
+    }
+
+    private static void DrawAurora(GraphicsDevice gd, AlphaTestEffect effect, Projectile p)
+    {
+        if (PictureOf(p) is not { } tex)
+            return;
+        Vector3 eye = Matrix.Invert(effect.View).Translation, center = ShotCenter(p), right = Vector3.Cross(center - eye, Vector3.Up);
+        right = right.LengthSquared() > 1e-4f ? Vector3.Normalize(right) : Vector3.UnitX;
+        float time = Main.GlobalTimeWrappedHourly / 10f % 1f, strong = Rise(0f, 60f, p.timeLeft) * Rise(210f, 150f, p.timeLeft);
+        strong *= MathHelper.Lerp(0.2f, 0.5f, Rise(0f, 60f, p.timeLeft) * Rise(210f, 90f, p.timeLeft));
+        for (int i = 0; i < 15; i++)
+        {
+            float sway = MathF.Sin(time * MathHelper.TwoPi + MathHelper.PiOver2 + i / 2f);
+            float down = MathF.Sin(time * 2f * MathHelper.TwoPi + MathHelper.Pi / 3f + i) * 30f - i * 3f, size = 0.3f * (0.8f + (i + 1f) / 75f) * 800f / tex.Width;
+            Color color = Main.hslToRgb((sway * 0.3f + 0.3f + time) % 1f, 1f, 0.5f) * strong;
+            color.A /= 4;
+            Vector3 at = center + right * (sway * (300f - i * 3f) / 16f) - Vector3.Up * (down / 16f);
+            (float sin, float cos) = MathF.SinCos(MathHelper.PiOver2 - sway * MathHelper.PiOver4 * 0.3f + MathF.PI * i);
+            Picture(at, (right * cos - Vector3.Up * sin) * (tex.Width * size * 3f / 32f), (right * sin + Vector3.Up * cos) * (tex.Height * size * 6f / 32f),
+                tex.Bounds, tex.Width, tex.Height, color, Quads);
             Draw(gd, effect, tex, 6);
         }
     }

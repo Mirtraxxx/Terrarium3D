@@ -53,6 +53,7 @@ public static partial class Enemy3D
             439, 440, 454, 455, 456, 457, 458, 459, 521, 522, 523, // the Cultist (Enemy3D.Cultist.cs)
             262, 263, 264, 265, // Plantera, her hooks, vines and spores (Enemy3D.Plantera.cs)
             245, 246, 247, 248, 249, // Golem (Enemy3D.Golem.cs)
+            636, // the Empress of Light (Enemy3D.Empress.cs)
         })
             ranged[type] = true;
         return ranged;
@@ -237,6 +238,7 @@ public static partial class Enemy3D
         z = vz = 0f;
         if (_frame != npc)
             return false;
+        _turned = null;
         if (p.type == ProjectileID.InsanityShadowHostile && npc.type == NPCID.Deerclops)
         {
             PlaceHand(p, out z, out vz);
@@ -247,7 +249,7 @@ public static partial class Enemy3D
             AimShot(npc, p, out z, out vz);
             return true;
         }
-        if (PlaceDoubleShot(npc, p, out z, out vz) || PlaceGaze(npc, p, out z, out vz))
+        if (PlaceDoubleShot(npc, p, out z, out vz) || PlaceGaze(npc, p, out z, out vz) || PlaceGlory(npc, p, out z, out vz))
             return true;
         PlaceInPlane(p, out z, out vz);
         if (_shots < Shots.Length)
@@ -261,11 +263,13 @@ public static partial class Enemy3D
         z = vz = 0f;
         if (_frame != parent)
             return false;
+        _turned = null;
         PlaceInPlane(p, out z, out vz);
         return true;
     }
 
-    internal static (float X, float Z) PlaneHeading => (_hx, _hz);
+    // The plane of the shot just placed.
+    internal static (float X, float Z) PlaneHeading => _turned ?? (_hx, _hz);
 
     private static void PlaceInPlane(Projectile p, out float z, out float vz)
     {

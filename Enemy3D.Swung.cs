@@ -22,7 +22,7 @@ public static partial class Enemy3D
 
     // Mechdusa is one figure built in X/Y: it stays vanilla's.
     internal static bool IsSwungBoss(NPC npc)
-        => npc.type is NPCID.DukeFishron or NPCID.QueenSlimeBoss || IsCultistPart(npc) || IsPlanteraPart(npc) || IsGolemPart(npc)
+        => npc.type is NPCID.DukeFishron or NPCID.QueenSlimeBoss or NPCID.HallowBoss || IsCultistPart(npc) || IsPlanteraPart(npc) || IsGolemPart(npc)
             || (IsTwin(npc) || IsPrimeArm(npc) || npc.type == NPCID.SkeletronPrime) && !NPC.IsMechQueenUp;
 
     private static bool _aims; // what is shot now flies at the player, not along the plane
@@ -51,6 +51,8 @@ public static partial class Enemy3D
             SwingArm(orig, npc, head);
         else if (npc.type == NPCID.QueenSlimeBoss)
             SwingQueenSlime(orig, npc);
+        else if (npc.type == NPCID.HallowBoss)
+            SwingEmpress(orig, npc);
         else if (IsCultist(npc))
             SwingCultist(orig, npc);
         else if (IsDragon(npc))
@@ -76,6 +78,7 @@ public static partial class Enemy3D
         NPCID.Retinazer or NPCID.Spazmatism => npc.ai[1] == 2f && npc.ai[0] is 0f or 3f,
         NPCID.PrimeSaw or NPCID.PrimeVice => npc.ai[2] is 2f or 5f,
         NPCID.DukeFishron => npc.ai[0] is 1f or 6f or 7f or 11f, // and its loop, blowing bubbles
+        NPCID.HallowBoss => npc.ai[0] is 8f or 9f && npc.ai[1] > 40f,
         NPCID.AncientLight => true, // it only ever curves away from where it was thrown
         _ => false,
     };

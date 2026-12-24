@@ -10,8 +10,8 @@ using Terraria.ModLoader;
 
 namespace Terrarium3D;
 
-// Queen Slime's jelly is a mask that a shader of vanilla's own colours in. That shader runs here,
-// before the scene is drawn, into a sheet laid out as hers is.
+// Queen Slime's jelly and the Empress of Light's wings are masks that shaders of vanilla's own colour
+// in. Those run here, before the scene is drawn, into a sheet laid out as theirs is.
 public static partial class Enemy3D
 {
     private static RenderTarget2D _skin;
@@ -26,11 +26,18 @@ public static partial class Enemy3D
         if (Main.gameMenu || !TerrariumSystem.Active3D || _skinFailed)
             return;
         int i = NPC.FindFirstNPC(NPCID.QueenSlimeBoss);
-        if (i < 0 || TextureAssets.Npc[NPCID.QueenSlimeBoss] is not { IsLoaded: true, Value: { IsDisposed: false } sheet })
+        bool wings = i < 0;
+        if (wings)
+            i = NPC.FindFirstNPC(NPCID.HallowBoss);
+        if (i < 0 || (wings ? TextureAssets.Extra[ExtrasID.HallowBossWings] : TextureAssets.Npc[NPCID.QueenSlimeBoss])
+            is not { IsLoaded: true, Value: { IsDisposed: false } sheet })
             return;
         try
         {
-            PaintSkin(gd, sheet, QueenFrame(Main.npc[i], sheet.Width, sheet.Height, out _), "QueenSlime");
+            if (wings)
+                PaintSkin(gd, sheet, Strip(sheet, 11, WingPose(Main.npc[i])), "HallowBoss");
+            else
+                PaintSkin(gd, sheet, QueenFrame(Main.npc[i], sheet.Width, sheet.Height, out _), "QueenSlime");
             _skinOf = sheet;
         }
         catch (Exception e)

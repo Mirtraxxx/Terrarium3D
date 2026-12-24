@@ -124,7 +124,7 @@ public static class Projectile3D
                 {
                     s.Z = z;
                     s.Vz = vz;
-                    if (Planar(p))
+                    if (Planar(p) || Waits(p))
                         (s.HeadingX, s.HeadingZ) = Enemy3D.PlaneHeading;
                     break;
                 }
@@ -188,20 +188,33 @@ public static class Projectile3D
         => p.type is ProjectileID.DesertDjinnCurse or ProjectileID.DandelionSeed
             || p.type == ProjectileID.SharknadoBolt && p.ai[1] > 0f // the one that follows; it turns at once
             || p.type is ProjectileID.CultistBossFireBall or ProjectileID.CultistBossFireBallClone && p.ai[1] < 200f
+            || p.type == ProjectileID.HallowBossRainbowStreak
             || p.type == ProjectileID.CultistBossLightningOrb; // it stands, and shoots
 
     // Shots that are a figure in vanilla's X/Y, or turn within it: they keep the plane they were
     // shot in, and are drawn and touch the player there (Enemy3D.Shots.cs).
     internal static bool Planar(Projectile p)
-        => p.type is ProjectileID.CultistBossIceMist or ProjectileID.CultistBossLightningOrbArc or ProjectileID.CultistRitual;
+        => p.type is ProjectileID.CultistBossIceMist or ProjectileID.CultistBossLightningOrbArc or ProjectileID.CultistRitual
+            or ProjectileID.FairyQueenLance or ProjectileID.FairyQueenSunDance or ProjectileID.HallowBossLastingRainbow;
+
+    // Drifting only once it is after the player; until then in the plane it was thrown in.
+    private static bool Waits(Projectile p) => p.type == ProjectileID.HallowBossRainbowStreak && p.timeLeft > 140;
+
+    // Keeps a figure at this depth, in this plane.
+    internal static void Hang(Projectile p, float z, Vector3 heading)
+    {
+        ref State s = ref States[p.whoAmI];
+        (s.Z, s.HeadingX, s.HeadingZ) = (z, heading.X, heading.Z);
+    }
 
     // The plane a Planar() shot lies in.
     internal static Vector3 Heading(Projectile p)
         => Owns(p) && (States[p.whoAmI].HeadingX != 0f || States[p.whoAmI].HeadingZ != 0f)
             ? new Vector3(States[p.whoAmI].HeadingX, 0f, States[p.whoAmI].HeadingZ) : Vector3.UnitX;
 
-    // Shots that are drawn, and hit, all along where they have been.
-    private static bool Trails(Projectile p) => p.type == ProjectileID.CultistBossLightningOrbArc;
+    // Shots that are drawn all along where they have been, and those that hit there too.
+    private static bool Trails(Projectile p) => TrailHurts(p) || p.type == ProjectileID.HallowBossRainbowStreak;
+    private static bool TrailHurts(Projectile p) => p.type is ProjectileID.CultistBossLightningOrbArc or ProjectileID.HallowBossLastingRainbow;
 
     // Where it was, `i` places back; false past the end of its trail.
     internal static bool Was(Projectile p, int i, out Vector3 at)
@@ -226,7 +239,7 @@ public static class Projectile3D
     private static void Drift(On_Projectile.orig_VanillaAI orig, Projectile p, ref State s)
     {
         var at = new Vector3(p.Center.X / 16f, -p.Bottom.Y / 16f, s.Z);
-        bool keeps = Planar(p) && (s.HeadingX != 0f || s.HeadingZ != 0f);
+        bool keeps = (Planar(p) || Waits(p)) && (s.HeadingX != 0f || s.HeadingZ != 0f);
         Vector2 real = keeps ? Enemy3D.HoldPlane(p, at, p.Center.X, s.HeadingX, s.HeadingZ)
             : Enemy3D.EnterPlane(p, at, p.Center.X, ref s.HeadingX, ref s.HeadingZ);
         float along = p.velocity.X * s.HeadingX + s.Vz * s.HeadingZ;
@@ -632,7 +645,7 @@ public static class Projectile3D
         On_Projectile.Colliding += (orig, self, mine, target) =>
             !(self.hostile && In3D && Owns(self) && target == Main.player[Main.myPlayer].getRect()) ? orig(self, mine, target)
                 : self.type == ProjectileID.DeerclopsIceSpike ? Enemy3D.SpikeTouches(self)
-                : Trails(self) ? TrailTouches(self, target)
+                : TrailHurts(self) ? TrailTouches(self, target)
                 : Planar(self) ? TouchesInPlane(orig, self, mine, target)
                 : TouchesPlayer(self) && orig(self, mine, target);
         // Your own bombs skip Colliding.

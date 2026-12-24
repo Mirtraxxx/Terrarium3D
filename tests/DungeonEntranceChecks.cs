@@ -100,6 +100,8 @@ public static class DungeonEntranceChecks
                 SyntheticWorld.Wall(X + dx, F - h, dx < 4 ? (ushort)0 : WallID.BlueDungeonUnsafe);
         Checks.Assert(!Solid(2, 5, 37) && Solid(6, 5, 37), "ignored shifted wall strip");
 
+        CheckDoor();
+
         // One detached dungeon brick cannot claim the surrounding terrain.
         Main.dungeonX = X + 85;
         SyntheticWorld.Set(Main.dungeonX, F, TileID.BlueDungeonBrick);
@@ -107,6 +109,32 @@ public static class DungeonEntranceChecks
         Checks.Assert(!DungeonEntrance3D.At(Main.dungeonX, F, 96).Owned, "isolated brick");
         Main.dungeonX = Main.dungeonY = 0;
         World3D.Reset();
+    }
+
+    // The door vanilla puts in the way into the keep hangs in a wall, and opens on all its layers.
+    private static void CheckDoor()
+    {
+        const int door = X - 21;
+        Build();
+        for (int row = 0; row < 3; row++) SyntheticWorld.Set(door, F - 3 + row, TileID.ClosedDoor, 0, row * 18);
+        World3D.Reset();
+        void Layers(bool open)
+        {
+            for (int h = 1; h <= 7; h++)
+                for (int z = -5; z <= 5; z++)
+                {
+                    bool solid = !open || h > 3 || Math.Abs(z) > 1;
+                    Checks.Assert(World3D.IsSolid(door, F - h, World3D.HomeZ + z) == solid, $"door open {open}: height {h}, layer {z}");
+                    if (h <= 3) Checks.Assert(!World3D.IsSolid(door + 1, F - h, World3D.HomeZ + z), "blocked in front of the door");
+                }
+        }
+        Layers(false);
+        for (int row = 0; row < 3; row++)
+        {
+            SyntheticWorld.Set(door, F - 3 + row, TileID.OpenDoor, 0, row * 18);
+            SyntheticWorld.Set(door + 1, F - 3 + row, TileID.OpenDoor, 18, row * 18);
+        }
+        Layers(true);
     }
 
     private static ushort[] Bulk()

@@ -2342,10 +2342,10 @@ public static class World3D
             || !IsSolidPlane(tx, ty + 1) || !IsSolidPlane(tx, ty - 1);
     }
 
-    private static bool IsOpenDoorLeaf(NaturalTile t)
+    internal static bool IsOpenDoorLeaf(NaturalTile t)
         => t.HasTile && t.TileType == TileID.OpenDoor && t.TileFrameX % 72 is >= 18 and < 54;
 
-    private static bool IsDoor(ushort type)
+    internal static bool IsDoor(ushort type)
         => type is TileID.ClosedDoor or TileID.OpenDoor or TileID.TallGateClosed or TileID.TallGateOpen;
 
     private static bool IsSolidPlane(int tx, int ty)

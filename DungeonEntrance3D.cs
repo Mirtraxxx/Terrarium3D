@@ -279,7 +279,13 @@ internal sealed class DungeonEntrance3D
         {
             int z = Math.Abs(dz), h = d.floor - y, brick = d.brick;
             if (z == 0) return Source(NaturalTile.From(Main.tile[x, y]));
-            if (z == 1) return source;
+            if (z == 1)
+            {
+                // A door swings on all three of its layers.
+                NaturalTile now = NaturalTile.From(Main.tile[x, y]);
+                bool door = now.HasTile && World3D.IsDoor(now.TileType);
+                return door ? Source(now) : source > 0 && World3D.IsDoor((ushort)(source - 1)) ? 0 : source;
+            }
             if (h <= 0 && member)
             {
                 if (z <= span) return source;
@@ -326,13 +332,13 @@ internal sealed class DungeonEntrance3D
                     corner && (end < 2 || along >= -1) && z % 6 < 3 && y >= deck - 2 ? brick : 0;
             if (y <= ceiling)
             {
-                if (keep && along > -5 && z <= 5 && h <= (z < 4 ? 7 : 6)) return 0;
+                if (keep && along > -5 && Arch(z, h)) return 0;
                 return brick;
             }
             if (keep)
             {
                 if (z >= keepHalf - 1 || end < 3 || corner && z >= edge - 5) return brick;
-                if (along > -4) return z <= 5 && h <= (z < 4 ? 7 : 6) ? 0 : brick;
+                if (along > -4) return Arch(z, h) ? 0 : brick;
                 return source;
             }
 
@@ -348,6 +354,15 @@ internal sealed class DungeonEntrance3D
             if (row > (trim ? 2 : 1)) return 0;
             if (!trim && p[k + 6] == 2) return 0;
             return brick;
+        }
+
+        // The wide opening into the keep. The world's own door is only three layers
+        // wide: its column closes the rest, so the door hangs in a wall.
+        private bool Arch(int z, int h)
+        {
+            if (z > 5 || h > (z < 4 ? 7 : 6)) return false;
+            NaturalTile t = Natural3D.At(x, d.floor - 2);
+            return !(t.HasTile && World3D.IsDoor(t.TileType) && !World3D.IsOpenDoorLeaf(t));
         }
     }
 }

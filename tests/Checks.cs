@@ -36,6 +36,7 @@ public static class Checks
         ("mesh-palms", RendererChecks.MeshPalms),
         ("tree-depth", RendererChecks.TreeDepth),
         ("grass-tops", GrassTopChecks.Colours),
+        ("grass-joins", GrassTopChecks.Joins),
         ("daylight-props", DaylightChecks.Props),
         ("daylight-water", DaylightChecks.Water),
         ("horizon-grass", GrassTopChecks.Distance),

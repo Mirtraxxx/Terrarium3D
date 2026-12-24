@@ -186,6 +186,130 @@ public static class GrassTopChecks
         }
     }
 
+    // Where two faces of grass blocks share an edge - on a wall, a stair and under an
+    // overhang - both sides of it are grass or both dirt, texel for texel, and no face
+    // has the sheet's near-black outline.
+    public static void Joins()
+    {
+        SyntheticWorld.Build();
+        if (typeof(Terraria.ObjectData.TileObjectData).GetField("_data", Any).GetValue(null) == null)
+            Terraria.ObjectData.TileObjectData.Initialize();
+        World3D.Reset();
+        const int Floor = 90;
+        for (int x = 8; x < 92; x++)
+            for (int y = 50; y < 115; y++)
+            {
+                SyntheticWorld.Clear(x, y);
+                SyntheticWorld.Wall(x, y, 0);
+            }
+        SyntheticWorld.Fill(16, Floor, 84, Floor + 4, TileID.Dirt);
+        SyntheticWorld.Fill(28, 80, 31, Floor - 1, TileID.Dirt);                // a wall
+        SyntheticWorld.Fill(42, 78, 54, 81, TileID.Dirt);                       // an overhang
+        SyntheticWorld.Fill(51, 82, 54, Floor - 1, TileID.Dirt);
+        for (int i = 0; i < 12; i++)                                            // a stair
+            SyntheticWorld.Fill(62 + i, Floor - 1 - i / 2, 62 + i, Floor - 1, TileID.Dirt);
+        for (int x = 9; x < 91; x++)
+            for (int y = 51; y < 114; y++)
+            {
+                if (!Main.tile[x, y].HasTile) continue;
+                bool open = false;
+                for (int k = 0; k < 9; k++)
+                    open |= !Main.tile[x + k % 3 - 1, y + k / 3 - 1].HasTile;
+                if (open) SyntheticWorld.Set(x, y, TileID.Grass);
+            }
+        var (fakes, sheets, painted) = Sheets();
+
+        bool day = Main.dayTime;
+        Color skies = Main.ColorOfTheSkies;
+        Main.player[Main.myPlayer] ??= new Player { active = true };
+        Main.dayTime = true;
+        Main.ColorOfTheSkies = Color.White;
+        try
+        {
+            foreach (var look in new[] { GrassTop3D.Look.Rim, GrassTop3D.Look.Skin })
+            {
+                var renderer = Renderer(fakes, sheets, painted);
+                renderer.GrassTops.Style = look;
+                RendererChecks.Settle(renderer, RendererChecks.View(50, 85, false));
+                Seams(renderer, sheets[fakes[TileID.Grass]], look.ToString());
+            }
+        }
+        finally
+        {
+            Main.dayTime = day;
+            Main.ColorOfTheSkies = skies;
+        }
+    }
+
+    private static void Seams(Renderer3D renderer, (Color[] Pixels, int Width) sheet, string look)
+    {
+        // Edge (by its middle) -> the 16 texels just inside it, per face that has it.
+        var edges = new Dictionary<(int X, int Y, int Z), List<Color[]>>();
+        var atlas = renderer.GrassTops.Sheet;
+        int faces = 0, dark = 0;
+        foreach (var chunk in renderer.Chunks)
+            foreach (var range in chunk.Ranges)
+            {
+                if (range.Layer != Layer.GrassTop && !(range.Layer == Layer.Opaque && range.Type == TileID.Grass))
+                    continue;
+                var (pixels, width) = range.Layer == Layer.GrassTop ? atlas : sheet;
+                int height = pixels.Length / width;
+                for (int i = range.Start; i < range.Start + range.Count; i += 6)
+                {
+                    var p0 = chunk.CpuVertices[i];
+                    var p1 = chunk.CpuVertices[i + 1];
+                    var p3 = chunk.CpuVertices[i + 5];
+                    Vector3 a = p1.Position - p0.Position, b = p3.Position - p0.Position;
+                    Vector3 middle = p0.Position + (a + b) / 2;
+                    // The scene built above, at depths it is extruded straight through.
+                    if (Math.Abs(middle.Z - World3D.HomeZ) > 8 || middle.X < 17 || middle.X > 83) continue;
+                    faces++;
+                    Color Texel(float s, float t)
+                    {
+                        Vector2 uv = p0.TextureCoordinate + (p1.TextureCoordinate - p0.TextureCoordinate) * s
+                            + (p3.TextureCoordinate - p0.TextureCoordinate) * t;
+                        return pixels[(int)(uv.Y * height) * width + (int)(uv.X * width)];
+                    }
+                    for (int k = 0; k < 256; k++)
+                    {
+                        Color c = Texel((k % 16 + 0.5f) / 16f, (k / 16 + 0.5f) / 16f);
+                        if (Math.Max(c.R, Math.Max(c.G, c.B)) < 40) dark++;
+                    }
+                    for (int side = 0; side < 4; side++)
+                    {
+                        // Sides of the quad: along a (t = 0 or 1), then along b (s = 0 or 1).
+                        bool along = side < 2;
+                        float at = side % 2;
+                        Vector3 centre = p0.Position + (along ? a / 2 + b * at : b / 2 + a * at);
+                        Vector3 run = along ? a : b;
+                        var line = new Color[16];
+                        for (int k = 0; k < 16; k++)
+                        {
+                            // In world order, so both faces count the same way.
+                            float r = (k + 0.5f) / 16f;
+                            if (run.X + run.Y + run.Z < 0) r = 1 - r;
+                            float inward = Math.Abs(at - 0.5f / 16f);
+                            line[k] = along ? Texel(r, inward) : Texel(inward, r);
+                        }
+                        var key = ((int)MathF.Round(centre.X * 2), (int)MathF.Round(centre.Y * 2),
+                            (int)MathF.Round(centre.Z * 2));
+                        if (!edges.TryGetValue(key, out var list)) edges[key] = list = new();
+                        list.Add(line);
+                    }
+                }
+            }
+        static bool Green(Color c) => c.G > c.R;
+        int joins = 0, broken = 0;
+        foreach (var pair in edges.Values.Where(list => list.Count == 2))
+        {
+            joins++;
+            if (!pair[0].Select(Green).SequenceEqual(pair[1].Select(Green))) broken++;
+        }
+        Console.WriteLine($"  {look}: {faces} faces, {joins} joins, {broken} broken, {dark} near-black texels");
+        Checks.Assert(joins > 1000, $"{look}: too little grass checked ({joins} joins)");
+        Checks.Assert(broken == 0 && dark == 0, $"{look}: {broken} broken joins, {dark} near-black texels");
+    }
+
     private static Dictionary<int, Vector3> Tops(Dictionary<ushort, Texture2D> fakes,
         Dictionary<Texture2D, (Color[] Pixels, int Width)> sheets, Texture2D painted)
     {
@@ -248,7 +372,7 @@ public static class GrassTopChecks
                         first = Vector2.Min(first, v.TextureCoordinate);
                         last = Vector2.Max(last, v.TextureCoordinate);
                     }
-                    if (max.Y != -Row || (int)min.Z != World3D.HomeZ)
+                    if (min.Y != -Row || max.Y != -Row || (int)min.Z != World3D.HomeZ) // tops only
                         continue;
                     var texels = new List<Vector3>();
                     for (int y = (int)(first.Y * height); y <= (int)(last.Y * height); y++)

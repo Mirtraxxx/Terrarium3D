@@ -44,10 +44,14 @@ install: `-p:tML=<folder>\`.
 | hell | Hell is a vast volcanic cavern open at HomeZ ± 40 and sealed at the z edges, ruined towers stand alone (interior ± 10, shell ± 11), lava spans the depth, and HomeZ matches vanilla |
 | sky-islands | round sky islands: watertight bowl water, HomeZ fidelity, house pavilion (DiscWall ± 6 and door jambs ± 2..6 all Sunplate, zero Stone), dig/save-load stability, z-aware swimming |
 | ocean | Ocean seabed varies in 3D relief at shoreline and deep floor, deep water stays open across the depth, HomeZ +/- 1 matches vanilla, no underwater air pockets, liquid cached == full, inland pools untouched |
-| prop-spread | passive props (Plants, Trees) scatter across [12..83] at Depth 96, off HomeZ on both sides, grounded/open, Ref == World |
-| prop-multi | Sunflower 2x4, SmallPiles 2x1, LargePiles 3x2 and vine/stalactite chains share one anchor z; vines hang from solid ceiling |
-| jungle-water | Jungle water bank fixture has zero floating voxels directly above water, Ref == World over the fixture |
-| living-tree | LivingWood/LivingMahogany trunk and LeafBlock/LivingMahoganyLeaves canopy are finite rounded profiles (not 96-deep slabs), hollow HomeZ±4 shaft preserved |
+| prop-spread | every passive decoration type, and trees, scatter across [12..83] at Depth 96, attached and clear of rock; interactive tiles stay on HomeZ; Ref == World |
+| prop-multi | neighbouring plants, piles, pebbles, sunflowers and vines get their own z while the tiles of one object (by its frames) share it |
+| stalagmite | standing stalagmites scatter on the floor and hanging stalactites from the ceiling, by their frame |
+| jungle-water | no generated voxel hangs over water, inland pools are closed at z = 0 and Depth-1 and open between, Ref == World |
+| living-buried | underground LivingWood and buried roots and root rooms leave no voids around them |
+| living-cost | `FillVoxels` under a wide crown costs about the same as under a narrow one |
+| living-edits | an edit changes living voxels only within the `Influence` constants |
+| living-tree | LivingWood/LivingMahogany trunk and LeafBlock/LivingMahoganyLeaves canopy are rounded (thin edges, thick centre), the hollow is not a full-depth slab, HomeZ±4 shaft preserved |
 | liquid-flow | gravity liquid flow off HomeZ: bottom and side breaks, platforms, sky-lake drain, settled = 0 work, save/load |
 | liquid-range | water at dx 120 / dy 80, 8-tile walk cached == full, pools 128 apart do not alias, cache tables are powers of two with headroom |
 | breath-3d | breath/wet follow 3D position: HomeZ water does not drain breath at HomeZ + 20, off-HomeZ bowl water does |

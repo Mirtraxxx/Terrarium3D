@@ -1,12 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using Terraria;
 using Terraria.ID;
 
 namespace Terrarium3D.Tests;
 
-// Backend 2: passive-prop spread, Jungle water overhangs, Living Tree profile.
+// Passive prop scatter, rim hills over water, and the Living Tree profile.
 // Fixtures are built on the synthetic world, then Reset both implementations.
 public static class PropAndTerrainChecks
 {
@@ -24,7 +25,7 @@ public static class PropAndTerrainChecks
     {
         for (int x = x0; x <= x1; x++)
         {
-            for (int y = 100; y <= 109; y++)
+            for (int y = 96; y <= 109; y++)
             {
                 SyntheticWorld.Clear(x, y);
                 SyntheticWorld.Wall(x, y, (ushort)0);
@@ -35,163 +36,224 @@ public static class PropAndTerrainChecks
         }
     }
 
-    private static void SameProp(int tx, int ty, ushort type)
+    private static void SameProp(int tx, int ty)
     {
+        ushort type = Main.tile[tx, ty].TileType;
         float a = RefWorld3D.GetPropZ(tx, ty, type), b = World3D.GetPropZ(tx, ty, type);
         Checks.Assert(a == b, $"GetPropZ({tx},{ty},{type}): Ref {a}, World {b}");
     }
 
+    // A multi-tile object with vanilla's frames: frameX/Y of its top-left tile,
+    // 18 px per column and row.
+    private static void Place(ushort type, int left, int top, int width, int height, int frameX = 0, int frameY = 0)
+    {
+        for (int col = 0; col < width; col++)
+            for (int row = 0; row < height; row++)
+                SyntheticWorld.Set(left + col, top + row, type, frameX + col * 18, frameY + row * 18);
+    }
+
+    // The z shared by every tile of an object.
+    private static int OneZ(string what, int left, int top, int width, int height)
+    {
+        float z = World3D.GetPropZ(left, top, Main.tile[left, top].TileType);
+        for (int col = 0; col < width; col++)
+            for (int row = 0; row < height; row++)
+            {
+                SameProp(left + col, top + row);
+                float other = World3D.GetPropZ(left + col, top + row, Main.tile[left, top].TileType);
+                Checks.Assert(other == z, $"{what} at {left},{top}: tile {col},{row} is at {other}, the object at {z}");
+            }
+        return ZOf(z);
+    }
+
+    // Every passive decoration scatters over the depth; interactive things stay.
     public static void PropSpread()
     {
         Fresh();
         Checks.Assert(World3D.Depth == 96 && World3D.HomeZ == 48, $"fixture needs Depth 96/HomeZ 48, got {World3D.Depth}/{World3D.HomeZ}");
-        FlatGround(40, 120);
+        FlatGround(10, 200);
 
-        // Grounded passive props on flat ground: hash candidates in rim
-        // hills at the z edges are often blocked, so probing must find a
-        // valid layer well away from HomeZ instead of collapsing to it.
-        var zs = new List<int>();
-        for (int x = 42; x <= 118; x += 2)
+        var missing = new List<string>();
+        void Spreads(string what, ushort type, int width, int height, int frameX = 0, int frameY = 0, bool hanging = false)
         {
-            SyntheticWorld.Set(x, 109, TileID.Plants, (x % 4) * 18);
-            SameProp(x, 109, TileID.Plants);
-            int z = ZOf(World3D.GetPropZ(x, 109, TileID.Plants));
-            zs.Add(z);
-            Checks.Assert(z == World3D.HomeZ || (z >= 12 && z <= 83),
-                $"Plants at {x} chose z={z}, outside [12..83] or HomeZ");
-            if (z != World3D.HomeZ)
+            FlatGround(10, 200);
+            var zs = new List<int>();
+            for (int i = 0; i < 8; i++)
             {
-                Checks.Assert(World3D.IsSolid(x, 110, z) && !World3D.IsSolid(x, 109, z),
-                    $"Plants at {x} z={z} not grounded/open");
+                int left = 20 + i * 8, top = hanging ? 101 : 110 - height;
+                if (hanging)
+                    for (int x = left; x < left + width; x++) SyntheticWorld.Set(x, 100, TileID.Stone);
+                Place(type, left, top, width, height, frameX, frameY);
+                int z = OneZ(what, left, top, width, height);
+                zs.Add(z);
+                if (z == World3D.HomeZ) continue;
+                Checks.Assert(z >= 12 && z <= 83, $"{what}: z={z} is in the 12-layer edge margin");
+                Checks.Assert(World3D.IsSolid(left, hanging ? 100 : 110, z) && !World3D.IsSolid(left, top, z),
+                    $"{what} at {left}, z={z}: not attached, or inside rock");
             }
+            if (zs.Count(z => z != World3D.HomeZ) < 6)
+                missing.Add($"{what} [{string.Join(",", zs)}]");
         }
-        Checks.Assert(zs.Count(z => z != World3D.HomeZ) >= 25,
-            $"only {zs.Count(z => z != World3D.HomeZ)}/{zs.Count} Plants off HomeZ");
-        Checks.Assert(zs.Any(z => z < World3D.HomeZ - 10) && zs.Any(z => z > World3D.HomeZ + 10),
-            $"Plants z range [{zs.Min()}..{zs.Max()}] does not cover both sides of HomeZ");
-        Checks.Assert(new HashSet<int>(zs).Count >= 15, $"Plants use only {new HashSet<int>(zs).Count} distinct z");
+
+        Spreads("Plants", TileID.Plants, 1, 1);
+        Spreads("JunglePlants2", TileID.JunglePlants2, 1, 1);
+        Spreads("PlantDetritus 3x2", TileID.PlantDetritus, 3, 2);
+        Spreads("PlantDetritus 2x2", TileID.PlantDetritus, 2, 2, 0, 36);
+        Spreads("PlantDetritus echo", TileID.PlantDetritus3x2Echo, 3, 2);
+        Spreads("OasisPlants", TileID.OasisPlants, 3, 2);
+        Spreads("FallenLog", TileID.FallenLog, 3, 2);
+        Spreads("Pumpkins", TileID.Pumpkins, 2, 2);
+        Spreads("Cattail", TileID.Cattail, 1, 3);
+        Spreads("Bamboo", TileID.Bamboo, 1, 4);
+        Spreads("Seaweed", TileID.Seaweed, 1, 3);
+        Spreads("SeaOats", TileID.SeaOats, 1, 1);
+        Spreads("Coral", TileID.Coral, 1, 1);
+        Spreads("BeachPiles", TileID.BeachPiles, 1, 1);
+        Spreads("AshPlants", TileID.AshPlants, 1, 1);
+        Spreads("GlowTulip", TileID.GlowTulip, 1, 1);
+        Spreads("GemSaplings", TileID.GemSaplings, 1, 2);
+        Spreads("LongMoss", TileID.LongMoss, 1, 1);
+        Spreads("CorruptVines", TileID.CorruptVines, 1, 3, hanging: true);
+        Spreads("AshVines", TileID.AshVines, 1, 3, hanging: true);
+        Checks.Assert(missing.Count == 0, "kept on HomeZ: " + string.Join("; ", missing));
 
         // Trees on the same flat ground (root at Grass 110).
+        FlatGround(10, 200);
         var treeZs = new List<int>();
-        for (int x = 44; x <= 116; x += 6)
+        for (int x = 20; x <= 92; x += 6)
         {
             for (int y = 103; y <= 109; y++) SyntheticWorld.Set(x, y, TileID.Trees);
-            SameProp(x, 109, TileID.Trees);
+            SameProp(x, 109);
             treeZs.Add(ZOf(World3D.GetPropZ(x, 109, TileID.Trees)));
         }
-        Checks.Assert(treeZs.Count(z => z != World3D.HomeZ) >= 5,
-            $"only {treeZs.Count(z => z != World3D.HomeZ)} Trees off HomeZ");
+        Checks.Assert(treeZs.Count(z => z != World3D.HomeZ) >= 10, "Trees left on HomeZ");
+        Checks.Assert(treeZs.All(z => z >= 12 && z <= 83), "a tree stands in the edge margin");
+
+        // Things a player uses are where they were.
+        FlatGround(10, 200);
+        foreach (var (type, width, height) in new (ushort, int, int)[] {
+            (TileID.Containers, 2, 2), (TileID.Tables, 3, 2), (TileID.DemonAltar, 3, 2), (TileID.Heart, 2, 2),
+            (TileID.ManaCrystal, 2, 2), (TileID.Crystals, 1, 1), (TileID.ExposedGems, 1, 1), (TileID.Anvils, 2, 1),
+            (TileID.Pots, 2, 2), (TileID.Cobweb, 1, 1), (TileID.JungleThorns, 1, 1), (TileID.LifeFruit, 2, 2) })
+        {
+            FlatGround(10, 200);
+            Place(type, 30, 110 - height, width, height);
+            Checks.Assert(OneZ($"tile {type}", 30, 110 - height, width, height) == World3D.HomeZ,
+                $"interactive tile {type} left HomeZ");
+        }
     }
 
+    // Separate objects scatter separately; the tiles of one object stay together.
     public static void PropMulti()
     {
         Fresh();
-        FlatGround(40, 130);
+        FlatGround(40, 160);
 
-        // Sunflower 2x4: every tile shares the bottom-left anchor's z.
-        for (int col = 0; col < 2; col++)
-            for (int row = 0; row < 4; row++)
-                SyntheticWorld.Set(50 + col, 106 + row, TileID.Sunflower, col * 18, row * 18);
-        float sunflowerZ = World3D.GetPropZ(50, 109, TileID.Sunflower);
-        for (int col = 0; col < 2; col++)
-            for (int row = 0; row < 4; row++)
-            {
-                SameProp(50 + col, 106 + row, TileID.Sunflower);
-                Checks.Assert(World3D.GetPropZ(50 + col, 106 + row, TileID.Sunflower) == sunflowerZ,
-                    $"Sunflower tile {col},{row} split from anchor z {sunflowerZ}");
-            }
+        for (int x = 50; x < 62; x++) SyntheticWorld.Set(x, 109, TileID.Plants, (x % 5) * 18);
+        var grass = Enumerable.Range(50, 12).Select(x => OneZ("Plants", x, 109, 1, 1)).ToList();
+        Checks.Assert(grass.Distinct().Count() >= 8, $"12 neighbouring plants share depths: [{string.Join(",", grass)}]");
 
-        // SmallPiles 2x1 and LargePiles 3x2 share one anchor z.
-        SyntheticWorld.Set(60, 109, TileID.SmallPiles);
-        SyntheticWorld.Set(61, 109, TileID.SmallPiles);
-        Checks.Assert(World3D.GetPropZ(60, 109, TileID.SmallPiles) == World3D.GetPropZ(61, 109, TileID.SmallPiles),
-            "SmallPiles columns split across z");
-        SameProp(60, 109, TileID.SmallPiles);
-        for (int col = 0; col < 3; col++)
-        {
-            SyntheticWorld.Set(70 + col, 108, TileID.LargePiles);
-            SyntheticWorld.Set(70 + col, 109, TileID.LargePiles);
-        }
-        float largeZ = World3D.GetPropZ(70, 109, TileID.LargePiles);
-        for (int col = 0; col < 3; col++)
-            for (int row = 0; row < 2; row++)
-            {
-                SameProp(70 + col, 108 + row, TileID.LargePiles);
-                Checks.Assert(World3D.GetPropZ(70 + col, 108 + row, TileID.LargePiles) == largeZ,
-                    $"LargePiles tile {col},{row} split from anchor z {largeZ}");
-            }
+        Place(TileID.LargePiles, 70, 108, 3, 2);
+        Place(TileID.LargePiles, 73, 108, 3, 2, 54);
+        Checks.Assert(OneZ("LargePiles", 70, 108, 3, 2) != OneZ("LargePiles", 73, 108, 3, 2),
+            "two neighbouring large piles share a depth");
 
-        // Vines hang from a Stone ceiling: all rows share the top anchor's z.
-        for (int x = 80; x <= 85; x++)
+        Place(TileID.SmallPiles, 80, 109, 2, 1, 0, 18);
+        Place(TileID.SmallPiles, 82, 109, 2, 1, 36, 18);
+        Checks.Assert(OneZ("SmallPiles", 80, 109, 2, 1) != OneZ("SmallPiles", 82, 109, 2, 1),
+            "two neighbouring 2x1 piles share a depth");
+
+        for (int x = 90; x < 96; x++) SyntheticWorld.Set(x, 109, TileID.SmallPiles, (x - 90) * 18);
+        var pebbles = Enumerable.Range(90, 6).Select(x => OneZ("pebble", x, 109, 1, 1)).ToList();
+        Checks.Assert(pebbles.Distinct().Count() >= 4, $"neighbouring pebbles share depths: [{string.Join(",", pebbles)}]");
+
+        Place(TileID.Sunflower, 100, 106, 2, 4);
+        Place(TileID.Sunflower, 102, 106, 2, 4);
+        Checks.Assert(OneZ("Sunflower", 100, 106, 2, 4) != OneZ("Sunflower", 102, 106, 2, 4),
+            "two neighbouring sunflowers share a depth");
+
+        for (int x = 110; x < 116; x++)
         {
             SyntheticWorld.Set(x, 100, TileID.Stone);
-            for (int y = 101; y <= 104; y++) SyntheticWorld.Set(x, y, TileID.Vines);
+            Place(TileID.Vines, x, 101, 1, 4);
         }
-        float vineZ = World3D.GetPropZ(80, 101, TileID.Vines);
-        for (int y = 101; y <= 104; y++)
-        {
-            SameProp(80, y, TileID.Vines);
-            Checks.Assert(World3D.GetPropZ(80, y, TileID.Vines) == vineZ,
-                $"Vine row {y} split from top anchor z {vineZ}");
-        }
-        if (vineZ != World3D.HomeZ + 0.5f)
-        {
-            int z = ZOf(vineZ);
-            Checks.Assert(z >= 12 && z <= 83, $"Vines chose z={z}, outside [12..83]");
-            Checks.Assert(World3D.IsSolid(80, 100, z) && !World3D.IsSolid(80, 101, z),
-                $"Vines at z={z} not hanging from solid ceiling");
-        }
-
-        // Stalactite 1x2 hangs from the ceiling too.
-        SyntheticWorld.Set(90, 100, TileID.Stone);
-        SyntheticWorld.Set(90, 101, TileID.Stalactite);
-        SyntheticWorld.Set(90, 102, TileID.Stalactite);
-        Checks.Assert(World3D.GetPropZ(90, 101, TileID.Stalactite) == World3D.GetPropZ(90, 102, TileID.Stalactite),
-            "Stalactite rows split across z");
-        SameProp(90, 101, TileID.Stalactite);
+        var vines = Enumerable.Range(110, 6).Select(x => OneZ("Vines", x, 101, 1, 4)).ToList();
+        Checks.Assert(vines.Distinct().Count() >= 4, $"neighbouring vines share depths: [{string.Join(",", vines)}]");
     }
 
+    // Stalactite is also the stalagmite tile: the frame says which way it grows.
+    public static void Stalagmite()
+    {
+        Fresh();
+        FlatGround(40, 130);
+        var zs = new List<int>();
+        for (int x = 44; x <= 116; x += 8)
+        {
+            Place(TileID.Stalactite, x, 108, 1, 2, 0, 36); // 2 tall, standing
+            SyntheticWorld.Set(x + 2, 109, TileID.Stalactite, 0, 90); // small, standing
+            foreach (var (left, top, height) in new[] { (x, 108, 2), (x + 2, 109, 1) })
+            {
+                int z = OneZ("stalagmite", left, top, 1, height);
+                zs.Add(z);
+                if (z != World3D.HomeZ)
+                    Checks.Assert(World3D.IsSolid(left, 110, z) && !World3D.IsSolid(left, top, z),
+                        $"stalagmite at {left} z={z} floats or is inside rock");
+            }
+            SyntheticWorld.Set(x + 4, 100, TileID.Stone);
+            Place(TileID.Stalactite, x + 4, 101, 1, 2); // 2 tall, hanging
+            int hang = OneZ("stalactite", x + 4, 101, 1, 2);
+            if (hang != World3D.HomeZ)
+                Checks.Assert(World3D.IsSolid(x + 4, 100, hang) && !World3D.IsSolid(x + 4, 101, hang),
+                    $"stalactite at z={hang} hangs from nothing");
+        }
+        Checks.Assert(zs.Count(z => z != World3D.HomeZ) >= zs.Count * 3 / 4,
+            $"standing stalagmites stay on HomeZ: [{string.Join(",", zs)}]");
+    }
+
+    // A rim hill never rests on water, the two end layers close the pool, and a
+    // living root that banks a pool stays watertight.
     public static void JungleWater()
     {
         Fresh();
-        // JungleGrass bank at y=110 (x 100..111), Mud below; water pool
-        // x 112..120, y 110..112, Mud floor y=113, air y 108..109 above it.
-        for (int x = 100; x <= 111; x++)
+        // JungleGrass ground at y=110 over Mud, x 90..140; pool x 112..120,
+        // y 110..113, its right bank a Living Mahogany root.
+        for (int x = 90; x <= 140; x++)
         {
-            SyntheticWorld.Clear(x, 108);
-            SyntheticWorld.Clear(x, 109);
+            for (int y = 96; y <= 109; y++) { SyntheticWorld.Clear(x, y); SyntheticWorld.Wall(x, y, (ushort)0); }
             SyntheticWorld.Set(x, 110, TileID.JungleGrass);
-            for (int y = 111; y <= 115; y++) SyntheticWorld.Set(x, y, TileID.Mud);
+            for (int y = 111; y <= 119; y++) SyntheticWorld.Set(x, y, TileID.Mud);
         }
-        SyntheticWorld.Pool(112, 110, 120, 112, LiquidID.Water);
-        for (int x = 112; x <= 120; x++)
-        {
-            SyntheticWorld.Clear(x, 108);
-            SyntheticWorld.Clear(x, 109);
-            SyntheticWorld.Set(x, 113, TileID.Mud);
-            for (int y = 114; y <= 115; y++) SyntheticWorld.Set(x, y, TileID.Mud);
-        }
+        SyntheticWorld.Pool(112, 110, 120, 113, LiquidID.Water);
+        for (int y = 110; y <= 114; y++) SyntheticWorld.Set(121, y, TileID.LivingMahogany);
 
-        int floating = 0, firstX = -1, firstY = -1, firstZ = -1;
-        for (int x = 95; x <= 125; x++)
-            for (int y = 100; y <= 112; y++)
-                for (int z = 0; z < World3D.Depth; z++)
+        bool Water(int x, int y) => Main.tile[x, y].LiquidAmount > 0;
+        for (int z = 0; z < World3D.Depth; z++)
+            for (int x = 100; x <= 132; x++)
+                for (int y = 97; y <= 113; y++)
                 {
-                    if (!World3D.TryGetTileType(x, y, z, out _)) continue;
-                    if (y + 1 >= SyntheticWorld.Height) continue;
-                    if (Main.tile[x, y + 1].LiquidAmount <= 0) continue;
-                    if (!World3D.IsSolid(x, y + 1, z))
-                    {
-                        floating++;
-                        if (firstX < 0) { firstX = x; firstY = y; firstZ = z; }
-                    }
+                    // Generated ground over an open run that ends in water.
+                    if (Main.tile[x, y].HasTile || !World3D.IsSolid(x, y, z)) continue;
+                    int below = y + 1;
+                    while (!World3D.IsSolid(x, below, z) && !Water(x, below)) below++;
+                    Checks.Assert(World3D.IsSolid(x, below, z), $"rim hill hangs over the pool at {x},{y},{z}");
                 }
-        Checks.Assert(floating == 0,
-            $"{floating} floating voxels directly above water (first {firstX},{firstY},{firstZ})");
 
-        // Ref must agree over the fixture.
-        for (int x = 95; x <= 125; x++)
-            for (int y = 100; y <= 115; y++)
+        for (int x = 112; x <= 120; x++)
+            for (int y = 110; y <= 113; y++)
+            {
+                foreach (int z in new[] { 0, World3D.Depth - 1 })
+                    Checks.Assert(World3D.IsSolid(x, y, z), $"pool runs open to the world edge at {x},{y},{z}");
+                for (int z = 1; z <= World3D.Depth - 2; z++)
+                {
+                    Checks.Assert(!World3D.IsSolid(x, y, z), $"pool filled in at {x},{y},{z}");
+                    foreach (var (nx, ny) in new[] { (x - 1, y), (x + 1, y), (x, y + 1) })
+                        Checks.Assert(Water(nx, ny) || World3D.IsSolid(nx, ny, z),
+                            $"pool bank open at {nx},{ny},{z}");
+                }
+            }
+
+        for (int x = 95; x <= 130; x++)
+            for (int y = 96; y <= 118; y++)
                 for (int z = 0; z < World3D.Depth; z++)
                 {
                     bool a = RefWorld3D.TryGetTileType(x, y, z, out ushort at);
@@ -199,6 +261,94 @@ public static class PropAndTerrainChecks
                     Checks.Assert(a == b && at == bt,
                         $"JungleWater TryGetTileType({x},{y},{z}): Ref {a}/{at}, World {b}/{bt}");
                 }
+    }
+
+    // Living Wood that is in the ground is solid on every layer: under the
+    // surface line, as roots above it, and around a root room.
+    public static void LivingBuried()
+    {
+        Fresh();
+        var open = new List<string>();
+        void Solid(string what, int x0, int x1, int y0, int y1)
+        {
+            int bad = 0;
+            for (int x = x0; x <= x1; x++)
+                for (int y = y0; y <= y1; y++)
+                    for (int z = 0; z < World3D.Depth; z++)
+                    {
+                        bool interior = Main.tile[x, y].WallType != 0 && !Main.tile[x, y].HasTile
+                            && z >= World3D.RoomZMin && z <= World3D.RoomZMax;
+                        if (!interior && !World3D.IsSolid(x, y, z)) bad++;
+                    }
+            if (bad > 0) open.Add($"{what}: {bad} voids");
+        }
+
+        // Below worldSurface (120): a trunk through stone.
+        SyntheticWorld.Fill(50, 135, 80, 165, TileID.Stone);
+        SyntheticWorld.Fill(60, 140, 64, 160, TileID.LivingWood);
+        Solid("underground trunk", 60, 64, 141, 159);
+
+        // Above worldSurface, ground at y=106: roots and a root room (vanilla
+        // only digs that room fully inside the ground).
+        for (int x = 90; x <= 220; x++)
+        {
+            for (int y = 90; y <= 105; y++) { SyntheticWorld.Clear(x, y); SyntheticWorld.Wall(x, y, (ushort)0); }
+            SyntheticWorld.Set(x, 106, TileID.Grass);
+            for (int y = 107; y <= 119; y++) { SyntheticWorld.Set(x, y, TileID.Dirt); SyntheticWorld.Wall(x, y, (ushort)0); }
+        }
+        SyntheticWorld.Fill(100, 107, 104, 115, TileID.LivingWood);
+        Solid("roots", 97, 107, 107, 115);
+        SyntheticWorld.Room(149, 110, 171, 114, TileID.LivingWood, WallID.LivingWoodUnsafe);
+        SyntheticWorld.Fill(149, 109, 171, 109, TileID.LivingWood);
+        SyntheticWorld.Fill(149, 115, 171, 115, TileID.LivingWood);
+        // Row 108 and up is the ceiling arch every natural-walled room gets.
+        Solid("root room", 146, 174, 109, 116);
+        // Vanilla's root shaft: 9 wide, so its middle sees only wood within reach.
+        SyntheticWorld.Fill(200, 107, 208, 145, TileID.LivingWood);
+        for (int x = 203; x <= 205; x++)
+            for (int y = 108; y <= 140; y++) { SyntheticWorld.Clear(x, y); SyntheticWorld.Wall(x, y, WallID.LivingWoodUnsafe); }
+        Solid("root shaft", 197, 211, 112, 116);
+        Checks.Assert(open.Count == 0, string.Join("; ", open));
+    }
+
+    // The profile is worked out once per column from a few tiles around it, so
+    // a chunk in the middle of a wide crown costs the same as in a narrow one.
+    public static void LivingCost()
+    {
+        double Fill(int width)
+        {
+            Fresh();
+            for (int x = 0; x < SyntheticWorld.Width; x++)
+                for (int y = 50; y <= 90; y++) SyntheticWorld.Clear(x, y);
+            SyntheticWorld.Fill(240 - width / 2, 62, 240 + width / 2, 71, TileID.LeafBlock);
+            SyntheticWorld.Fill(240 - width / 2, 72, 240 + width / 2, 75, TileID.LivingWood);
+            var cells = new ushort[18 * 20 * World3D.Depth];
+            double best = double.MaxValue;
+            for (int i = 0; i < 40; i++)
+            {
+                var clock = Stopwatch.StartNew();
+                World3D.FillVoxels(231, 58, 18, 20, cells);
+                if (i >= 10) best = Math.Min(best, clock.Elapsed.TotalMilliseconds);
+            }
+            return best;
+        }
+
+        double narrow = Fill(40), wide = Fill(440);
+        Console.WriteLine($"  crown 40 wide {narrow:F3} ms, 440 wide {wide:F3} ms");
+        Checks.Assert(wide < narrow * 1.6, $"FillVoxels grows with the crown's width: {narrow:F3} -> {wide:F3} ms");
+    }
+
+    // An edit only changes living voxels within World3D's influence constants,
+    // so cached meshes stay equal to a full rebuild.
+    public static void LivingEdits()
+    {
+        Fresh();
+        int g = SyntheticWorld.GroundY(320);
+        var failures = new List<string>();
+        foreach (var (what, x, y) in new[] { ("leaf at the crown's side", 334, g - 36),
+            ("leaf at the crown's top", 320, g - 46), ("trunk under the crown", 315, g - 28) })
+            Checks.CheckEdit(what, x, y, () => Checks.External(x, y, () => SyntheticWorld.Clear(x, y)), failures);
+        Checks.Assert(failures.Count == 0, string.Join("; ", failures));
     }
 
     private static int SolidCount(int x, int y)
@@ -241,6 +391,9 @@ public static class PropAndTerrainChecks
         Checks.Assert(World3D.IsSolid(320, g - 10, World3D.HomeZ - 5)
             && World3D.IsSolid(320, g - 10, World3D.HomeZ + 5),
             "hollow shaft flanks must seal at HomeZ±5");
+        foreach (int dz in new[] { -30, -15, 15, 30 })
+            Checks.Assert(!World3D.IsSolid(320, g - 10, World3D.HomeZ + dz),
+                $"the hollow trunk is a full-depth slab: solid at HomeZ{dz:+0;-0;+0}");
 
         // Jungle LivingMahogany fixture: same profile rules.
         for (int y = 80; y <= 100; y++)

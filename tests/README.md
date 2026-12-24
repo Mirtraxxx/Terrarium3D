@@ -34,10 +34,12 @@ install: `-p:tML=<folder>\`.
 | open-door | opening a door clears only the doorway; the walls beside it in depth stay, whichever way it swings |
 | mod-windows | an open, sliding-in or expanded-hotbar Cheat Sheet window counts as UI, so the mouse is released; a closed, closing, collapsed or deselected one does not, and standard 2D mode leaves every interface layer active with no `Terrarium3D: Scene` |
 | mesh-palms | palms are drawn with vanilla's frames, lean and crown, scattered over the depth, and an axe fells them where they are drawn |
+| grass-tops | the top of every vanilla grass type, plain and painted, is drawn close to the blade colour of that type's own sheet (read from the installed game), whatever zone the player is in |
 | horizon-bounds | Clipped page vertices and indices at both world ends for depths 18, 60, 96 and 120, underground scheduling, and daylight in the chunk meshes: open ground, under a sky island, cliff faces and a few blocks deep, none indoors or in caves below the surface, refreshed by edits across a chunk border |
 | horizon-seam | Committed and retained chunks, missing and replacing jobs, all 16 chunk offsets and eight liquid offsets, shared 4/8 grid edge |
 | horizon-ocean | Fractional lake and ocean levels, exposed water runs and dry sandbars |
 | horizon-island, horizon-dungeon | Cloud underside, air gap, house, lake, vertical coverage and dungeon parapet height and color |
+| horizon-overlap | Coarse and detailed geometry never share a 16x32 chunk cell and no cell is left with neither: dungeon with a deep shaft from four viewpoints, sky islands from four heights, a house and a deep pit, settled and while chunks stream in |
 | horizon-cache | Warm allocations, edit locality, stale job rejection after teleport, depth change and disposal |
 | bench-horizon | Main-thread scheduler slices for cold fill, entry, teleport and edits. Reports median, p95, p99, worst, cached vertices and triangles. Excludes background time, sleep and GPU work. |
 | bench-walk | Paired 280-frame wide-world walk with the horizon disabled and enabled, followed by surface and cave walks and bombs |
@@ -48,6 +50,11 @@ install: `-p:tML=<folder>\`.
 | liquid-flow | gravity liquid flow off HomeZ: bottom and side breaks, platforms, sky-lake drain, settled = 0 work, save/load |
 | liquid-range | water at dx 120 / dy 80, 8-tile walk cached == full, pools 128 apart do not alias, cache tables are powers of two with headroom |
 | ranged-mobs | real `NPC.UpdateNPC`: a Skeleton Archer, Necromancer, Hornet and Spiked Slime off HomeZ fire vanilla's projectile and hurt the player at vanilla damage (the archer at vanilla arrow speed, standing still), none hurts through a wall across the depth, a Goblin Sorcerer casts and teleports, a Zombie keeps 3D steering and 2D is vanilla |
+| shot-homing | at a player 20 layers deeper, the shots of a Nebula Soldier, Brain and Beast, a Stardust Jellyfish and a Ragged Caster home or launch into depth and hurt |
+| shot-following | a Desert Djinn's curse and a dandelion seed drift after a player 6 layers deeper as they do after one 6 tiles to the side |
+| walker-doors | a zombie opens a closed door during a blood moon and only knocks otherwise, and opens a tall gate the same way; a Guide opens it at night and shuts it behind them |
+| ranged-doors | a Nailhead on vanilla's AI opens a door and a tall gate ahead of it; one 10 layers away, held at the same X, leaves it shut |
+| anchored-attacks | a Clinger and a Giant Fungi Bulb on their anchor and both expert wall spiders attack and hurt a player 6 layers away without leaving their form, none through a wall across the depth (the plants’ player beyond their leash, since vanilla’s plants pass through tiles) |
 | breath-3d | breath/wet follow 3D position: HomeZ water does not drain breath at HomeZ + 20, off-HomeZ bowl water does |
 | first-person | danger arrows point the right way (also for a shot moving only in depth, and the hit from it), stay off the HUD and the control hints and obey their switch; field-of-view and jolt limits, aim kept; the liquid at the 3D eye without surface flicker; rain blocked by a roof; event light, a readable daytime storm and eclipse sky; storm cost and allocations |
 | projectile-depth | real `Projectile.Update`: an NPC's aimed shot reaches a player 20 layers from HomeZ at vanilla speed, a shot on another layer does no damage, a wall that exists only off HomeZ blocks in Z and in X, a reused slot inherits nothing, no per-tick allocation in open air, sprite angle from front and back, 2D mode unchanged |

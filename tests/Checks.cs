@@ -27,6 +27,8 @@ public static class Checks
         ("mesh-stations", RendererChecks.MeshStations),
         ("mesh-palms", RendererChecks.MeshPalms),
         ("grass-tops", GrassTopChecks.Colours),
+        ("daylight-props", DaylightChecks.Props),
+        ("daylight-water", DaylightChecks.Water),
         ("horizon-bounds", HorizonChecks.Bounds),
         ("horizon-seam", HorizonChecks.Seam),
         ("horizon-ocean", HorizonChecks.Ocean),

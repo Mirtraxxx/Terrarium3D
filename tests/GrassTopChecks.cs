@@ -18,6 +18,7 @@ public static class GrassTopChecks
     private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic
         | BindingFlags.Static | BindingFlags.Instance;
     private const float Close = 55f; // RGB distance
+    private const float Seamless = 4f;
 
     private static readonly ushort[] Types =
     {
@@ -53,19 +54,7 @@ public static class GrassTopChecks
                 }
             }
 
-        var sheets = new Dictionary<Texture2D, (Color[] Pixels, int Width)>();
-        var fakes = new Dictionary<ushort, Texture2D>();
-        foreach (ushort type in Types)
-        {
-            var sheet = Xnb("Tiles_" + type);
-            var fake = RendererChecks.FakeTexture(sheet.Width, sheet.Pixels.Length / sheet.Width);
-            fakes[type] = fake;
-            sheets[fake] = sheet;
-        }
-        // Stands in for vanilla's painted copy of the crimson sheet: the same pixels, blue.
-        var crimson = sheets[fakes[TileID.CrimsonGrass]];
-        var painted = RendererChecks.FakeTexture(crimson.Width, crimson.Pixels.Length / crimson.Width);
-        sheets[painted] = (crimson.Pixels.Select(c => new Color(c.B, c.G, c.R, c.A)).ToArray(), crimson.Width);
+        var (fakes, sheets, painted) = Sheets();
 
         Main.player[Main.myPlayer] ??= new Player { active = true };
         Player player = Main.LocalPlayer;
@@ -112,7 +101,120 @@ public static class GrassTopChecks
         }
     }
 
+    // Grass seen from afar against the same field up close: the coarse surface colour
+    // x daylight, and the near top (texture x vertex colour), per grass type.
+    public static void Distance()
+    {
+        SyntheticWorld.Build();
+        if (typeof(Terraria.ObjectData.TileObjectData).GetField("_data", Any).GetValue(null) == null)
+            Terraria.ObjectData.TileObjectData.Initialize();
+        World3D.Reset();
+        const int Wide = 12; // tiles per field; the coarse cells are 4 wide
+        int count = Types.Length + 1;
+        for (int x = Left - 4; x < Left + Wide * count + 4; x++)
+            for (int y = Row - 30; y < Row + 30; y++)
+            {
+                SyntheticWorld.Clear(x, y);
+                SyntheticWorld.Wall(x, y, 0);
+            }
+        for (int k = 0; k < count; k++)
+            for (int i = 0; i < Wide; i++)
+            {
+                // The last field is painted crimson grass.
+                SyntheticWorld.Set(Left + k * Wide + i, Row, k < Types.Length ? Types[k] : TileID.CrimsonGrass);
+                if (k == Types.Length)
+                {
+                    Tile t = Main.tile[Left + k * Wide + i, Row];
+                    t.TileColor = Paint;
+                }
+            }
+        var (fakes, sheets, painted) = Sheets();
+
+        Main.player[Main.myPlayer] ??= new Player { active = true };
+        bool day = Main.dayTime;
+        Color skies = Main.ColorOfTheSkies;
+        Main.dayTime = true;
+        Main.ColorOfTheSkies = Color.White;
+        try
+        {
+            var renderer = Renderer(fakes, sheets, painted);
+            // Vanilla has not rendered the painted sheet when the first pages are built.
+            bool ready = false;
+            renderer.Horizon.Colours.Sheet = type => fakes.GetValueOrDefault(type);
+            renderer.Horizon.Colours.Grass.ReadSheet = renderer.GrassTops.ReadSheet;
+            renderer.Horizon.Colours.Grass.PaintedSheet = (type, paint)
+                => ready ? renderer.GrassTops.PaintedSheet(type, paint) : null;
+            var view = RendererChecks.View(Left + 60, Row - 2, false);
+            RendererChecks.Settle(renderer, view);
+            HorizonChecks.Pages(renderer, view);
+            ready = true;
+            renderer.UpdateChunks(null, view);
+            HorizonChecks.Pages(renderer, view);
+
+            var near = Tops(renderer);
+            var far = new Dictionary<int, List<Vector3>>();
+            foreach (var mesh in renderer.Horizon.Meshes)
+                for (int i = 0; i < mesh.I; i += 3)
+                {
+                    var a = mesh.Vertices[mesh.Indices[i]];
+                    var b = mesh.Vertices[mesh.Indices[i + 1]].Position;
+                    var c = mesh.Vertices[mesh.Indices[i + 2]].Position;
+                    if (a.Position.Y != -Row || b.Y != -Row || c.Y != -Row) continue;
+                    int x = (int)((a.Position.X + b.X + c.X) / 3);
+                    if (!far.TryGetValue(x, out var list)) far[x] = list = new();
+                    list.Add(a.Color.ToVector3() * Renderer3D.SurfaceDaylight().ToVector3() * 255f);
+                }
+
+            var failures = new List<string>();
+            for (int k = 0; k < count; k++)
+            {
+                ushort type = k < Types.Length ? Types[k] : TileID.CrimsonGrass;
+                string name = TileID.Search.GetName(type) + (k < Types.Length ? "" : " (painted)");
+                var xs = Enumerable.Range(Left + k * Wide, Wide).ToArray();
+                Vector3 close = Mean(xs.Select(x => near[x]));
+                Vector3 distant = Mean(xs.Where(far.ContainsKey).SelectMany(x => far[x]));
+                float step = Vector3.Distance(close, distant);
+                Console.WriteLine($"  {name,-32} near {Text(close)}, far {Text(distant)}, step {step,5:F1}");
+                if (step > Seamless) failures.Add($"{name}: {step:F0}");
+            }
+            Checks.Assert(failures.Count == 0, "colour step where near meets far: " + string.Join("; ", failures));
+        }
+        finally
+        {
+            Main.dayTime = day;
+            Main.ColorOfTheSkies = skies;
+        }
+    }
+
     private static Dictionary<int, Vector3> Tops(Dictionary<ushort, Texture2D> fakes,
+        Dictionary<Texture2D, (Color[] Pixels, int Width)> sheets, Texture2D painted)
+    {
+        var renderer = Renderer(fakes, sheets, painted);
+        RendererChecks.Settle(renderer, RendererChecks.View(Left + 60, Row - 2, false));
+        return Tops(renderer);
+    }
+
+    // The installed game's sheets on fake textures, and a blue copy of the crimson one
+    // standing in for vanilla's painted sheet.
+    private static (Dictionary<ushort, Texture2D> Fakes, Dictionary<Texture2D, (Color[] Pixels, int Width)> Sheets,
+        Texture2D Painted) Sheets()
+    {
+        var sheets = new Dictionary<Texture2D, (Color[] Pixels, int Width)>();
+        var fakes = new Dictionary<ushort, Texture2D>();
+        foreach (ushort type in Types)
+        {
+            var sheet = Xnb("Tiles_" + type);
+            var fake = RendererChecks.FakeTexture(sheet.Width, sheet.Pixels.Length / sheet.Width);
+            fakes[type] = fake;
+            sheets[fake] = sheet;
+        }
+        var crimson = sheets[fakes[TileID.CrimsonGrass]];
+        var painted = RendererChecks.FakeTexture(crimson.Width, crimson.Pixels.Length / crimson.Width);
+        sheets[painted] = (crimson.Pixels.Select(c => new Color(c.B, c.G, c.R, c.A)).ToArray(), crimson.Width);
+        return (fakes, sheets, painted);
+    }
+
+    private static Renderer3D Renderer(Dictionary<ushort, Texture2D> fakes,
         Dictionary<Texture2D, (Color[] Pixels, int Width)> sheets, Texture2D painted)
     {
         var renderer = RendererChecks.NewRenderer();
@@ -124,8 +226,11 @@ public static class GrassTopChecks
                 sheet.Pixels[(area.Y + i / area.Width) * sheet.Width + area.X + i % area.Width]).ToArray()
             : null;
         renderer.GrassTops.PaintedSheet = (type, paint) => type == TileID.CrimsonGrass && paint == Paint ? painted : null;
-        RendererChecks.Settle(renderer, RendererChecks.View(Left + 60, Row - 2, false));
+        return renderer;
+    }
 
+    private static Dictionary<int, Vector3> Tops(Renderer3D renderer)
+    {
         var (pixels, width) = renderer.GrassTops.Sheet;
         int height = pixels.Length / width;
         var tops = new Dictionary<int, Vector3>();

@@ -321,6 +321,49 @@ internal static class HorizonChecks
         }
     }
 
+    // A water surface has one owner wherever the liquid window's edges fall: the coarse
+    // strip, or Liquid3D, which draws the rows inside its window.
+    internal static void Lake()
+    {
+        Wide();
+        for (int x = 978; x <= 1022; x++)                 // sky island holding a lake
+        for (int y = 24; y <= 35; y++)
+        {
+            var t = Main.tile[x,y];
+            if (Math.Abs(x-1000) <= 10 && y <= 26) t.LiquidAmount = 255;
+            else { t.HasTile = true; t.TileType = y == 24 ? TileID.Grass : y < 33 ? TileID.Dirt : TileID.Cloud; }
+        }
+        World3D.Reset(); SkyIsland3D.EnsureBuilt();
+        using var lod = new HorizonLod3D();
+        var failures = new List<string>();
+        foreach (var (name, at, kind) in new[] { ("lake", 1000, Layer.Lake), ("ocean", 0, Layer.Water) })
+        {
+            using var s = Page(at,8);
+            using var m = Build(s);
+            var strips = m.Strips.Where(v => v.Kind == kind).ToArray();
+            Assert(strips.Length > 0, name + ": no water");
+            int lost = 0, twice = 0, tallest = 0;
+            foreach (var strip in strips)
+            {
+                tallest = Math.Max(tallest, strip.Bottom - strip.Top);
+                int surface = (int)-Enumerable.Range(strip.Start,strip.Count)
+                    .Max(i => m.Vertices[m.Indices[i]].Position.Y);
+                for (int edge = surface - 6; edge <= surface + 6; edge++)
+                foreach (var window in new[] { new Window(0,Main.maxTilesX,edge,edge+225),
+                    new Window(0,Main.maxTilesX,edge-225,edge) })
+                {
+                    bool liquid = surface >= window.Top && surface < window.Bottom;
+                    bool coarse = lod.Shows(strip,window);
+                    if (!liquid && !coarse) lost++;
+                    if (liquid && coarse) twice++;
+                }
+            }
+            Console.WriteLine($"  {name}: {strips.Length} strips up to {tallest} rows, surface lost {lost}, drawn twice {twice}");
+            if (lost + twice > 0) failures.Add($"{name}: {lost} lost, {twice} twice");
+        }
+        Assert(failures.Count == 0, string.Join("; ",failures));
+    }
+
     internal static void Dungeon()
     {
         Wide();
@@ -348,7 +391,7 @@ internal static class HorizonChecks
             ("dungeon doorway",110,149),("inside the dungeon",96,149));
         Heights();
         bad += Scenes(590,62,("standing on the island",800,62),("flying beside it",726,74),
-            ("flying above it",800,16),("below it, looking up",800,215),("by a house",780,328),
+            ("flying above it",800,16),("below it, looking up",800,215),("high above a deep pit",856,285), ("by a house",780,328),
             ("over a deep pit",842,328));
         Assert(bad == 0,"coarse horizon and detailed chunks disagree about who draws");
 
@@ -407,7 +450,7 @@ internal static class HorizonChecks
         return bad;
     }
 
-    private static void Pages(Renderer3D renderer, Renderer3D.ChunkView view)
+    internal static void Pages(Renderer3D renderer, Renderer3D.ChunkView view)
     {
         var clock = Stopwatch.StartNew();
         while (!renderer.Horizon.Idle)

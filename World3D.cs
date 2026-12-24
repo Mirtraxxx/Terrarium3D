@@ -2830,10 +2830,10 @@ public static class World3D
     {
         if (!InBounds(tx, ty, z) || tileType < 0 || tileType > ushort.MaxValue - 1)
             return false;
-        // Stations and chests are multi-tile objects with a style.
+        // Stations, chests, banks and buff stations are multi-tile objects with a style.
         if (Chest3D.IsChestTile(tileType))
             return Chest3D.Place(tx, ty, z, tileType, style, requireFloor: false);
-        if (Crafting3D.IsStationTile(tileType))
+        if (Crafting3D.IsPlacedObject(tileType))
             return Crafting3D.Place(tx, ty, z, tileType, style, direction);
         if (IsSolid(tx, ty, z) || TryGetOverride(tx, ty, z, out _) || Crafting3D.TryFindAt(tx, ty, z, out _)
             || Chest3D.TryFindAt(tx, ty, z, out _))
@@ -2882,9 +2882,9 @@ public static class World3D
         if (Main.tileSolid[type] && !Main.tileSolidTop[type])
             return false;
 
-        // Crafting3D drops its stations itself.
+        // Crafting3D drops its placed objects itself.
         bool killTile = z == HomeZ && Main.tile[tx, ty].HasTile;
-        Placing3D.Drop(tx, ty, z, killTile || Crafting3D.IsStationTile(type) ? -1 : type);
+        Placing3D.Drop(tx, ty, z, killTile || Crafting3D.IsPlacedObject(type) ? -1 : type);
         SetOverride(Key(tx, ty, z), 0);
 
         if (killTile)

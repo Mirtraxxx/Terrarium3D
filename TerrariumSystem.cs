@@ -1454,8 +1454,8 @@ namespace Terrarium3D
                     if (ty < 0 || ty >= Main.maxTilesY)
                         continue;
                     Tile t = Main.tile[tx, ty];
-                    if (!t.HasTile || t.TileType is not (TileID.Containers or TileID.Containers2
-                        or TileID.ClosedDoor or TileID.OpenDoor))
+                    if (!t.HasTile || (t.TileType is not (TileID.Containers or TileID.Containers2
+                        or TileID.ClosedDoor or TileID.OpenDoor) && !Interact3D.IsRightClickProp(t.TileType)))
                         continue;
                     Vector3 pos = new(tx + 0.5f, -(ty + 0.5f), World3D.GetPropZ(tx, ty, t.TileType));
                     Vector3 to = pos - eye;
@@ -1475,11 +1475,18 @@ namespace Terrarium3D
                 }
             }
             bool has3DChest = Chest3D.TryFindClosestInCone(eye, dirNorm, bestDist, out Chest3D.StoredChest best3D, out float dist3D);
+            bool has3DProp = Interact3D.TryFindClosestOffHome(eye, dirNorm, has3DChest ? dist3D : bestDist,
+                out Interact3D.Target prop3D, out float distProp);
+            if (has3DProp && (!found || distProp < bestDist) && (!has3DChest || distProp < dist3D))
+                return Interact3D.UseOffHome(local, prop3D);
             if (has3DChest && (!found || dist3D < bestDist))
                 return Chest3D.OpenOrToggle(local, best3D);
 
             if (!found)
                 return false;
+
+            if (Interact3D.IsRightClickProp(bestType))
+                return Interact3D.UseHome(local, bestTx, bestTy);
 
             if (bestType == TileID.ClosedDoor)
             {

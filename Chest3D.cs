@@ -47,6 +47,7 @@ public static class Chest3D
     private static (int Tx, int Ty, int Z)? _openKey;
     private static int _openSlot = -1;
     private static Chest _openChest;
+    private static (int Tx, int Ty, int Z, int W, int H, ushort Type, int Bank)? _openBank;
 
     private static (int, int, int) _mining;
     private static int _swings;
@@ -58,6 +59,7 @@ public static class Chest3D
     public static void Reset()
     {
         Unbind();
+        _openBank = null;
         Placed.Clear();
         _swings = 0;
     }
@@ -76,6 +78,7 @@ public static class Chest3D
 
     public static void BeforeOpenVanilla(Player player)
     {
+        _openBank = null;
         if (_openSlot >= 0)
         {
             if (player != null && player.chest == _openSlot)
@@ -84,11 +87,18 @@ public static class Chest3D
         }
     }
 
+    public static void TrackOpenBank(int tx, int ty, int z, int width, int height, ushort type, int bank)
+        => _openBank = (tx, ty, z, Math.Max(1, width), Math.Max(1, height), type, bank);
+
+    public static void ClearOpenBank() => _openBank = null;
+
     public static void CloseIf3D(Player player)
     {
-        if (_openSlot < 0)
+        bool closeBank = _openBank is { } b && player != null && player.chest == b.Bank;
+        _openBank = null;
+        if (_openSlot < 0 && !closeBank)
             return;
-        if (player != null && player.chest == _openSlot)
+        if (player != null && (player.chest == _openSlot || closeBank))
         {
             player.chest = -1;
             try { SoundEngine.PlaySound(SoundID.MenuClose); } catch { }
@@ -252,6 +262,7 @@ public static class Chest3D
         }
         bool wasOpen = player.chest != -1;
         Unbind();
+        _openBank = null;
         int slot = FindFreeHighSlot();
         if (slot < 0)
             return false;
@@ -382,11 +393,14 @@ public static class Chest3D
         if (self.chest == -1)
         {
             Unbind();
+            _openBank = null;
             orig(self);
             return;
         }
         if (_openSlot >= 0 && self.chest != _openSlot)
             Unbind();
+        if (_openBank is { } tracked && self.chest != tracked.Bank)
+            _openBank = null;
 
         if (self.chest != -2)
             self.piggyBankProjTracker.Clear();
@@ -407,6 +421,11 @@ public static class Chest3D
         else if (_openSlot >= 0 && self.chest == _openSlot)
         {
             (cx, cy, cz, w, h, alive) = (0, 0, 0, 1, 1, false);
+        }
+        else if (_openBank is { } bank && self.chest == bank.Bank)
+        {
+            alive = World3D.TryGetOverride(bank.Tx, bank.Ty, bank.Z, out ushort ov) && ov == bank.Type;
+            (cx, cy, cz, w, h) = (bank.Tx, bank.Ty, bank.Z, bank.W, bank.H);
         }
         else if (World3D.InBounds(self.chestX, self.chestY, World3D.HomeZ) && Main.tile[self.chestX, self.chestY].HasTile)
         {
@@ -436,6 +455,7 @@ public static class Chest3D
             try { SoundEngine.PlaySound(SoundID.MenuClose); } catch { }
             self.chest = -1;
             Unbind();
+            _openBank = null;
             try { Recipe.FindRecipes(); } catch { }
         }
     }
@@ -599,13 +619,19 @@ public static class Chest3D
 
 public sealed class Chest3DSystem : ModSystem
 {
+    private static bool _hooksInstalled;
+
     public override void Load()
     {
+        if (_hooksInstalled)
+            return;
+        _hooksInstalled = true;
         On_Player.HandleBeingInChestRange += Chest3D.HandleRange;
         On_WorldFile.SaveChests += Chest3D.SaveChestsGuarded;
         On_ChestUI.DrawName += Chest3D.DrawNameWithTile;
     }
 
+    public override void Unload() => _hooksInstalled = false;
     public override void ClearWorld() => Chest3D.Reset();
     public override void SaveWorldData(TagCompound tag) => Chest3D.Save(tag);
     public override void LoadWorldData(TagCompound tag) => Chest3D.Load(tag);

@@ -69,6 +69,7 @@ public static class Checks
         ("place-consumes", CraftingChecks.PlacingConsumes),
         ("craft-hidden-player", CraftingChecks.HiddenPlayerStaysPut),
         ("chest-3d", Chest3DChecks.Run),
+        ("interact-3d", Interact3DChecks.Run),
         ("flight-vanilla", MovementChecks.FlightMatchesVanilla),
         ("boots-vanilla", MovementChecks.BootsMatchVanilla),
         ("fast-collision", MovementChecks.FastMovementCollides),

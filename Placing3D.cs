@@ -49,7 +49,7 @@ public static class Placing3D
             return true;
         Tile tile = Main.tile[tx, ty];
         bool vanillaDrops = z == World3D.HomeZ && tile.HasTile && tile.TileType == type;
-        if (!vanillaDrops && !Crafting3D.IsStationTile(type) && !Chest3D.IsChestTile(type))
+        if (!vanillaDrops && !Crafting3D.IsPlacedObject(type) && !Chest3D.IsChestTile(type))
             PlacedItems[(tx, ty, z)] = paid.type;
         if (--paid.stack <= 0)
             paid.TurnToAir();
@@ -79,7 +79,7 @@ public static class Placing3D
             return (placed, 1);
         if (tileType < 0)
             return (0, 0);
-        if (Crafting3D.IsStationTile(tileType) && Crafting3D.TryFindAt(tx, ty, z, out var station))
+        if (Crafting3D.IsPlacedObject(tileType) && Crafting3D.TryFindAt(tx, ty, z, out var station))
             return (TileLoader.GetItemDropFromTypeAndStyle(tileType, station.Style), 1);
         if (tileType >= TileID.Count)
             return (TileLoader.GetItemDropFromTypeAndStyle(tileType), 1);

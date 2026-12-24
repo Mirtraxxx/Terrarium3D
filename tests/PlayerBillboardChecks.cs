@@ -32,6 +32,67 @@ internal static class PlayerBillboardChecks
         Require(Facing(0, chase, 0, -1) == -1 && Facing(0, chase, 0, 0) == 1, "fallback");
     }
 
+    // The plane turns towards the heading without ever showing less than the
+    // limit allows, snapping, or flipping back and forth.
+    public static void Plane()
+    {
+        foreach (float limit in new[] { 45f, 60f, 80f, TurnLimit })
+        {
+            float max = MathHelper.ToRadians(limit), narrowest = MathF.Cos(max) - 0.0001f;
+            int facing = 0;
+            float angle = 0f;
+            Vector3 View(float yaw) => new(-MathF.Sin(yaw), 0, -MathF.Cos(yaw));
+            void Look(float heading, float camera)
+            {
+                float before = angle;
+                bool fresh = facing == 0;
+                Vector3 view = View(camera), right = Turn(heading, view, limit, 1, ref facing, ref angle, 1);
+                float shown = Math.Abs(Vector3.Dot(right, Renderer3D.BillboardRight(view)));
+                Require(shown >= narrowest && Math.Abs(right.Y) < 0.0001f, $"{limit}: shows {shown} of the width");
+                Require(fresh || Math.Abs(angle - before) <= 0.4f * max + 0.0001f, $"{limit}: snapped {before} -> {angle}");
+            }
+
+            // Seen from the camera's side of things: whole sideways, turned to the limit away.
+            Look(-MathHelper.PiOver2, 0);
+            Require(Math.Abs(angle) < 0.01f && facing == 1, $"{limit}: sideways {angle}");
+            facing = 0;
+            Look(0, 0);
+            Require(Math.Abs(Math.Abs(angle) - max) < 0.01f, $"{limit}: walking away turned {MathHelper.ToDegrees(angle)}");
+
+            for (int h = 0; h < 360; h += 15)
+            {
+                float heading = MathHelper.ToRadians(h);
+                facing = 0;
+                Look(heading, 0);
+                int flips = 0;
+                for (int c = 1; c <= 720; c++) // two orbits, counting the second
+                {
+                    int was = facing;
+                    Look(heading, MathHelper.ToRadians(c));
+                    if (c > 360 && facing != was) flips++;
+                }
+                Require(flips == 2, $"{limit}: heading {h} mirrored {flips} times in one orbit");
+
+                // Trembling over the camera axis, or where the limit is reached,
+                // mirrors once at most: never back and forth.
+                foreach (float around in new[] { 0f, 180f, 90f - limit, 90f + limit, 270f - limit, 270f + limit })
+                {
+                    float centre = heading + MathHelper.ToRadians(around);
+                    for (int i = 0; i < 20; i++) Look(heading, centre);
+                    int mirrored = 0, turns = 0, turned = Math.Sign(angle);
+                    for (int i = 0; i < 40; i++)
+                    {
+                        int was = facing;
+                        Look(heading, centre + MathHelper.ToRadians(i % 2 == 0 ? 10 : -10));
+                        if (facing != was) mirrored++;
+                        if (Math.Abs(angle) >= 0.5f * max && Math.Sign(angle) != turned) { turns++; turned = Math.Sign(angle); }
+                    }
+                    Require(mirrored <= 1 && turns <= 1, $"{limit}: heading {h} flips back and forth {around} degrees round");
+                }
+            }
+        }
+    }
+
     public static void Walk()
     {
         var body = new Player3D { OnGround = true };

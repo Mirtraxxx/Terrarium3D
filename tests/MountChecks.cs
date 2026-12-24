@@ -280,6 +280,91 @@ public static class MountChecks
         Console.WriteLine($"  both buttons: {clock.Elapsed.TotalMilliseconds / 120:0.###} ms per tick");
     }
 
+    // What the outline shows is what the drill breaks, and over the shoulder the
+    // crosshair is on it.
+    public static void Aim()
+    {
+        Setup();
+        int home = World3D.HomeZ;
+        Vector3 at = new(203f, -142f, home + 0.5f);
+        var shown = Mount3D.OutlineBlocks;
+        try
+        {
+            TerrariumSystem.SetCaptureCameraMode(CameraMode.ThirdPersonBehind);
+            foreach (var (turn, pitch) in new[] { (0f, -0.1f), (0.25f, -0.3f), (-0.2f, 0.15f) })
+            {
+                Rock(TileID.Stone);
+                var body = OnDrill(out Player local, at);
+                body.Yaw = body.FacingYaw = -MathHelper.PiOver2 + turn;
+                body.Pitch = pitch;
+                Vector3 eye = default, dir = default;
+                void Tick(bool left)
+                {
+                    TerrariumSystem.ThirdPersonAim(body, out eye, out dir, out _);
+                    Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, left, false, false);
+                }
+                for (int t = 0; t < 30; t++)
+                    Tick(false);
+                TerrariumSystem.GetChaseCamera(body, out Vector3 camera, out Vector3 forward);
+                Checks.Assert(Mount3D.ShoulderBlend == 1f, "the camera never reached the shoulder");
+                Checks.Assert(Raycast3D.Cast(camera, forward, 40f, out var seen), "the crosshair is on nothing");
+                var cell = (seen.Tx, seen.Ty, seen.Z);
+                Checks.Assert(shown.Contains(cell), $"turn {turn} pitch {pitch}: the crosshair block {cell} is not outlined");
+                var solid = Solids();
+                for (int t = 0; t < 12; t++)
+                {
+                    var outline = new HashSet<(int X, int Y, int Z)>(shown);
+                    Tick(true);
+                    var left = Solids();
+                    solid.ExceptWith(left);
+                    Checks.Assert(solid.IsSubsetOf(outline) && solid.Count == Math.Min(2, outline.Count),
+                        $"tick {t}: broke {solid.Count} blocks, {solid.Count(c => !outline.Contains(c))} of them not outlined");
+                    solid = left;
+                }
+                Checks.Assert(!solid.Contains(cell), $"turn {turn} pitch {pitch}: the block under the crosshair is still there");
+            }
+
+            // Looking at the back wall: the cell under the crosshair, and only outlined cells go.
+            Rock(TileID.Stone, 236);
+            for (int x = 195; x <= 230; x++)
+                for (int y = 130; y < FloorY; y++)
+                    SyntheticWorld.Wall(x, y, WallID.Stone);
+            var rider = OnDrill(out Player user, at);
+            rider.Yaw = rider.FacingYaw = MathHelper.Pi - 0.05f;
+            Vector3 from = default, along = default;
+            void Press(bool right)
+            {
+                TerrariumSystem.ThirdPersonAim(rider, out from, out along, out _);
+                Mount3D.UpdateAbility(1f / 60f, user, rider, from, along, false, right, false);
+            }
+            for (int t = 0; t < 30; t++)
+                Press(false);
+            TerrariumSystem.GetChaseCamera(rider, out Vector3 cam, out Vector3 ahead);
+            Vector3 on = cam + ahead * ((Renderer3D.WallZ - cam.Z) / ahead.Z);
+            var under = ((int)MathF.Floor(on.X), (int)MathF.Floor(-on.Y));
+            var walls = new HashSet<(int X, int Y)>(Mount3D.OutlineWalls);
+            Checks.Assert(walls.Contains(under), $"the wall under the crosshair {under} is not outlined");
+            for (int t = 0; t < walls.Count; t++)
+                Press(true);
+            for (int x = 195; x <= 230; x++)
+                for (int y = 130; y < FloorY; y++)
+                    Checks.Assert(Main.tile[x, y].WallType == 0 == walls.Contains((x, y)), $"wall {x},{y} does not match the outline");
+        }
+        finally { TerrariumSystem.SetCaptureCameraMode(CameraMode.FirstPerson); }
+
+        // From the saddle the aim holds still, so the first outline is all that breaks.
+        Rock(TileID.Stone);
+        var saddle = OnDrill(out Player pilot, at);
+        Vector3 head = saddle.Position + Vector3.Up * Player3D.EyeHeight;
+        Mount3D.UpdateAbility(1f / 60f, pilot, saddle, head, Vector3.UnitX, false, false, false);
+        var first = new HashSet<(int X, int Y, int Z)>(shown);
+        var whole = Solids();
+        for (int t = 0; t < first.Count; t++)
+            Mount3D.UpdateAbility(1f / 60f, pilot, saddle, head, Vector3.UnitX, true, false, false);
+        whole.ExceptWith(Solids());
+        Checks.Assert(first.Count > 0 && whole.SetEquals(first), $"outlined {first.Count} blocks, broke {whole.Count}");
+    }
+
     // Mount by the quick-mount key, hover on three axes, leave, walk again.
     public static void Lifecycle()
     {

@@ -89,6 +89,9 @@ public static partial class Mount3D
         VoxelDamage.Clear();
         _beamCount = 0;
         Array.Clear(Sparks, 0, Sparks.Length);
+        _shoulder = _shoulderBoost = 0f;
+        _ghost = 1f;
+        ClearOutline();
     }
 
     // ------------------------------------------------------------------
@@ -460,6 +463,7 @@ public static partial class Mount3D
     private static readonly Vector3[] Beams = new Vector3[HitsPerTick * 2];
     private static int _beamCount;
     private static Vector3 _aim = Vector3.UnitX;
+    private static Vector3 _target;      // where the drill's ray meets the crosshair's
 
     private enum Voxel { None, Block, Platform, PlacedProp, TileProp }
 
@@ -474,38 +478,58 @@ public static partial class Mount3D
         if (Minecart3D.IsRiding && local?.mount is { Active: true } m && !IsCart(m))
             m.Dismount(local); // a rail cart was boarded from the saddle
         if (!IsDrill)
+        {
+            UpdateView(body, false, false, default);
+            ClearOutline();
             return false;
+        }
 
         Vector3 center = Center(body);
+        Vector3 aim = DrillAim(center, eye, dir, diorama, out float length, out _);
+        Vector3 smooth = _aim * 0.85f + aim * 0.15f;
+        _aim = smooth.LengthSquared() > 1e-4f ? Vector3.Normalize(smooth) : aim;
+
+        if (left)
+            DrillBlocks(local, center, aim, length);
+        else
+            VoxelDamage.Clear();
+        if (right)
+            DrillWalls(local, center, eye, dir);
+        // Aimed again: the outline is of what the next tick would break.
+        aim = DrillAim(center, eye, dir, diorama, out length, out _target);
+        UpdateOutline(local, center, aim, length, eye, dir);
+        UpdateView(body, true, left || right, _target);
+        return true;
+    }
+
+    // The drill's ray from the machine towards the crosshair, and how far it digs.
+    private static Vector3 DrillAim(Vector3 center, Vector3 eye, Vector3 dir, bool diorama, out float length, out Vector3 target)
+    {
         float reach = BlockReach;
         Vector3 aim;
         if (diorama)
         {
             // The cursor ray starts at the far camera: aim at what it points to.
-            Vector3 target = TerrariumSystem.CurrentTarget is { } hit
+            target = TerrariumSystem.CurrentTarget is { } hit
                 ? new Vector3(hit.Tx + 0.5f, -(hit.Ty + 0.5f), hit.Z + 0.5f)
                 : eye + dir * (MathF.Abs(dir.Z) > 0.01f ? (center.Z - eye.Z) / dir.Z : 20f);
             aim = target - center;
             reach = MathF.Min(BlockReach, aim.Length());
         }
         else
-            aim = eye + dir * BlockReach - center; // meet the crosshair at full reach
-        aim = aim.LengthSquared() > 1e-4f ? Vector3.Normalize(aim) : Vector3.UnitX;
-        Vector3 smooth = _aim * 0.85f + aim * 0.15f;
-        _aim = smooth.LengthSquared() > 1e-4f ? Vector3.Normalize(smooth) : aim;
-
-        if (left)
-            DrillBlocks(local, center, aim, reach + BlockOvershoot);
-        else
-            VoxelDamage.Clear();
-        if (right)
-            DrillWalls(local, center, eye, dir);
-        return true;
+        {
+            // Over the shoulder the two rays meet on the block under the crosshair;
+            // from the rider's own eye they meet at full reach.
+            target = eye + dir * (ThirdPerson && Raycast3D.Cast(eye, dir, BlockReach, out var hit) ? hit.Distance + 0.05f : BlockReach);
+            aim = target - center;
+        }
+        length = reach + BlockOvershoot;
+        return aim.LengthSquared() > 1e-4f ? Vector3.Normalize(aim) : Vector3.UnitX;
     }
 
-    private static void DrillBlocks(Player local, Vector3 center, Vector3 aim, float length)
+    // Every voxel within the beam's width, keyed nearest slice first.
+    private static void CollectBlocks(Vector3 center, Vector3 aim, float length)
     {
-        // Every voxel within the beam's width, nearest slice first.
         Candidates.Clear();
         Vector3 end = center + aim * length, pad = new(BlockRadius);
         Vector3 min = Vector3.Min(center, end) - pad, max = Vector3.Max(center, end) + pad;
@@ -521,20 +545,41 @@ public static partial class Mount3D
             if (r <= BlockRadius)
                 Candidates.Add((MathF.Floor(t) * 8f + r, x, -y - 1, z));
         }
+    }
+
+    private static void DrillBlocks(Player local, Vector3 center, Vector3 aim, float length)
+    {
+        CollectBlocks(center, aim, length);
         Candidates.Sort(static (a, b) => a.Key.CompareTo(b.Key));
 
         int hits = 0;
+        bool altar = false;
         foreach (var (_, tx, ty, z) in Candidates)
         {
             Voxel kind = Classify(tx, ty, z, out ushort type);
             if (kind == Voxel.None)
                 continue;
+            if (Spared(tx, ty, type, kind))
+            {
+                // It takes no beam, so it cannot stall the drill; an altar still bites.
+                if (!altar && type == TileID.DemonAltar && !Main.hardMode)
+                {
+                    altar = true;
+                    HitBlock(local, tx, ty, z, type, kind);
+                }
+                continue;
+            }
             HitBlock(local, tx, ty, z, type, kind);
             AddBeam(center, new Vector3(tx + 0.5f, -(ty + 0.5f), z + 0.5f));
             if (++hits == HitsPerTick)
                 break;
         }
     }
+
+    // Hit or not, this voxel never breaks under the drill.
+    private static bool Spared(int tx, int ty, ushort type, Voxel kind)
+        => type == TileID.DemonAltar && !Main.hardMode
+            || kind == Voxel.TileProp && HoldsItems(tx, ty, type) || PickDamage(type) <= 0;
 
     // What the drill can hit in this voxel; None for air and tiles vanilla refuses.
     private static Voxel Classify(int tx, int ty, int z, out ushort type)
@@ -639,7 +684,8 @@ public static partial class Mount3D
         return type == TileID.DesertFossil ? damage + 5 : damage;
     }
 
-    private static void DrillWalls(Player local, Vector3 center, Vector3 eye, Vector3 dir)
+    // Every wall cell within the beam's width, keyed nearest first.
+    private static void CollectWalls(Vector3 center, Vector3 eye, Vector3 dir)
     {
         // Walls are the 2D back plane, so the beam sweeps the X/Y plane, like
         // vanilla, toward the spot on that plane where the player looks.
@@ -668,6 +714,11 @@ public static partial class Mount3D
             if (t >= -0.71f && t <= length && r <= WallRadius)
                 Candidates.Add((MathF.Floor(t) * 8f + r, x, y, 0));
         }
+    }
+
+    private static void DrillWalls(Player local, Vector3 center, Vector3 eye, Vector3 dir)
+    {
+        CollectWalls(center, eye, dir);
         Candidates.Sort(static (a, b) => a.Key.CompareTo(b.Key));
 
         int hits = 0;

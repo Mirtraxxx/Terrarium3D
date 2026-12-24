@@ -319,7 +319,7 @@ namespace Terrarium3D
         // block the ray from the focus point to the desired position.
         public static void GetChaseCamera(Player3D player, out Vector3 camPos, out Vector3 camForward)
         {
-            Vector3 focus = player.Position + new Vector3(0f, Player3D.EyeHeight + 0.65f, 0f);
+            Vector3 focus = player.Position + new Vector3(0f, Mount3D.ChaseHeight + 0.65f, 0f);
             float pitch = Math.Clamp(player.Pitch, -0.75f, 0.55f);
             Vector3 lookDir = new(-MathF.Sin(player.Yaw) * MathF.Cos(pitch), MathF.Sin(pitch), -MathF.Cos(player.Yaw) * MathF.Cos(pitch));
             lookDir.Normalize();
@@ -338,6 +338,23 @@ namespace Terrarium3D
             }
             camPos = focus + rayDir * camDist;
             camForward = Vector3.Normalize((focus + lookDir * 14f) - camPos);
+            if (Mount3D.ShoulderBlend > 0f)
+                Mount3D.ShoulderCamera(player, Mount3D.ShoulderBlend, ref camPos, ref camForward);
+        }
+
+        // Aim from the player's eye along the chase camera's forward, so
+        // mining/enemies ahead of the character are hit naturally.
+        internal static void ThirdPersonAim(Player3D player, out Vector3 eye, out Vector3 dir, out float reach)
+        {
+            GetChaseCamera(player, out Vector3 camPos, out dir);
+            eye = player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+            reach = 8.5f;
+            if (Mount3D.IsDrill)
+            {
+                // The drill digs exactly what the crosshair is on.
+                eye = Mount3D.CrosshairStart(camPos, dir);
+                reach = Mount3D.DrillReach;
+            }
         }
 
         private static bool IsUiOpen(Player local)
@@ -747,14 +764,7 @@ namespace Terrarium3D
                 reach = 60f;
             }
             else if (ThirdPersonMode)
-            {
-                // Aim from the player's eye along the chase camera's forward,
-                // so mining/enemies ahead of the character are hit naturally.
-                GetChaseCamera(Player, out _, out Vector3 camForward);
-                eye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
-                dir = camForward;
-                reach = 8.5f;
-            }
+                ThirdPersonAim(Player, out eye, out dir, out reach);
             else
             {
                 eye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);

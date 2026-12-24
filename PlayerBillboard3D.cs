@@ -30,6 +30,14 @@ internal static class PlayerBillboard3D
     internal static Player Capturing { get; private set; }
     internal static bool HideItem { get; private set; }
     internal static Texture2D Frame { get; private set; }
+    // How far the sprite plane may turn from facing the camera towards the
+    // heading, in degrees; anything from 45 to 80 works.
+    internal const float TurnLimit = 45f;
+    // sin 15 degrees: how far past the camera axis the heading goes before the sprite mirrors.
+    private const float MirrorMargin = 0.2588f;
+    internal static Vector3 Right { get; private set; } = Vector3.UnitX; // the sprite's width axis
+    private static float _angle;
+    private static int _turned;
     private static RenderTarget2D _target;
     private static readonly RenderTargetBinding[][] Targets = { null, new RenderTargetBinding[1],
         new RenderTargetBinding[2], new RenderTargetBinding[3], new RenderTargetBinding[4] };
@@ -44,16 +52,43 @@ internal static class PlayerBillboard3D
         => Matrix.CreateTranslation(Vector3.Up * 0.45f - feet) * Matrix.CreateRotationZ(pitch)
             * Matrix.CreateTranslation(contact);
 
-    internal static int Facing(float yaw, Vector3 forward, int previous, int fallback)
+    internal static int Facing(float yaw, Vector3 forward, int previous, int fallback, float margin = 0.08f)
     {
         float side = Vector3.Dot(new Vector3(-MathF.Sin(yaw), 0, -MathF.Cos(yaw)), Renderer3D.BillboardRight(forward));
-        return side > 0.08f ? 1 : side < -0.08f ? -1 : previous is 1 or -1 ? previous : fallback == -1 ? -1 : 1;
+        return side > margin ? 1 : side < -margin ? -1 : previous is 1 or -1 ? previous : fallback == -1 ? -1 : 1;
+    }
+
+    // Horizontal direction from the camera to the sprite: facing the camera means
+    // facing along this, also off the middle of the screen.
+    internal static Vector3 View(Vector3 camera, Vector3 feet, Vector3 forward)
+    {
+        Vector3 view = new(feet.X - camera.X, 0f, feet.Z - camera.Z);
+        if (view.LengthSquared() < 0.25f)
+            view = new(forward.X, 0f, forward.Z);
+        return Vector3.Normalize(view);
+    }
+
+    // Mirrors the sprite to the side it walks to and eases its plane towards the
+    // heading, never more than `limit` degrees from facing the camera. A new
+    // sprite (facing 0) starts where it belongs. Returns the width axis.
+    internal static Vector3 Turn(float yaw, Vector3 view, float limit, int ticks, ref int facing, ref float angle, int fallback)
+    {
+        bool fresh = facing == 0;
+        facing = Facing(yaw, view, facing, fallback, MirrorMargin);
+        Vector3 heading = new(-MathF.Sin(yaw), 0, -MathF.Cos(yaw));
+        Vector3 right = Renderer3D.BillboardRight(view), ahead = Vector3.Cross(Vector3.Up, right);
+        float max = MathHelper.ToRadians(limit);
+        float target = Math.Clamp(MathF.Atan2(facing * Vector3.Dot(heading, ahead), facing * Vector3.Dot(heading, right)), -max, max);
+        angle = fresh ? target : Math.Clamp(angle + (target - angle) * (1f - MathF.Pow(0.8f, ticks)), -max, max);
+        return right * MathF.Cos(angle) + ahead * MathF.Sin(angle);
     }
 
     internal static void Reset()
     {
         _direction = _row = _tick = _duration = _itemType = 0;
         _walk = 0;
+        _angle = 0;
+        _turned = _tick;
         Frame = null;
     }
 
@@ -200,12 +235,23 @@ internal static class PlayerBillboard3D
         try
         {
             Player3D body = TerrariumSystem.Player;
-            Vector3 forward;
+            Vector3 camera, forward;
             if (TerrariumSystem.ThirdPersonMode)
-                TerrariumSystem.GetChaseCamera(body, out _, out forward);
+            {
+                TerrariumSystem.GetChaseCamera(body, out camera, out forward);
+                Right = Turn(body.FacingYaw, View(camera, body.Position, forward), TurnLimit, Math.Min(_tick - _turned, 10),
+                    ref _direction, ref _angle, p.direction);
+            }
             else
+            {
+                // The diorama sees from too far for a turned plane to read as
+                // depth: it only looked thinner, so the sprite faces it.
                 TerrariumSystem.GetDioramaCamera(body, out _, out forward);
-            _direction = Facing(body.FacingYaw, forward, _direction, p.direction);
+                _direction = Facing(body.FacingYaw, forward, _direction, p.direction);
+                Right = Renderer3D.BillboardRight(forward);
+                _angle = 0;
+            }
+            _turned = _tick;
             if (_target == null || _target.IsDisposed || _target.GraphicsDevice != gd || _target.IsContentLost)
             {
                 Dispose();

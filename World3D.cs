@@ -423,22 +423,22 @@ public static class World3D
             && Main.tile[tx, ty].WallType != WallID.None
             && !Main.wallHouse[Main.tile[tx, ty].WallType];
 
-    // How many rows a rim hill may stand above the ground on row `ground`. It
-    // steps down two rows a tile to water and to a cave mouth, so land meets a
-    // bank or an opening instead of ending in a wall. Reads InfluenceX tiles to
-    // each side.
-    private static int BankRise(int tx, int ground)
+    // Whether a rim hill may stand `rise` rows above the ground on row `ground`.
+    // It steps down two rows a tile to water and to a cave mouth, so land meets a
+    // bank or an opening instead of ending in a wall. Only obstacles that near
+    // can forbid it: at most InfluenceX tiles to each side.
+    private static bool BankAllows(int tx, int ground, int rise)
     {
-        int rise = int.MaxValue;
-        for (int dx = -InfluenceX; dx <= InfluenceX; dx++)
+        int reach = Math.Min(InfluenceX, (rise + 1) / 2);
+        for (int dx = -reach; dx <= reach; dx++)
         {
             int x = tx + dx, away = Math.Abs(dx);
-            if (IsCaveMouth(x, ground))
-                rise = Math.Min(rise, 2 * (away - 1));
-            if (away > 0 && TryWaterLine(x, ground, out int water))
-                rise = Math.Min(rise, 2 * away + ground - water);
+            if (2 * (away - 1) < rise && IsCaveMouth(x, ground))
+                return false;
+            if (away > 0 && TryWaterLine(x, ground, out int water) && 2 * away + ground - water < rise)
+                return false;
         }
-        return Math.Max(0, rise);
+        return true;
     }
 
     // Natural-walled air just above the ground with rock over it, near the surface.
@@ -1350,7 +1350,7 @@ public static class World3D
         private ushort _oceanSandType;
         private ushort _flank, _rock, _edge, _groundType;
         private int _groundScanned, _groundDy, _waterDy;
-        private int _bankGround, _bankRise;
+        private bool? _bank; // a column asks about one ground row only
         private bool _living;
         private float _livingShape;
         private int _livingShell, _livingFill;
@@ -1634,16 +1634,9 @@ public static class World3D
 
         // A rim hill never rests on a pool: it stops at the water. The two end
         // layers close inland pools off with their own water rows and one lip row.
-        private int Rise(int ground)
-        {
-            if (_bankGround != ground)
-                (_bankGround, _bankRise) = (ground, BankRise(tx, ground));
-            return _bankRise;
-        }
-
         // A rim hill stands on this ground tile.
         private bool UnderRimHill()
-            => ty > 0 && !IsRoomWallTile(tx, ty - 1) && !InLiquid(tx, ty - 1) && Rise(ty) >= 1;
+            => ty > 0 && !IsRoomWallTile(tx, ty - 1) && !InLiquid(tx, ty - 1) && (_bank ??= BankAllows(tx, ty, 1));
 
         private bool RimHill(in Env e, int z, int raise, out ushort tileType)
         {
@@ -1665,7 +1658,7 @@ public static class World3D
                     return false;
                 onWater = true;
             }
-            if (!onWater && dy > Rise(ty + dy))
+            if (!onWater && !(_bank ??= BankAllows(tx, ty + dy, dy)))
                 return false;
             if (dy == (onWater ? 1 : raise))
                 tileType = !onWater ? groundType

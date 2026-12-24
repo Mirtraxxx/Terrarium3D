@@ -37,6 +37,9 @@ public static class EaterOfWorldsChecks
         int mode = Main.GameMode;
         bool day = Main.dayTime, downed = NPC.downedBoss2;
         Failed.Clear();
+        // Its arenas are carved layer by layer: the shape of caves is not what is tested here.
+        string width = CaveDepth3D.Width.ToString();
+        DepthWideChecks.Width("Today");
         try
         {
             foreach (bool expert in new[] { false, true })
@@ -55,6 +58,7 @@ public static class EaterOfWorldsChecks
         }
         finally
         {
+            DepthWideChecks.Width(width);
             Mode(false);
             Main.GameMode = mode;
             Main.dayTime = day;

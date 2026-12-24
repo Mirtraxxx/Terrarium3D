@@ -115,6 +115,13 @@ public partial class Player3D
         }
     }
 
+    // The rock changed shape around the body. The middle layer never does.
+    internal void LeaveRock()
+    {
+        if (AabbHitsSolid(out _, out _, out _, out _, out _, out _))
+            Position.Z = World3D.HomeZ + 0.5f;
+    }
+
     public void SyncFromTerraria(Player player)
     {
         Position = new Vector3(player.Center.X / 16f, -player.Bottom.Y / 16f, World3D.HomeZ + 0.5f);

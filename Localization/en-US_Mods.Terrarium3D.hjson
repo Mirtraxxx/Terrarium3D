@@ -167,6 +167,11 @@ Configs: {
 			Tooltip: ""
 		}
 
+		CaveWidth: {
+			Label: Cave Width
+			Tooltip: How far big caverns open into the depth. Changes right away; anything you built stays where it is.
+		}
+
 		GrassStyle: {
 			Label: Grass Blocks
 			Tooltip: How grass blocks look in 3D. Changes right away, no reload.
@@ -207,6 +212,25 @@ Configs: {
 
 		ElevatedClassicParallax: {
 			Label: Elevated Classic Parallax
+			Tooltip: ""
+		}
+	}
+
+	CaveWidth: {
+		Tooltip: ""
+
+		Today: {
+			Label: "Narrow (old)"
+			Tooltip: ""
+		}
+
+		Larga: {
+			Label: "Wide"
+			Tooltip: ""
+		}
+
+		Gigante: {
+			Label: "Huge"
 			Tooltip: ""
 		}
 	}

@@ -108,6 +108,7 @@ public static class Checks
         ("cabin-walls", DepthChecks.CabinWalls),
         ("surface-ore", DepthChecks.SurfaceOre),
         ("depth-chests", DepthChecks.Chests),
+        ("depth-wide", DepthWideChecks.Run),
         ("depth-spread", DepthSpreadChecks.Run),
         ("mod-windows", WindowChecks.CheatSheet),
         ("projectile-depth", ProjectileChecks.Run),

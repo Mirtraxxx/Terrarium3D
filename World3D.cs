@@ -669,6 +669,8 @@ public static class World3D
         EditLog.Add((Version, region));
     }
 
+    internal static void NotifyReshaped() => RecordWorldChange();
+
     private static void RecordWorldChange()
     {
         lastSkyTx = int.MinValue;

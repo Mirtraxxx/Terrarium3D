@@ -57,6 +57,11 @@ public class TerrariumConfig : ModConfig
     [DefaultValue(GrassStyle.Skin)]
     public GrassStyle GrassStyle { get; set; } = GrassStyle.Skin;
 
+    [DefaultValue(CaveWidth.Larga)]
+    public CaveWidth CaveWidth { get; set; } = CaveWidth.Larga;
+
+    public override void OnChanged() => CaveDepth3D.SetWidth(CaveWidth);
+
     [DefaultValue(WeaponVfxStyle.AstraCreative3D)]
     public WeaponVfxStyle WeaponVfxMode { get; set; } = WeaponVfxStyle.AstraCreative3D;
 

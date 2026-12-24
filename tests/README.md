@@ -86,6 +86,7 @@ install: `-p:tML=<folder>\`.
 | living-pass | a player gets past a Living Tree without mining and reaches its room's chest; HomeZ is the original map and the room is closed in depth |
 | living-tree | trunk and canopy are finite and round (a mother tree's crown as deep as it is wide), the hollow is not a full-depth slab, HomeZ±4 shaft preserved; nothing but the mother tree sprouts off a crown and the entrance platform ends at the trunk |
 | grapple | every vanilla hook item against the game's own 2D code (range, speeds, pull, hooks attached), then in 3D: aiming off HomeZ, pull without entering blocks, jump release, mined anchor, platforms and rails, mount and cart, death / teleport / 2D switch, key clash |
+| rod-teleport | Rod of Discord and Rod of Harmony teleport to the 3D crosshair in depth, block solid/cramped spaces and pre-Plantera Lihzahrd Temple, and apply vanilla Chaos State and damage on Rod of Discord only |
 | water-walking | off the middle layer, Water Walking Boots stand and walk on water and honey, not lava; Lava Waders on lava too; down drops through, and without boots the player sinks |
 | liquid-flow | gravity liquid flow off HomeZ: bottom and side breaks, platforms, sky-lake drain, settled = 0 work, save/load |
 | liquid-range | water at dx 120 / dy 80, 8-tile walk cached == full, pools 128 apart do not alias, cache tables are powers of two with headroom |

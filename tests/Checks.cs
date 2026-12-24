@@ -75,6 +75,7 @@ public static class Checks
         ("fast-collision", MovementChecks.FastMovementCollides),
         ("frame-rate", MovementChecks.FrameRateIndependent),
         ("teleports", MovementChecks.TeleportsCarryTheBody),
+        ("rod-teleport", RodTeleportChecks.Run),
         ("cart-ramps", MovementChecks.CartRampsJoin),
         ("water-walking", MovementChecks.WaterWalking),
         ("avatar-facing", PlayerBillboardChecks.Direction),

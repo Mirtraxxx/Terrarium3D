@@ -340,6 +340,36 @@ namespace Terrarium3D
                 Mount3D.ShoulderCamera(player, Mount3D.ShoulderBlend, ref camPos, ref camForward);
         }
 
+        // Aim ray for the current camera mode (shared by PostUpdateEverything and 3D teleport rods).
+        internal static void GetAimRay(out Vector3 eye, out Vector3 dir, out float reach, int mouseX = -1, int mouseY = -1)
+        {
+            if (DioramaMode)
+            {
+                int mx = mouseX >= 0 ? mouseX : Main.mouseX;
+                int my = mouseY >= 0 ? mouseY : Main.mouseY;
+                GetDioramaCamera(Player, out eye, out Vector3 fwd);
+                Vector3 right = Vector3.Normalize(Vector3.Cross(fwd, Vector3.UnitY));
+                float kx = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenWidth * 0.5f);
+                float ky = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenHeight * 0.5f);
+                dir = Vector3.Normalize(
+                    fwd
+                    + right * ((mx - Main.screenWidth * 0.5f) * kx)
+                    - Vector3.UnitY * ((my - Main.screenHeight * 0.5f) * ky));
+                reach = 60f;
+            }
+            else if (ThirdPersonMode)
+                ThirdPersonAim(Player, out eye, out dir, out reach);
+            else
+            {
+                eye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+                dir = new Vector3(
+                    -MathF.Sin(Player.Yaw) * MathF.Cos(Player.Pitch),
+                    MathF.Sin(Player.Pitch),
+                    -MathF.Cos(Player.Yaw) * MathF.Cos(Player.Pitch));
+                reach = 7f;
+            }
+        }
+
         // Aim from the player's eye along the chase camera's forward, so
         // mining/enemies ahead of the character are hit naturally.
         internal static void ThirdPersonAim(Player3D player, out Vector3 eye, out Vector3 dir, out float reach)
@@ -746,33 +776,7 @@ namespace Terrarium3D
             WeaponVfx3D.Update(dt);
             MobilityVfx3D.Update(dt);
 
-            Vector3 eye;
-            Vector3 dir;
-            float reach;
-            if (DioramaMode)
-            {
-                // Aim from the external diorama camera through the cursor.
-                GetDioramaCamera(Player, out eye, out Vector3 fwd);
-                Vector3 right = Vector3.Normalize(Vector3.Cross(fwd, Vector3.UnitY));
-                float kx = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenWidth * 0.5f);
-                float ky = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenHeight * 0.5f);
-                dir = Vector3.Normalize(
-                    fwd
-                    + right * ((mouse.X - Main.screenWidth * 0.5f) * kx)
-                    - Vector3.UnitY * ((mouse.Y - Main.screenHeight * 0.5f) * ky));
-                reach = 60f;
-            }
-            else if (ThirdPersonMode)
-                ThirdPersonAim(Player, out eye, out dir, out reach);
-            else
-            {
-                eye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
-                dir = new Vector3(
-                    -MathF.Sin(Player.Yaw) * MathF.Cos(Player.Pitch),
-                    MathF.Sin(Player.Pitch),
-                    -MathF.Cos(Player.Yaw) * MathF.Cos(Player.Pitch));
-                reach = 7f;
-            }
+            GetAimRay(out Vector3 eye, out Vector3 dir, out float reach, mouse.X, mouse.Y);
             CurrentTarget = Raycast3D.Cast(eye, dir, reach, out Raycast3D.HitResult hit) ? hit : null;
             if (SandboxHooks.SmartCursorActive && !DioramaMode && local.HeldItem != null && local.HeldItem.pick > 0)
                 ApplySmartCursor(local, eye);

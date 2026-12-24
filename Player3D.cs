@@ -122,6 +122,36 @@ public partial class Player3D
             Position.Z = World3D.HomeZ + 0.5f;
     }
 
+    public bool OverlapsSolidAt(Vector3 feet)
+    {
+        float minZ = feet.Z - HalfWidth;
+        float maxZ = feet.Z + HalfWidth;
+        if (minZ < 0f || maxZ > World3D.Depth)
+            return true;
+        int x0 = (int)MathF.Floor(feet.X - HalfWidth);
+        int x1 = (int)MathF.Floor(feet.X + HalfWidth - Eps);
+        int y0 = (int)MathF.Floor(feet.Y);
+        int y1 = (int)MathF.Floor(feet.Y + Height - Eps);
+        int z0 = (int)MathF.Floor(minZ);
+        int z1 = (int)MathF.Floor(maxZ - Eps);
+        for (int ix = x0; ix <= x1; ix++)
+            for (int iy = y0; iy <= y1; iy++)
+                for (int iz = z0; iz <= z1; iz++)
+                    if (World3D.IsSolid(ix, -iy - 1, iz))
+                        return true;
+        return false;
+    }
+
+    public void TeleportTo(Vector3 feet)
+    {
+        Position = feet;
+        ClampToWorld();
+        Position.Z = Math.Clamp(Position.Z, HalfWidth, World3D.Depth - HalfWidth);
+        _fallPeakY = Position.Y;
+        Velocity = Vector3.Zero;
+        OnGround = false;
+    }
+
     public void SyncFromTerraria(Player player)
     {
         Position = new Vector3(player.Center.X / 16f, -player.Bottom.Y / 16f, World3D.HomeZ + 0.5f);

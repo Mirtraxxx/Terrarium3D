@@ -3493,6 +3493,8 @@ namespace Terrarium3D
                     Enemy3D.DrawEater(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
                 else if (Enemy3D.IsFishron(npc))
                     Enemy3D.DrawFishron(gd, _propEffect, npc, tex, frame, shade);
+                else if (Enemy3D.IsPlanteraPart(npc))
+                    Enemy3D.DrawPlantera(gd, _propEffect, npc, tex, frame, npc.GetAlpha(shade));
                 else if (Enemy3D.IsDragon(npc))
                     Enemy3D.DrawDragon(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
                 else if (Enemy3D.IsCultistPart(npc))

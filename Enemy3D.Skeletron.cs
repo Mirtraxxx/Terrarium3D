@@ -401,7 +401,7 @@ public static partial class Enemy3D
 
     // ---- drawing: vanilla's sprites and arm bones, in 3D ----
 
-    private static readonly VertexPositionColorTexture[] Quads = new VertexPositionColorTexture[12];
+    private static readonly VertexPositionColorTexture[] Quads = new VertexPositionColorTexture[18];
 
     // Whether the camera sees the head's picture from behind.
     private static bool Mirrored(NPC npc, Vector3 right)

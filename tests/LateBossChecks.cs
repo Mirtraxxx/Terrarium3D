@@ -7,12 +7,13 @@ using static Terrarium3D.Tests.BossArena;
 
 namespace Terrarium3D.Tests;
 
-// The later bosses that run vanilla's AI swung, against vanilla: Duke Fishron, Queen Slime and the Cultist.
+// The later bosses that run vanilla's AI swung, against vanilla: Duke Fishron, Queen Slime, the Cultist and Plantera.
 public static class LateBossChecks
 {
     public static void Fishron() => BossArena.Run(FishronFights, FishronDodged, FishronTornado);
     public static void QueenSlime() => BossArena.Run(QueenFights, QueenTeleports, QueenSmashes);
     public static void Cultist() => BossArena.Run(CultistFights, CultistRitual, CultistLightning, CultistDoom);
+    public static void Plantera() => BossArena.Run(PlanteraFights, PlanteraHangs);
 
     private static Trace Meet(int type, bool in3D, float side, bool expert, float life, int ticks, Func<NPC, int> phase, float up = 12f)
     {
@@ -303,11 +304,82 @@ public static class LateBossChecks
         Vector3 mean = Vector3.Normalize(ways.Aggregate((a, b) => a + b)), at = Vector3.Normalize(Me - from);
         Expect(Vector3.Dot(mean, at) > 0.95f, $"the lights go {mean}, the player is at {at}");
         Expect(ways.Max(w => ways.Max(v => MathF.Acos(MathHelper.Clamp(Vector3.Dot(w, v), -1f, 1f)))) is > 0.5f and < 1.3f, "the lights do not fan out");
+        Vector3[] starts = lights.Select(At).ToArray();
         for (int t = 0; t < 150; t++)
         {
             Tick(_ => { });
             for (int i = 0; i < lights.Length; i++)
-                Expect(!lights[i].active || MathF.Abs(Vector3.Dot(At(lights[i]) - from, Vector3.Normalize(new Vector3(-ways[i].Z, 0f, ways[i].X)))) < 1.2f, "a light left its plane");
+                Expect(!lights[i].active || MathF.Abs(Vector3.Dot(At(lights[i]) - starts[i], Vector3.Normalize(new Vector3(-ways[i].Z, 0f, ways[i].X)))) < 0.3f, "a light left its plane");
         }
+    }
+
+    // ---- Plantera ----
+
+    // Her hooks take hold of blocks at random, so she moves differently each time: what she shoots,
+    // how fast she is and how near she gets are the same.
+    private static void PlanteraFights()
+    {
+        int tall = Main.maxTilesY;
+        InJungle();
+        foreach (var (expert, life) in new[] { (false, 1f), (false, 0.45f), (true, 0.2f) })
+            Same($"Plantera {(expert ? "Expert" : "Normal")} {life:P0}", (deep, side) => Meet(NPCID.Plantera, deep, side, expert, life, 1800, _ => 0),
+                0, 7f, 0.9f, loose: 0.35f);
+        OutOfJungle(tall); // there she is enraged
+        Same("Plantera enraged", (deep, side) => Meet(NPCID.Plantera, deep, side, false, 1f, 900, _ => 0), 0, 7f, aimed: false, loose: 0.35f);
+    }
+
+    // Under the surface and over hell, which this small world has no room for.
+    private static void InJungle()
+    {
+        player.ZoneJungle = true;
+        Main.worldSurface = 60;
+        Main.maxTilesY = 600;
+    }
+
+    private static void OutOfJungle(int tall)
+    {
+        player.ZoneJungle = false;
+        Main.maxTilesY = tall;
+    }
+
+    private static void PlanteraHangs()
+    {
+        int tall = Main.maxTilesY;
+        InJungle();
+        Fresh(true, Home, expert: true);
+        NPC her = Spawn(NPCID.Plantera, new Vector3(18f, 14f, 10f));
+        for (int t = 0; t < 400; t++) Tick(_ => { });
+        NPC[] hooks = Main.npc.Where(n => n.active && n.type == NPCID.PlanterasHook).ToArray();
+        Expect(hooks.Length == 3, $"{hooks.Length} hooks");
+        bool deep = false;
+        var still = new int[3];
+        for (int t = 0; t < 1500; t++)
+        {
+            Tick(_ => { });
+            for (int i = 0; i < 3; i++)
+            {
+                Vector3 at = At(hooks[i]);
+                still[i] = ((Vector3)State(hooks[i], "Vel")).Length() > 0.05f ? 0 : still[i] + 1;
+                if (still[i] < 3) continue;
+                deep |= MathF.Abs(at.Z - Home) > 4f;
+                Expect(World3D.IsSolid((int)MathF.Floor(at.X), (int)MathF.Floor(-at.Y), (int)MathF.Floor(at.Z)), $"a hook holds on to nothing at {at - Me}");
+            }
+            Vector3 mean = hooks.Aggregate(Vector3.Zero, (a, n) => a + At(n)) / 3f;
+            Expect(t < 300 || (At(her) - mean).Length() < 55f, $"she is {(At(her) - mean).Length():0} from her hooks");
+        }
+        Expect(deep, "every hook holds on to the 2D map's own layer");
+        her.life = her.lifeMax / 3;
+        for (int t = 0; t < 200; t++) Tick(_ => { });
+        NPC[] vines = Main.npc.Where(n => n.active && n.type == NPCID.PlanterasTentacle).ToArray();
+        Expect(vines.Length >= 17, $"{vines.Length} vines");
+        float spread = vines.Max(n => At(n).Z) - vines.Min(n => At(n).Z);
+        Console.WriteLine($"  {vines.Length} vines over {spread:0} tiles of depth");
+        Expect(spread > 10f, "her vines lie in one plane");
+        foreach (NPC n in vines)
+        {
+            NPC root = n.ai[3] > 0f ? Main.npc[(int)n.ai[3] - 1] : her;
+            Expect((At(n) - At(root)).Length() is > 4f and < 28f, $"a vine {(At(n) - At(root)).Length():0} from its root");
+        }
+        OutOfJungle(tall);
     }
 }

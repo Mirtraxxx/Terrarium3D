@@ -51,6 +51,7 @@ public static partial class Enemy3D
             125, 126, 127, 128, 129, 130, 131, // the Twins and Skeletron Prime (Enemy3D.Swung.cs)
             370, 371, 372, 373, 657, // Duke Fishron, his bubbles and sharks, and Queen Slime
             439, 440, 454, 455, 456, 457, 458, 459, 521, 522, 523, // the Cultist (Enemy3D.Cultist.cs)
+            262, 263, 264, 265, // Plantera, her hooks, vines and spores (Enemy3D.Plantera.cs)
         })
             ranged[type] = true;
         return ranged;

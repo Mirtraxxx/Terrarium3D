@@ -74,6 +74,7 @@ public static class Checks
         ("duke-fishron", LateBossChecks.Fishron),
         ("queen-slime", LateBossChecks.QueenSlime),
         ("lunatic-cultist", LateBossChecks.Cultist),
+        ("plantera", LateBossChecks.Plantera),
         ("boss-bodies", SolidChecks.Bodies),
         ("boss-switch", SolidChecks.Switch),
         ("open-door", OpenDoor),

@@ -13,7 +13,8 @@ public static partial class Enemy3D
     internal static bool IsBossShot(int type) => type is ProjectileID.Sharknado or ProjectileID.SharknadoBolt or ProjectileID.Cthulunado
         or ProjectileID.QueenSlimeGelAttack or ProjectileID.QueenSlimeSmash
         or >= ProjectileID.CultistBossIceMist and <= ProjectileID.CultistBossFireBallClone or ProjectileID.CultistRitual
-        or ProjectileID.AncientDoomProjectile;
+        or ProjectileID.AncientDoomProjectile
+        or ProjectileID.SeedPlantera or ProjectileID.PoisonSeedPlantera or ProjectileID.ThornBall;
 
     // How far a shot reaches in depth, px, where that is not the smaller of its sides.
     internal static float ShotDepth(Projectile p) => p.type switch

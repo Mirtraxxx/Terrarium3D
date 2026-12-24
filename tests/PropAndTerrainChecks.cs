@@ -9,6 +9,8 @@ namespace Terrarium3D.Tests;
 
 // Passive prop scatter, rim hills over water, and the Living Tree profile.
 // Fixtures are built on the synthetic world, then Reset both implementations.
+// The off-middle layers show the world as first read, so terrain a fixture adds
+// after a query needs World3D.Reset before the next one.
 public static class PropAndTerrainChecks
 {
     private static void Fresh()
@@ -55,6 +57,7 @@ public static class PropAndTerrainChecks
     // The z shared by every tile of an object.
     private static int OneZ(string what, int left, int top, int width, int height)
     {
+        World3D.Reset();
         float z = World3D.GetPropZ(left, top, Main.tile[left, top].TileType);
         for (int col = 0; col < width; col++)
             for (int row = 0; row < height; row++)
@@ -361,6 +364,7 @@ public static class PropAndTerrainChecks
         var open = new List<string>();
         void Solid(string what, int x0, int x1, int y0, int y1)
         {
+            World3D.Reset();
             int bad = 0;
             for (int x = x0; x <= x1; x++)
                 for (int y = y0; y <= y1; y++)
@@ -511,6 +515,7 @@ public static class PropAndTerrainChecks
                 if (u * u + v * v <= 1 && !Main.tile[x, y].HasTile)
                     SyntheticWorld.Set(x, y, TileID.LivingMahoganyLeaves);
             }
+        World3D.Reset();
         int mahoganyCentre = SolidCount(402, 90);
         int mahoganyEdge = SolidCount(400, 90);
         Checks.Assert(mahoganyCentre >= 10 && mahoganyCentre <= 40,
@@ -528,6 +533,7 @@ public static class PropAndTerrainChecks
         for (int x = 430; x <= 475; x++)
             for (int y = 70; y <= 72; y++)
                 SyntheticWorld.Set(x, y, TileID.LeafBlock);
+        World3D.Reset();
         var sprouted = new List<string>();
         foreach (var (x0, x1, y0, y1) in new[] { (290, 350, g - 52, g - 12), (430, 475, 66, 69) })
             for (int x = x0; x <= x1; x++)

@@ -202,7 +202,6 @@ namespace Terrarium3D
             RangedMagic3D.Reset();
             Item3D.Reset();
             World3D.Reset();
-            SkyIsland3D.EnsureBuilt();
             Minecart3D.Reset();
         }
 
@@ -249,10 +248,21 @@ namespace Terrarium3D
             DungeonEntrance3D.Save(tag);
             SkyIsland3D.SaveWorldData(tag);
             LiquidFlow3D.SaveWorldData(tag);
+            Natural3D.Save(tag);
+        }
+
+        // Remember the world before the first tick can change it.
+        public override void PreUpdateEntities()
+        {
+            if (Main.netMode != NetmodeID.SinglePlayer)
+                return;
+            Natural3D.Ensure();
+            SkyIsland3D.EnsureBuilt();
         }
 
         public override void LoadWorldData(TagCompound tag)
         {
+            Natural3D.Load(tag); // first: everything below reads voxels
             if (tag.ContainsKey("xs") && tag.ContainsKey("ys") && tag.ContainsKey("zs") && tag.ContainsKey("vals"))
             {
                 int[] xs = (int[])tag["xs"];
@@ -1456,17 +1466,13 @@ namespace Terrarium3D
                 return true;
             }
 
-            int chestIdx = Chest.FindChestByGuessing(bestTx, bestTy);
-            if (chestIdx < 0)
-                chestIdx = Chest.FindChest(bestTx, bestTy);
+            // The chest is filed under its top-left tile, whichever one was aimed at.
+            Tile hit = Main.tile[bestTx, bestTy];
+            int cx = bestTx - (hit.TileFrameX % 36 >= 18 ? 1 : 0);
+            int cy = bestTy - (hit.TileFrameY % 36 >= 18 ? 1 : 0);
+            int chestIdx = Chest.FindChest(cx, cy);
             if (chestIdx < 0)
                 return false;
-            int cx = bestTx;
-            int cy = bestTy;
-            while (cx > 0 && Main.tile[cx - 1, cy].HasTile && Main.tile[cx - 1, cy].TileType == bestType)
-                cx--;
-            while (cy > 0 && Main.tile[cx, cy - 1].HasTile && Main.tile[cx, cy - 1].TileType == bestType)
-                cy--;
             local.OpenChest(cx, cy, chestIdx);
             Main.playerInventory = true;
             return true;

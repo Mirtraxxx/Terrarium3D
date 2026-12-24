@@ -59,6 +59,7 @@ public static class Checks
         ("mount-lifecycle", MountChecks.Lifecycle),
         ("old-man", TownChecks.OldMan),
         ("king-slime", KingSlimeChecks.Run),
+        ("skeletron", SkeletronChecks.Run),
         ("open-door", OpenDoor),
         ("mod-windows", WindowChecks.CheatSheet),
         ("projectile-depth", ProjectileChecks.Run),

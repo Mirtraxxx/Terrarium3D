@@ -169,6 +169,7 @@ public static class Projectile3D
     {
         if (!p.hostile)
             return;
+        if (p.type == ProjectileID.Skull) { Enemy3D.HomeSkull(p, before, ref s.Vz); return; }
         Vector2 after = p.velocity;
         if (after == Vector2.Zero)
         {

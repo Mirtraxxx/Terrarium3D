@@ -54,6 +54,7 @@ install: `-p:tML=<folder>\`.
 | ranged-doors | a Nailhead on vanilla's AI opens a door and a tall gate ahead of it; one 10 layers away, held at the same X, leaves it shut |
 | anchored-attacks | a Clinger and a Giant Fungi Bulb on their anchor and both expert wall spiders attack and hurt a player 6 layers away without leaving their form, none through a wall across the depth (the plants’ player beyond their leash, since vanilla’s plants pass through tiles) |
 | breath-3d | breath/wet follow 3D position: HomeZ water does not drain breath at HomeZ + 20, off-HomeZ bowl water does |
+| first-person | danger arrows point the right way (also for a shot moving only in depth, and the hit from it), stay off the HUD and the control hints and obey their switch; field-of-view and jolt limits, aim kept; the liquid at the 3D eye without surface flicker; rain blocked by a roof; event light, a readable daytime storm and eclipse sky; storm cost and allocations |
 | projectile-depth | real `Projectile.Update`: an NPC's aimed shot reaches a player 20 layers from HomeZ at vanilla speed, a shot on another layer does no damage, a wall that exists only off HomeZ blocks in Z and in X, a reused slot inherits nothing, no per-tick allocation in open air, sprite angle from front and back, 2D mode unchanged |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.

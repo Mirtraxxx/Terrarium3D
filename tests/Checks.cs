@@ -72,6 +72,7 @@ public static class Checks
         ("dungeon-entrance", DungeonEntranceChecks.Run),
         ("sky-islands", SkyIslandChecks.Run),
         ("ocean", OceanChecks.Run),
+        ("first-person", FirstPersonChecks.Run),
         ("grapple", GrappleChecks.Run),
     };
 

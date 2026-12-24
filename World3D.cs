@@ -42,10 +42,11 @@ public static class World3D
     // "Up" = affected voxels with a smaller ty than the changed cell,
     // "Down" = larger ty. Overrides only ever affect their own voxel.
     //   X 5:    the ground beside the middle of a Living Tree's 9-wide root
-    //   Up 10:  a valley rim hill takes the ground up to 10 rows below it
+    //   Up 12:  a valley rim hill takes the ground up to 10 rows below it, and
+    //           banks against water up to 2 rows under that ground
     //   Down 4: IsNearCaveOpening / TryBiomeCaveRock read 4 rows up
     public const int InfluenceX = 5;
-    public const int InfluenceUp = 10;
+    public const int InfluenceUp = 12;
     public const int InfluenceDown = 4;
     // Voxels in the sky zone (IsSkyZone) scan the whole island/cloud span, so
     // use these whenever the widened region reaches a row
@@ -421,6 +422,45 @@ public static class World3D
         => tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
             && Main.tile[tx, ty].WallType != WallID.None
             && !Main.wallHouse[Main.tile[tx, ty].WallType];
+
+    // How many rows a rim hill may stand above the ground on row `ground`. It
+    // steps down two rows a tile to water and to a cave mouth, so land meets a
+    // bank or an opening instead of ending in a wall. Reads InfluenceX tiles to
+    // each side.
+    private static int BankRise(int tx, int ground)
+    {
+        int rise = int.MaxValue;
+        for (int dx = -InfluenceX; dx <= InfluenceX; dx++)
+        {
+            int x = tx + dx, away = Math.Abs(dx);
+            if (IsCaveMouth(x, ground))
+                rise = Math.Min(rise, 2 * (away - 1));
+            if (away > 0 && TryWaterLine(x, ground, out int water))
+                rise = Math.Min(rise, 2 * away + ground - water);
+        }
+        return Math.Max(0, rise);
+    }
+
+    // Natural-walled air just above the ground with rock over it, near the surface.
+    private static bool IsCaveMouth(int x, int ground)
+    {
+        if (ground < (int)Main.worldSurface - 45 || ground > (int)Main.worldSurface + 16)
+            return false;
+        for (int y = ground - 3; y < ground; y++)
+            if (y >= 0 && HasNaturalCaveWall(x, y) && !Main.tile[x, y].HasTile
+                && (IsSolidPlane(x, y - 1) || IsSolidPlane(x, y - 2)))
+                return true;
+        return false;
+    }
+
+    // The row where open-topped water starts, at about the level of this ground.
+    private static bool TryWaterLine(int x, int ground, out int water)
+    {
+        for (water = Math.Max(1, ground - 4); water <= ground + 2; water++)
+            if (InLiquid(x, water) && !IsSolidPlane(x, water) && !IsSolidPlane(x, water - 1))
+                return true;
+        return false;
+    }
 
     // Natural cave air near the surface with a solid ceiling above it:
     // rim hills / mounds must not block the mouth.
@@ -1310,6 +1350,7 @@ public static class World3D
         private ushort _oceanSandType;
         private ushort _flank, _rock, _edge, _groundType;
         private int _groundScanned, _groundDy, _waterDy;
+        private int _bankGround, _bankRise;
         private bool _living;
         private float _livingShape;
         private int _livingShell, _livingFill;
@@ -1593,6 +1634,17 @@ public static class World3D
 
         // A rim hill never rests on a pool: it stops at the water. The two end
         // layers close inland pools off with their own water rows and one lip row.
+        private int Rise(int ground)
+        {
+            if (_bankGround != ground)
+                (_bankGround, _bankRise) = (ground, BankRise(tx, ground));
+            return _bankRise;
+        }
+
+        // A rim hill stands on this ground tile.
+        private bool UnderRimHill()
+            => ty > 0 && !IsRoomWallTile(tx, ty - 1) && !InLiquid(tx, ty - 1) && Rise(ty) >= 1;
+
         private bool RimHill(in Env e, int z, int raise, out ushort tileType)
         {
             tileType = 0;
@@ -1613,6 +1665,8 @@ public static class World3D
                     return false;
                 onWater = true;
             }
+            if (!onWater && dy > Rise(ty + dy))
+                return false;
             if (dy == (onWater ? 1 : raise))
                 tileType = !onWater ? groundType
                     : groundType == TileID.Mud ? TileID.JungleGrass
@@ -1921,7 +1975,7 @@ public static class World3D
                 if (ty < e.Surface + 2 && !Sky(e))
                 {
                     int raise = Raise(e, z);
-                    if (raise > 0 && !RoomWall() && !CaveOpening()
+                    if (raise > 0 && !RoomWall()
                         && RimHill(e, z, raise, out tileType))
                         return true;
                 }
@@ -2136,7 +2190,7 @@ public static class World3D
             // subsurface instead of a green stripe inside the hillside.
             if ((type is TileID.Grass or TileID.JungleGrass or TileID.CorruptGrass
                 or TileID.CrimsonGrass or TileID.HallowedGrass)
-                && !Sky(e) && ty < e.Surface + 2 && Raise(e, z) > 0)
+                && !Sky(e) && ty < e.Surface + 2 && Raise(e, z) > 0 && UnderRimHill())
             {
                 tileType = type == TileID.JungleGrass ? TileID.Mud : TileID.Dirt;
                 return true;

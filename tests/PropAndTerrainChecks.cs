@@ -309,6 +309,48 @@ public static class PropAndTerrainChecks
                     Checks.Assert(a == b && at == bt,
                         $"JungleWater TryGetTileType({x},{y},{z}): Ref {a}/{at}, World {b}/{bt}");
                 }
+
+        // Stepped bank: a pool, and natural jungle walls under a ledge (a cave
+        // mouth). Hills step down to both, and grass shows where no hill stands.
+        Fresh();
+        const int g = 106;
+        for (int x = 200; x <= 270; x++)
+        {
+            for (int y = 60; y < g; y++) { SyntheticWorld.Clear(x, y); SyntheticWorld.Wall(x, y, (ushort)0); }
+            SyntheticWorld.Set(x, g, TileID.JungleGrass);
+            for (int y = g + 1; y <= g + 12; y++) SyntheticWorld.Set(x, y, TileID.Mud);
+        }
+        SyntheticWorld.Pool(220, g, 228, g + 3, LiquidID.Water);
+        for (int x = 248; x <= 252; x++)
+        {
+            for (int y = g - 3; y < g; y++) SyntheticWorld.Wall(x, y, WallID.JungleUnsafe);
+            SyntheticWorld.Set(x, g - 4, TileID.JungleGrass);
+        }
+        var wrong = new List<string>();
+        int tallest = 0;
+        foreach (int z in new[] { 0, 1, 3, 6, 89, 92, 95 })
+            for (int x = 206; x <= 266; x++)
+            {
+                if (x >= 220 && x <= 228) continue;
+                int top = g;
+                while (top > g - 12 && World3D.IsSolid(x, top - 1, z)
+                    && !(x >= 248 && x <= 252 && top - 1 <= g - 4)) top--;
+                int rise = g - top;
+                tallest = Math.Max(tallest, rise);
+                int toWater = x < 220 ? 220 - x : x - 228;
+                int toMouth = x < 248 ? 248 - x : Math.Max(0, x - 252);
+                if (toWater > 0 && toWater <= 5 && rise > 2 * toWater)
+                    wrong.Add($"wall of {rise} rows {toWater} from the water at {x},z={z}");
+                // One block is organic relief, which carves and sprouts on its own.
+                if (toMouth <= 5 && rise > Math.Max(1, 2 * (toMouth - 1)))
+                    wrong.Add($"wall of {rise} rows {toMouth} from the cave mouth at {x},z={z}");
+                if (World3D.TryGetTileType(x, g, z, out ushort ground) && ground == TileID.Mud && rise == 0)
+                    wrong.Add($"bare mud at {x},z={z}");
+                if (toMouth is 3 or 4 && rise == 0 && World3D.GetValleyRimRaise(x, z) > 3)
+                    wrong.Add($"no hill beside the cave mouth at {x},z={z}");
+            }
+        Checks.Assert(tallest >= 6, $"the fixture grew no rim hills (tallest {tallest})");
+        Checks.Assert(wrong.Count == 0, $"{wrong.Count} broken edges: {string.Join("; ", wrong.Take(4))}");
     }
 
     // Living Wood that is in the ground is solid on every layer: under the

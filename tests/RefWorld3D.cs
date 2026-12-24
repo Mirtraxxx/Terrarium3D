@@ -906,6 +906,34 @@ public static class RefWorld3D
     private static bool BanksLiquid(int tx, int ty)
         => InLiquid(tx, ty) || InLiquid(tx - 1, ty) || InLiquid(tx + 1, ty) || InLiquid(tx, ty - 1);
 
+    // Rows a rim hill may stand above the ground on row `ground`: two more for
+    // every tile away from water or a cave mouth.
+    private static int BankRise(int tx, int ground)
+    {
+        var caps = new System.Collections.Generic.List<int> { int.MaxValue };
+        for (int d = 0; d <= World3D.InfluenceX; d++)
+            foreach (int x in new[] { tx - d, tx + d })
+            {
+                if (ground >= (int)Main.worldSurface - 45 && ground <= (int)Main.worldSurface + 16)
+                    for (int y = ground - 1; y >= ground - 3; y--)
+                        if (HasNaturalCaveWall(x, y) && !Main.tile[x, y].HasTile
+                            && (IsSolidPlane(x, y - 1) || IsSolidPlane(x, y - 2)))
+                            caps.Add(2 * d - 2);
+                if (d == 0)
+                    continue;
+                for (int y = Math.Max(1, ground - 4); y <= ground + 2; y++)
+                    if (InLiquid(x, y) && !IsSolidPlane(x, y) && !IsSolidPlane(x, y - 1))
+                    {
+                        caps.Add(2 * d + ground - y);
+                        break;
+                    }
+            }
+        int rise = int.MaxValue;
+        foreach (int cap in caps)
+            rise = Math.Min(rise, cap);
+        return Math.Max(0, rise);
+    }
+
     // A rim hill stops at water; the two end layers close inland pools off with
     // their own water rows and one lip row.
     private static bool TryRimHill(int tx, int ty, int z, int raise, out ushort tileType)
@@ -951,6 +979,8 @@ public static class RefWorld3D
             onWater = true;
         }
 
+        if (!onWater && dy > BankRise(tx, ty + dy))
+            return false;
         if (dy == (onWater ? 1 : raise))
             tileType = !onWater ? ground
                 : ground == TileID.Mud ? TileID.JungleGrass
@@ -1397,7 +1427,7 @@ public static class RefWorld3D
             if (ty < (int)Main.worldSurface + 2 && !IsSkyZone(tx, ty))
             {
                 int raise = GetValleyRimRaise(tx, z);
-                if (raise > 0 && !IsRoomWallTile(tx, ty) && !IsNearCaveOpening(tx, ty)
+                if (raise > 0 && !IsRoomWallTile(tx, ty)
                     && TryRimHill(tx, ty, z, raise, out tileType))
                     return true;
             }
@@ -1609,7 +1639,8 @@ public static class RefWorld3D
         // subsurface instead of a green stripe inside the hillside.
         if ((type is TileID.Grass or TileID.JungleGrass or TileID.CorruptGrass
             or TileID.CrimsonGrass or TileID.HallowedGrass)
-            && !IsSkyZone(tx, ty) && ty < (int)Main.worldSurface + 2 && GetValleyRimRaise(tx, z) > 0)
+            && !IsSkyZone(tx, ty) && ty < (int)Main.worldSurface + 2 && GetValleyRimRaise(tx, z) > 0
+            && ty > 0 && !IsRoomWallTile(tx, ty - 1) && !InLiquid(tx, ty - 1) && BankRise(tx, ty) >= 1)
         {
             tileType = type == TileID.JungleGrass ? TileID.Mud : TileID.Dirt;
             return true;

@@ -18,8 +18,8 @@ public static partial class Enemy3D
     // Vanilla has no data saying who attacks at range.
     private static readonly bool[] Ranged = RangedTypes();
 
-    private static NPC _frame; // the mob whose vanilla AI is running swung
-    private static Vector3 _at; // its 3D bottom when that began
+    private static Entity _frame; // the mob or shot whose vanilla AI is running swung
+    private static Vector3 _at; // where it was in 3D when that began
     private static float _hx, _hz; // vanilla's +X in X/Z
     private static float _cx; // its center X, px
     private static readonly int[] Spawns = new int[8], Shots = new int[16];
@@ -44,6 +44,8 @@ public static partial class Enemy3D
             122, 169, 268, // hoverers
             69, 250, 289, 347, 407, 420, 472, 541, 628,
             410, 423, // the Stardust spider thrown by 409, and the Nebula beast
+            101, 260, 261, // the clinger, the giant fungi bulb and its spore
+            237, 238, // black recluse and jungle creeper on a wall
         })
             ranged[type] = true;
         return ranged;
@@ -51,7 +53,11 @@ public static partial class Enemy3D
 
     private static bool IsRanged(NPC npc)
         => npc.type > 0 && npc.type < Ranged.Length && Ranged[npc.type]
-            && (npc.type is not (NPCID.BlackRecluse or NPCID.JungleCreeper) || Main.expertMode);
+            && (npc.type is not (NPCID.BlackRecluse or NPCID.JungleCreeper
+                or NPCID.BlackRecluseWall or NPCID.JungleCreeperWall) || Main.expertMode);
+
+    // Ranged mobs vanilla leashes to the tile in ai[0], ai[1].
+    private static bool IsAnchored(NPC npc) => npc.type is NPCID.Clinger or NPCID.GiantFungiBulb;
 
     internal static bool RunsVanillaAI(NPC npc)
         => npc.whoAmI >= 0 && npc.whoAmI < States.Length && Main.npc[npc.whoAmI] == npc
@@ -67,23 +73,16 @@ public static partial class Enemy3D
         }
         ref MobState s = ref States[npc.whoAmI];
         Player body = Main.player[Main.myPlayer];
-        Vector2 real = body.position;
         Vector3 goal = TerrariumSystem.Player.Position;
-        float dx = goal.X - s.Pos.X, dz = goal.Z - s.Pos.Z;
-        float flat = MathF.Sqrt(dx * dx + dz * dz);
-        // +X stays on the side it was: a mob that passes the player finds them at -X, as
-        // in 2D, so directions vanilla keeps in ai[] still mean the same way.
-        float along = s.HeadingX == 0f && s.HeadingZ == 0f ? dx : dx * s.HeadingX + dz * s.HeadingZ;
-        float side = along < 0f ? -1f : 1f;
-        if (flat > 0.05f)
-            (s.HeadingX, s.HeadingZ) = (side * dx / flat, side * dz / flat);
-        else if (s.HeadingX == 0f && s.HeadingZ == 0f)
-            s.HeadingX = 1f;
-        (_hx, _hz) = (s.HeadingX, s.HeadingZ);
-        _cx = npc.Center.X;
-        _at = s.Pos;
         _spawns = _shots = 0;
-
+        // An anchored mob's plane runs through its anchor, not through the mob.
+        bool rooted = IsAnchored(npc);
+        Vector3 at = rooted ? new Vector3(npc.ai[0] + 0.5f, -npc.ai[1] - 0.5f, World3D.HomeZ + 0.5f) : s.Pos;
+        float centerX = rooted ? npc.ai[0] * 16f + 8f : npc.Center.X;
+        Vector2 real = EnterPlane(npc, at, centerX, ref s.HeadingX, ref s.HeadingZ);
+        Vector2 stood = npc.position;
+        if (rooted)
+            npc.position.X = centerX + ((s.Pos.X - at.X) * _hx + (s.Pos.Z - at.Z) * _hz) * 16f - npc.width / 2f;
         // A caster's sphere aims once, on its first tick, and then flies straight.
         bool flying = npc.aiStyle == NPCAIStyleID.Spell && npc.type != NPCID.SolarFlare && npc.target != 255;
         bool teleporting = s.Spot != default && npc.ai[2] != 0f && npc.ai[3] != 0f;
@@ -99,9 +98,6 @@ public static partial class Enemy3D
         npc.direction = npc.spriteDirection = facing;
         npc.wet = Liquid3D.IsPointSubmerged(s.Pos + Vector3.Up * (npc.height / 32f), out _);
 
-        body.position.X = _cx + side * flat * 16f - body.width / 2f;
-        Vector2 stood = npc.position;
-        _frame = npc;
         try
         {
             orig(npc);
@@ -116,8 +112,9 @@ public static partial class Enemy3D
         }
         finally
         {
-            _frame = null;
-            body.position = real;
+            LeavePlane(real);
+            if (rooted)
+                npc.position.X = stood.X;
         }
 
         for (int i = 0; i < _spawns; i++) // some are thrown after NewNPC returns
@@ -150,7 +147,8 @@ public static partial class Enemy3D
                 && npc.type is not (NPCID.VortexRifleman or NPCID.VortexHornetQueen or NPCID.GigaZapper))
                 v.Y = MathF.Max(v.Y, 0f);
             // And the wall really ahead is only known here.
-            if (v.Y >= 0f && MathF.Abs(v.X) > 0.2f && TallWallAhead(ref s))
+            if (v.Y >= 0f && MathF.Abs(v.X) > 0.2f && TallWallAhead(ref s)
+                && !DoorAhead(s, npc, DoorProbe, out _, out _))
                 v.Y = -7f;
         }
         if (npc.direction != 0)
@@ -158,7 +156,45 @@ public static partial class Enemy3D
         // Knockback across the line to the player is not vanilla's to see: let it die out.
         float forward = s.Vel.X * _hx + s.Vel.Z * _hz;
         Vector2 across = new Vector2(s.Vel.X - forward * _hx, s.Vel.Z - forward * _hz) * 0.9f;
+        if (rooted)
+        {
+            // Vanilla leashes it only within the plane: draw it back into that.
+            Vector3 off = s.Pos - at;
+            float within = off.X * _hx + off.Z * _hz;
+            across = new Vector2(off.X - within * _hx, off.Z - within * _hz) * -2f;
+        }
         s.Vel = SwungBack(v) + new Vector3(across.X, 0f, across.Y);
+    }
+
+    // Swings the player around `who` into its X/Y plane. +X points at them and stays on
+    // the side it was: what passes the player finds them at -X, as in 2D, so directions
+    // vanilla keeps in ai[] still mean the same way. Returns where the player really is.
+    // `at` is the point in 3D behind the pixel column `centerX`.
+    internal static Vector2 EnterPlane(Entity who, Vector3 at, float centerX, ref float headingX, ref float headingZ)
+    {
+        Vector3 goal = TerrariumSystem.Player.Position;
+        float dx = goal.X - at.X, dz = goal.Z - at.Z;
+        float flat = MathF.Sqrt(dx * dx + dz * dz);
+        float along = headingX == 0f && headingZ == 0f ? dx : dx * headingX + dz * headingZ;
+        float side = along < 0f ? -1f : 1f;
+        if (flat > 0.05f)
+            (headingX, headingZ) = (side * dx / flat, side * dz / flat);
+        else if (headingX == 0f && headingZ == 0f)
+            headingX = 1f;
+        (_hx, _hz) = (headingX, headingZ);
+        _cx = centerX;
+        _at = at;
+        _frame = who;
+        Player body = Main.player[Main.myPlayer];
+        Vector2 real = body.position;
+        body.position.X = _cx + side * flat * 16f - body.width / 2f;
+        return real;
+    }
+
+    internal static void LeavePlane(Vector2 real)
+    {
+        _frame = null;
+        Main.player[Main.myPlayer].position = real;
     }
 
     // 3D velocity (tiles/s, +Y up) as vanilla's px/tick in the swung plane, and back.
@@ -277,6 +313,31 @@ public static partial class Enemy3D
         return false;
     }
 
+    private static bool DoorInReach(int x)
+        => _frame is NPC npc && OnDoorway(States[npc.whoAmI], WalkerHalfWidth(npc))
+            && (x * 16 + 8 - npc.Center.X) * npc.direction * _hx > 0f;
+
+    // The edit itself is in the world, not the swung plane: opening cuts what hangs there.
+    private static bool OpenInFrame(On_WorldGen.orig_OpenDoor orig, int i, int j, int direction)
+    {
+        Entity frame = _frame;
+        bool done = false;
+        _frame = null;
+        try { World3D.EditTiles(i, j, () => done = orig(i, j, direction)); }
+        finally { _frame = frame; }
+        return done;
+    }
+
+    private static bool GateInFrame(On_WorldGen.orig_ShiftTallGate orig, int i, int j, bool closing, bool forced)
+    {
+        Entity frame = _frame;
+        bool done = false;
+        _frame = null;
+        try { World3D.EditTiles(i, j, () => done = orig(i, j, closing, forced)); }
+        finally { _frame = frame; }
+        return done;
+    }
+
     internal static void InstallHooks()
     {
         On_NPC.VanillaAI += OnVanillaAI;
@@ -307,15 +368,20 @@ public static partial class Enemy3D
             int x, int y, int range, int clearance, int fluff, bool centered, bool inAir) =>
             _frame == self ? TeleportAround(self, ref tile, range, clearance, fluff, inAir)
                 : orig(self, ref tile, x, y, range, clearance, fluff, centered, inAir);
-        // Doors vanilla finds ahead are the 2D map's, not the mob's layer: leave them alone.
-        On_WorldGen.OpenDoor += (orig, i, j, direction) => _frame == null && orig(i, j, direction);
-        On_WorldGen.ShiftTallGate += (orig, i, j, closing, forced) => _frame == null && orig(i, j, closing, forced);
+        // A door vanilla finds at the mob's X is only the mob's to use if it is ahead of it
+        // on its own layer. Other tiles are the 2D map's: leave them alone.
+        On_WorldGen.OpenDoor += (orig, i, j, direction) =>
+            _frame == null ? orig(i, j, direction) : DoorInReach(i) && OpenInFrame(orig, i, j, direction);
+        On_WorldGen.ShiftTallGate += (orig, i, j, closing, forced) =>
+            _frame == null ? orig(i, j, closing, forced) : DoorInReach(i) && GateInFrame(orig, i, j, closing, forced);
         On_WorldGen.KillTile += (orig, i, j, fail, effectOnly, noItem) =>
         {
-            if (_frame == null)
+            if (_frame == null || (fail && DoorInReach(i))) // the knock
                 orig(i, j, fail, effectOnly, noItem);
         };
-        On_NPC.NPCCanStickToWalls += (orig, self) => _frame == null && orig(self);
+        // Wall spiders drop off where the walls end; walkers do not climb back onto them.
+        On_NPC.NPCCanStickToWalls += (orig, self) =>
+            (_frame == null || self.aiStyle == NPCAIStyleID.Spider) && orig(self);
     }
 }
 

@@ -5,6 +5,7 @@ using System.Reflection;
 using Microsoft.Xna.Framework;
 using MonoMod.RuntimeDetour;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.ID;
 
 namespace Terrarium3D.Tests;
@@ -21,10 +22,10 @@ public static class RangedChecks
     private static Player player;
     private static float Home => World3D.HomeZ + 0.5f;
 
-    private static void Mode(bool threeD)
+    internal static void Mode(bool threeD)
         => typeof(TerrariumSystem).GetProperty("Active3D", Any).SetValue(null, threeD);
 
-    private static void Setup()
+    internal static void Setup()
     {
         player = ProjectileChecks.Setup();
         for (int i = 1; i < Main.player.Length; i++)
@@ -67,7 +68,7 @@ public static class RangedChecks
         Main.screenHeight = 1080;
     }
 
-    private static NPC Spawn(int type, int tx, float z)
+    internal static NPC Spawn(int type, int tx, float z)
     {
         int i = (int)typeof(Enemy3D).GetMethod("SpawnStamped", Any)
             .Invoke(null, new object[] { type, new Vector2(tx * 16 + 8, FloorY * 16), z });
@@ -75,9 +76,11 @@ public static class RangedChecks
         return Main.npc[i];
     }
 
-    private static void Stand(float z)
+    private static void Stand(float z) => Stand(Px, z);
+
+    internal static void Stand(int x, float z)
     {
-        TerrariumSystem.Player.Position = new Vector3(Px + 0.5f, -FloorY, z);
+        TerrariumSystem.Player.Position = new Vector3(x + 0.5f, -FloorY, z);
         TerrariumSystem.Player.SyncToTerraria(player);
         player.statLife = player.statLifeMax = player.statLifeMax2 = Life;
         player.immune = false;
@@ -85,7 +88,7 @@ public static class RangedChecks
         Array.Clear(player.hurtCooldowns, 0, player.hurtCooldowns.Length);
     }
 
-    private static void Tick()
+    internal static void Tick()
     {
         TerrariumSystem.Player.SyncToTerraria(player);
         for (int i = 0; i < Main.maxNPCs; i++)
@@ -157,6 +160,140 @@ public static class RangedChecks
         }
         return result;
     }
+
+    // Shots whose homing or launch only Projectile3D can carry into depth: each comes
+    // from the mob that fires it, at a player 20 tiles deeper.
+    public static void ShotHoming()
+        => AtDepth(failures =>
+        {
+            foreach (var (name, type, shot) in new[]
+            {
+                ("nebula soldier", 424, 573), ("nebula brain", 420, 576), ("nebula beast", 423, 575),
+                ("stardust jellyfish", 407, 539), ("ragged caster", 281, 293),
+            })
+                foreach (float z in new[] { Home, Home + 20f })
+                {
+                    Result r = Fight(type, shot, false, z, 10, wall: false, ticks: 1800);
+                    if (r.Damage == 0)
+                        failures.Add($"{name}: projectile {shot} never hurt the player {z - Home} tiles deeper ({r.Shots} fired)");
+                }
+        });
+
+    // Shots that drift after the player without ever turning sharply.
+    public static void ShotFollowing()
+        => AtDepth(failures =>
+        {
+            foreach (var (name, type, y, velocity) in new[]
+            {
+                ("djinn curse", 596, 24, Vector2.Zero),
+                ("dandelion seed", 836, 38, new Vector2(1f, 0f)), // hovers at the player's head
+            })
+                // The same 6 tiles to travel: along X, then in depth.
+                foreach (var (x, z) in new[] { (Px - 6, Home), (Px, Home + 6f) })
+                {
+                    Setup();
+                    Stand(z);
+                    Main.windSpeedCurrent = 0.6f;
+                    NPC from = Spawn(NPCID.Zombie, Px - 30, Home); // only the shot's source, on its own layer
+                    Projectile.NewProjectile(new EntitySource_Parent(from), new Vector2(x * 16, FloorY * 16 - y),
+                        velocity, type, 20, 1f, Main.myPlayer);
+                    for (int t = 0; t < 900 && player.statLife == Life; t++)
+                        Tick();
+                    if (player.statLife == Life)
+                        failures.Add($"{name}: projectile {type} never hurt the player {z - Home} tiles deeper");
+                }
+        });
+
+    private static void AtDepth(Action<List<string>> run)
+    {
+        var failures = new List<string>();
+        try
+        {
+            Mode(true);
+            run(failures);
+        }
+        finally
+        {
+            Mode(false);
+            Main.windSpeedCurrent = 0f;
+            foreach (NPC n in Main.npc)
+                n.active = false;
+            foreach (Projectile p in Main.projectile)
+                p.active = false;
+            Enemy3D.Reset();
+        }
+        Checks.Assert(failures.Count == 0, string.Join("\n  ", failures));
+    }
+
+    // Plants on their anchor and spiders on a wall: 3D steering flew them about, mute.
+    public static void Anchored()
+        => AtDepth(failures =>
+        {
+            const int ax = Px - 8, ay = FloorY - 4;
+            foreach (var (name, type, shot) in new[]
+            {
+                ("clinger", (int)NPCID.Clinger, 96), ("giant fungi bulb", NPCID.GiantFungiBulb, NPCID.FungiSpore),
+                ("black recluse on a wall", NPCID.BlackRecluseWall, 472), ("jungle creeper on a wall", NPCID.JungleCreeperWall, 472),
+            })
+                foreach (bool wall in new[] { false, true })
+                {
+                    Setup();
+                    Main.GameMode = GameModeID.Expert; // only experts' spiders spit
+                    bool plant = type is NPCID.Clinger or NPCID.GiantFungiBulb;
+                    // Vanilla's plants pass through tiles: their wall goes beyond the leash.
+                    float deeper = wall && plant ? Home + 34f : Home + 6f;
+                    Stand(deeper);
+                    SyntheticWorld.Set(ax, ay, TileID.Stone); // the plant's anchor
+                    for (int x = ax - 20; x <= ax + 20; x++)
+                        for (int y = FloorY - 20; y < FloorY; y++)
+                            Main.tile[x, y].WallType = WallID.SpiderUnsafe;
+                    if (wall)
+                        for (int x = 110; x <= 210; x++)
+                            for (int y = FloorY - 39; y < FloorY; y++)
+                                World3D.PlaceBlock(x, y, (int)deeper - 3, TileID.Stone);
+                    NPC npc = Spawn(type, ax, Home);
+                    if (plant)
+                        (npc.ai[0], npc.ai[1]) = (ax, ay);
+                    bool fired = false, hurt = false;
+                    float farthest = 0f;
+                    for (int t = 0; t < 3000 && !hurt; t++)
+                    {
+                        npc.life = npc.lifeMax;
+                        Tick();
+                        int slot = 0;
+                        if (shot == NPCID.FungiSpore)
+                            foreach (NPC spore in Main.npc)
+                            {
+                                if (!spore.active || spore.type != shot)
+                                    continue;
+                                fired = true;
+                                hurt |= spore.Hitbox.Intersects(player.Hitbox) && MathF.Abs(Enemy3D.GetZ(spore) - deeper) <= 1.35f
+                                    && new Enemy3DGlobalNPC().CanHitPlayer(spore, player, ref slot);
+                            }
+                        else
+                        {
+                            fired |= Main.projectile.Take(Main.maxProjectiles).Any(p => p.active && p.type == shot);
+                            hurt = player.statLife < Life;
+                        }
+                        farthest = MathF.Max(farthest, Vector3.Distance(Enemy3D.GetWorldBottom(npc), new Vector3(ax + 0.5f, -ay, Home)));
+                    }
+                    Main.GameMode = GameModeID.Normal;
+                    if (wall)
+                    {
+                        if (hurt)
+                            failures.Add($"{name}: hurt the player through a wall across the depth");
+                        continue;
+                    }
+                    if (!fired)
+                        failures.Add($"{name}: never attacked");
+                    else if (!hurt)
+                        failures.Add($"{name}: its attack never reached the player");
+                    if (npc.type != type)
+                        failures.Add($"{name}: turned into NPC {npc.type}");
+                    if (plant && farthest > 18f)
+                        failures.Add($"{name}: strayed {farthest:0} tiles from its anchor");
+                }
+        });
 
     public static void Run()
     {

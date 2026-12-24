@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -13,12 +14,8 @@ internal sealed class HorizonLod3D : IDisposable
 {
     internal readonly record struct Window(int Left, int Right, int Top, int Bottom)
     {
-        internal bool Draw(Strip s, Window liquid)
-        {
-            Window w = s.Kind is Layer.Water or Layer.Lake ? liquid : this;
-            return s.Right <= w.Left || s.Left >= w.Right ||
-                s.Kind != Layer.Ground && (s.Bottom <= w.Top || s.Top >= w.Bottom);
-        }
+        internal bool Outside(Strip s) => s.Right <= Left || s.Left >= Right ||
+            s.Bottom <= Top || s.Top >= Bottom;
     }
 
     private sealed class Page(int x, int end) : IDisposable
@@ -67,10 +64,14 @@ internal sealed class HorizonLod3D : IDisposable
         internal void Connect(Page p, int x, int tile, int d, Window near,
             Dictionary<(int,int), Renderer3D.Chunk> chunks)
         {
-            int stamp = 0;
+            int stamp = 0, outside = tile == x ? x/16-1 : x/16;
             for (int y = near.Top; y < near.Bottom; y += 32)
+            {
                 if (chunks.TryGetValue((tile/16,y/32),out var c))
                     stamp = unchecked(stamp * 31 + c.MeshSerial);
+                if (chunks.TryGetValue((outside,y/32),out var o))
+                    stamp = unchecked(stamp * 31 + o.MeshSerial);
+            }
             if (source == p?.Mesh && boundary == x && serial == stamp) return;
             boundary = x; serial = stamp; source = p?.Mesh; count = 0;
             if (source == null) return;
@@ -85,7 +86,8 @@ internal sealed class HorizonLod3D : IDisposable
                     if (y < 0 || !chunks.TryGetValue((tile/16,y/32),out var chunk) || chunk.Grid == null) continue;
                     int i = ((y-chunk.Padded.Y)*chunk.Padded.Width + tile-chunk.Padded.X)*d+z;
                     if (chunk.Grid[i] == 0 || chunk.Grid[i-chunk.Padded.Width*d] != 0) continue;
-                    if (a != -y || b != -y)
+                    // Detail on both sides of the border needs no skirt.
+                    if ((a != -y || b != -y) && !(chunks.TryGetValue((outside,y/32),out var far) && far.HasMesh))
                     {
                         ushort type = (ushort)(chunk.Grid[i]-1);
                         if (Snapshot.Decoration(type) || World3D.IsTree(type)) continue;
@@ -106,18 +108,23 @@ internal sealed class HorizonLod3D : IDisposable
             }
         }
 
+        internal IEnumerable<Vector3> Positions => vertices.Take(count).Select(v => v.Position);
+
         internal void Draw(GraphicsDevice gd)
         {
             if (count > 0) gd.DrawUserPrimitives(PrimitiveType.TriangleList,vertices,0,count/3);
         }
     }
 
-    // Streaming can finish strips out of order. Keep those detailed strips
-    // even before the contiguous range used by the joins reaches them.
+    // Columns whose surface bands are all meshed. Their contiguous run around the
+    // player is where the joins sit and where fog coverage is measured from.
     internal readonly HashSet<int> Detailed = new();
+
+    private Dictionary<(int,int), Renderer3D.Chunk> detail;
 
     internal void Connect(Dictionary<(int,int), Renderer3D.Chunk> chunks)
     {
+        detail = chunks;
         if (Near.Right <= Near.Left) return;
         pages.TryGetValue(Align(Near.Left-1),out var l);
         pages.TryGetValue(Align(Near.Right),out var r);
@@ -288,6 +295,20 @@ internal sealed class HorizonLod3D : IDisposable
     // Keep the captured state out of Pump's stationary fast path.
     private static Task<Mesh> Dispatch(Snapshot frozen) => Task.Run(() => Build(frozen));
 
+    // Liquid3D owns the water inside its window. Everything solid yields, cell by
+    // cell, to the detailed chunk meshed there, wherever the player is.
+    internal bool Shows(Strip strip, Window liquid) => strip.Kind is Layer.Water or Layer.Lake
+        ? liquid.Outside(strip)
+        : !(detail != null && detail.TryGetValue((strip.Left/CellWidth,strip.Top/CellHeight),out var chunk) && chunk.HasMesh);
+
+    internal IEnumerable<Mesh> Meshes
+    {
+        get { foreach (var p in pages.Values) if (p.Mesh != null) yield return p.Mesh; }
+    }
+
+    internal IEnumerable<Vector3> JoinVertices => Near.Left < Near.Right
+        ? west.Positions.Concat(east.Positions) : Enumerable.Empty<Vector3>();
+
     internal void Draw(GraphicsDevice gd, BasicEffect effect, Texture2D white, BoundingFrustum frustum)
     {
         var (l,r) = Liquid3D.CommittedX;
@@ -314,7 +335,7 @@ internal sealed class HorizonLod3D : IDisposable
                 int start = -1, count = 0;
                 foreach (var strip in p.Mesh.Strips)
                 {
-                    if (!Near.Draw(strip,liquid) || strip.Kind == Layer.Ground && Detailed.Contains(strip.Left)) continue;
+                    if (!Shows(strip,liquid)) continue;
                     if (count == 0)
                     {
                         gd.SetVertexBuffer(p.VB); gd.Indices = p.IB;

@@ -30,6 +30,7 @@ public static class Checks
         ("horizon-seam", HorizonChecks.Seam),
         ("horizon-ocean", HorizonChecks.Ocean),
         ("horizon-island", HorizonChecks.Island),
+        ("horizon-overlap", HorizonChecks.Overlap),
         ("horizon-dungeon", HorizonChecks.Dungeon),
         ("horizon-cache", HorizonChecks.Cache),
         ("bench-horizon", HorizonChecks.Bench),

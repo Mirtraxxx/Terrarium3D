@@ -11,6 +11,9 @@ namespace Terrarium3D;
 internal static class HorizonGeometry3D
 {
     internal const int Width = 64, Radius = 864;
+    // Renderer3D's chunk size: the unit detailed geometry appears in.
+    internal const int CellWidth = 16, CellHeight = 32;
+    private static readonly Color Underside = new(163, 177, 205);
     internal static readonly Color Blue = new(43, 111, 177);
     internal enum Layer { Ground, Water, Island, Lake }
     internal readonly record struct Strip(int Left, int Right, int Top, int Bottom, Layer Kind, int Start, int Count);
@@ -140,6 +143,7 @@ internal static class HorizonGeometry3D
         internal int[] Indices = ArrayPool<int>.Shared.Rent(6144);
         internal int V, I;
         internal readonly List<Strip> Strips = new();
+        private readonly List<(int Band, int A, int B, int C)> cells = new();
         // Five possible 16-tile handoffs per page. Interpolate the actual
         // triangle edge at each voxel boundary for the two live seam strips.
         internal readonly float[] Edges = ArrayPool<float>.Shared.Rent(5 * 121);
@@ -178,6 +182,68 @@ internal static class HorizonGeometry3D
         {
             if (I > start) Strips.Add(new(x, end, top, bottom, layer, start, I - start));
         }
+        // One strip per chunk cell, so Draw can yield each to the detailed chunk there.
+        internal void EndCells(int start, int x, int end, Layer layer)
+        {
+            if (I == start) return;
+            cells.Clear();
+            for (int i = start; i < I; i += 3)
+            {
+                int a = Indices[i], b = Indices[i+1], c = Indices[i+2];
+                float ya = Vertices[a].Position.Y, yb = Vertices[b].Position.Y, yc = Vertices[c].Position.Y;
+                float top = -Math.Max(ya, Math.Max(yb, yc)), bottom = -Math.Min(ya, Math.Min(yb, yc));
+                // A flat face on a border goes with its solid: below it, or above an underside.
+                int first = (int)MathF.Floor((top == bottom && Vertices[a].Color == Underside ? top - .5f : top) / CellHeight);
+                int last = Math.Max(first, (int)MathF.Ceiling(bottom / CellHeight) - 1);
+                if (first == last) cells.Add((first, a, b, c));
+                else for (int band = first; band <= last; band++) Clip(a, b, c, band);
+            }
+            cells.Sort(static (a, b) => a.Band.CompareTo(b.Band));
+            I = start;
+            int from = start, current = cells[0].Band;
+            foreach (var t in cells)
+            {
+                if (t.Band != current)
+                {
+                    End(from, x, end, layer, current * CellHeight, (current + 1) * CellHeight);
+                    from = I; current = t.Band;
+                }
+                if (I + 3 > Indices.Length) Grow(ref Indices);
+                Indices[I++] = t.A; Indices[I++] = t.B; Indices[I++] = t.C;
+            }
+            End(from, x, end, layer, current * CellHeight, (current + 1) * CellHeight);
+        }
+
+        // Keeps the part of a triangle inside one band of tiles.
+        private void Clip(int a, int b, int c, int band)
+        {
+            Span<Vector3> source = stackalloc Vector3[] { Vertices[a].Position, Vertices[b].Position, Vertices[c].Position };
+            Span<Vector3> upper = stackalloc Vector3[4], both = stackalloc Vector3[5];
+            int n = Half(source, upper, -band * CellHeight, true);
+            n = Half(upper[..n], both, -(band + 1) * CellHeight, false);
+            if (n < 3) return;
+            Color color = Vertices[a].Color;
+            while (V + n > Vertices.Length) Grow(ref Vertices);
+            int first = V;
+            for (int i = 0; i < n; i++) Vertices[V++] = new(both[i], color, default);
+            for (int i = 1; i + 1 < n; i++)
+                if (Vector3.Cross(both[i] - both[0], both[i+1] - both[0]).LengthSquared() > 1e-6f)
+                    cells.Add((band, first, first + i, first + i + 1));
+        }
+
+        private static int Half(ReadOnlySpan<Vector3> from, Span<Vector3> to, float y, bool below)
+        {
+            int n = 0;
+            for (int i = 0; i < from.Length; i++)
+            {
+                Vector3 p = from[i], q = from[(i + 1) % from.Length];
+                bool keep = below ? p.Y <= y : p.Y >= y, next = below ? q.Y <= y : q.Y >= y;
+                if (keep) to[n++] = p;
+                if (keep != next && p.Y != y && q.Y != y)
+                    to[n++] = Vector3.Lerp(p, q, (y - p.Y) / (q.Y - p.Y)) with { Y = y };
+            }
+            return n;
+        }
         internal void Box(int x, int end, int z, int back, float top, float bottom, Color color,
             bool underside = false, bool left = true, bool right = true)
         {
@@ -189,7 +255,7 @@ internal static class HorizonGeometry3D
             Quad(a,b,b+h,a+h,new Color(rgb * .72f)); Quad(c,d,d+h,c+h,new Color(rgb * .62f));
             if (right) Quad(b,c,c+h,b+h,new Color(rgb * .80f));
             if (left) Quad(d,a,a+h,d+h,new Color(rgb * .66f));
-            if (underside) Quad(a+h,b+h,c+h,d+h,new Color(163,177,205));
+            if (underside) Quad(a+h,b+h,c+h,d+h,Underside);
         }
     }
 
@@ -258,7 +324,7 @@ internal static class HorizonGeometry3D
                 }
                 x = r;
             }
-            m.End(start,a,b,Layer.Ground);
+            m.EndCells(start,a,b,Layer.Ground);
         }
         for (int x = s.Left; x <= s.Right; x += 16)
         {
@@ -300,7 +366,7 @@ internal static class HorizonGeometry3D
             int end = Math.Min(p.X+4,s.Right);
             m.Box(p.X,end,p.Z,back,p.Top,p.Bottom,Palette(p.Type),true);
             if (p.House > 0) m.Box(p.X,end,p.Z,back,p.House,p.Top,Palette(TileID.Sunplate));
-            m.End(start,p.X,end,Layer.Island,p.House > 0 ? p.House : p.Top,p.Bottom);
+            m.EndCells(start,p.X,end,Layer.Island);
         }
         foreach (var p in s.Islands)
         {

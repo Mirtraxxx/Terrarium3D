@@ -60,7 +60,7 @@ public static class RendererChecks
         return renderer;
     }
 
-    private static void Fresh()
+    internal static void Fresh()
     {
         SyntheticWorld.Build();
         if (typeof(Terraria.ObjectData.TileObjectData).GetField("_data", Any).GetValue(null) == null)

@@ -442,35 +442,6 @@ public static partial class Enemy3D
         return 6;
     }
 
-    // An arm's two bones as pictures, each turned to the camera about its length.
-    internal static int ArmQuads(NPC hand, Vector3 right, Vector3 eye, int width, int height, Color shade,
-        VertexPositionColorTexture[] into)
-    {
-        if (hand.type != NPCID.SkeletronHand && !IsPrimeArm(hand))
-            return 0;
-        NPC head = Main.npc[(int)hand.ai[1]];
-        if (!head.active)
-            return 0;
-        Span<(Vector3 Middle, Vector3 Along)> bones = stackalloc (Vector3, Vector3)[2];
-        ArmBones(hand, head, Vector3.Zero, bones);
-        int count = 0;
-        foreach ((Vector3 middle, Vector3 along) in bones)
-        {
-            Vector3 toEye = Vector3.Normalize(eye - middle);
-            Vector3 across = Vector3.Cross(along, toEye);
-            across = (across.LengthSquared() > 0.0001f ? Vector3.Normalize(across) : right) * (width / 32f);
-            Vector3 half = along * (height / 32f);
-            Vector3 at = middle - toEye * 0.06f; // behind the hand sprite
-            into[count++] = new(at - half - across, shade, new Vector2(0f, 0f));
-            into[count++] = new(at - half + across, shade, new Vector2(1f, 0f));
-            into[count++] = new(at + half + across, shade, new Vector2(1f, 1f));
-            into[count++] = into[count - 4];
-            into[count++] = into[count - 3];
-            into[count++] = new(at + half - across, shade, new Vector2(0f, 1f));
-        }
-        return count;
-    }
-
     private static void Draw(GraphicsDevice gd, AlphaTestEffect effect, Texture2D tex, int vertices)
     {
         if (vertices == 0)

@@ -9,7 +9,7 @@ namespace Terrarium3D.Tests;
 public static class VoxelChecks
 {
     // Every edge of a closed body is shared by an even number of faces.
-    private static void Closed(string name, Enemy3D.Part part)
+    internal static void Closed(string name, Enemy3D.Part part)
     {
         Checks.Assert(part != null, $"{name} has no blocks");
         Checks.Assert(part.Indices.All(i => i >= 0 && i < part.Vertices.Length) && part.Indices.Length == part.Vertices.Length / 4 * 6, $"{name}: wrong indices");
@@ -29,7 +29,7 @@ public static class VoxelChecks
         var px = new Color[width * 2 * height * 2];
         for (int i = 0; i < px.Length; i++)
             px[i] = at(i % (width * 2) / 2, i / (width * 2) / 2);
-        return new Enemy3D.Dots(px, width * 2, height * 2);
+        return new Enemy3D.Dots(px, new Rectangle(0, 0, width * 2, height * 2), width * 2, height * 2);
     }
 
     public static void Run()
@@ -42,7 +42,7 @@ public static class VoxelChecks
             if (dx > half) return default;
             return y is > 15 and < 24 && dx is > 5f and < 14f || y == 39 && dx < 9f ? pit : bone;
         });
-        Enemy3D.Part[] head = Enemy3D.BuildSkull(face);
+        Enemy3D.Part[] head = Enemy3D.BuildSkull(face, Enemy3D.SkeletronFace);
         Closed("the skull", head[0]);
         Closed("the jaw", head[1]);
         var skull = head[0].Vertices;
@@ -78,7 +78,7 @@ public static class VoxelChecks
             Checks.Assert(Tip(f, 0.7f).Y > Tip(f, 0f).Y + 5f && Tip(f, 0.7f).Z < -4f, $"finger {f} does not close: {Tip(f, 0f)} to {Tip(f, 0.7f)}");
 
         Closed("the arm", Enemy3D.BuildArm(Draw(13, 49, (x, y) => x is 5 or 6 or 7 && y is > 10 and < 40 ? default : bone))[0]);
-        Checks.Assert(Enemy3D.BuildSkull(palm) == null && Enemy3D.BuildHand(face) == null && Enemy3D.BuildArm(face) == null, "a sprite of another size is taken for vanilla's");
+        Checks.Assert(Enemy3D.BuildHand(face) == null && Enemy3D.BuildArm(face) == null, "a sprite of another size is taken for vanilla's");
 
         // Upright it stands as the sprite does for whoever it looks at; no way of pointing breaks it.
         Vector3 ahead = Vector3.Backward;

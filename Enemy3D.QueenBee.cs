@@ -163,7 +163,7 @@ public static partial class Enemy3D
         Rectangle frame, Vector3 right, Color shade)
     {
         Vector3 eye = Matrix.Invert(effect.View).Translation;
-        int count = HiveQuad(npc, right, eye, frame, tex.Width, tex.Height, shade, Quads);
+        int count = HiveQuad(npc, right, npc.type == NPCID.QueenBee ? LevelWith(eye, npc) : eye, frame, tex.Width, tex.Height, shade, Quads);
         if (npc.type != NPCID.QueenBee)
         {
             Draw(gd, effect, tex, count);
@@ -173,6 +173,6 @@ public static partial class Enemy3D
         // Charging she is seen from the side, hovering from the front.
         Vector3 shown = frame.Y >= frame.Height * 4 ? Outward(Quads, eye) : LooksRight[npc.whoAmI] ? right : -right;
         TurnQuads(Quads, count, GetWorldCenter(npc), shown, Ahead(npc));
-        DrawSolid(gd, effect, tex, count);
+        DrawSolid(gd, effect, tex, count, frame.Y >= frame.Height * 4 ? BeeFront : BeeSide);
     }
 }

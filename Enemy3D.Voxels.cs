@@ -4,7 +4,6 @@ using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria;
-using Terraria.GameContent;
 
 namespace Terrarium3D;
 
@@ -12,24 +11,32 @@ namespace Terrarium3D;
 // what it never shows is made up from its colors. A model is a few parts that move on joints.
 public static partial class Enemy3D
 {
-    // Blocks as in the sprite: x to the right, y down, z out of the picture. Clear ones are air.
+    // One block's color: a dot of the sprite, so that its glow and its dyes stay on it. Without light it is air.
+    internal readonly record struct Cell(short X, short Y, byte Light)
+    {
+        public bool Full => Light > 0;
+        public Cell Dim(float by) => this with { Light = (byte)Math.Clamp(Light * by, 1f, 255f) };
+    }
+
+    // Blocks as in the sprite: x to the right, y down, z out of the picture.
     internal sealed class Blocks(int width, int height, int depth)
     {
         public readonly int Width = width, Height = height, Depth = depth;
-        private readonly Color[] _cells = new Color[width * height * depth];
+        private readonly Cell[] _cells = new Cell[width * height * depth];
 
-        public Color this[int x, int y, int z]
+        public Cell this[int x, int y, int z]
         {
             get => Inside(x, y, z) ? _cells[(z * Height + y) * Width + x] : default;
             set { if (Inside(x, y, z)) _cells[(z * Height + y) * Width + x] = value; }
         }
 
-        public bool Full(int x, int y, int z) => this[x, y, z].A > 0;
+        public bool Full(int x, int y, int z) => this[x, y, z].Full;
         private bool Inside(int x, int y, int z) => x >= 0 && y >= 0 && z >= 0 && x < Width && y < Height && z < Depth;
     }
 
     internal sealed class Part
     {
+        public float Dot; // px
         public Vector3 Joint; // in the sprite's dots, y down
         public VertexPositionColorTexture[] Vertices; // in dots from the joint, y up
         public int[] Indices;
@@ -37,54 +44,91 @@ public static partial class Enemy3D
         public IndexBuffer IndexBuffer;
     }
 
-    // One frame of a sprite, a color for each dot.
+    // One frame of a sprite in dots of `Step` px.
     internal sealed class Dots
     {
-        public readonly int Width, Height;
+        public readonly int Width, Height, Step;
         private readonly Color[] _colors;
+        private readonly Rectangle _frame;
+        private readonly float _sheetWidth, _sheetHeight;
 
-        public Dots(Color[] pixels, int width, int height)
+        public Dots(Color[] pixels, Rectangle frame, int sheetWidth, int sheetHeight, int step = Texel)
         {
-            Width = width / Texel;
-            Height = height / Texel;
+            (Step, _frame, _sheetWidth, _sheetHeight) = (step, frame, sheetWidth, sheetHeight);
+            Width = (frame.Width + step - 1) / step;
+            Height = (frame.Height + step - 1) / step;
             _colors = new Color[Width * Height];
             for (int y = 0; y < Height; y++)
                 for (int x = 0; x < Width; x++)
-                    _colors[y * Width + x] = pixels[y * Texel * width + x * Texel];
+                    _colors[y * Width + x] = pixels[Spot(y, frame.Height) * frame.Width + Spot(x, frame.Width)];
         }
 
+        // The px of a dot that stands for it.
+        private int Spot(int at, int size) => Math.Min(at * Step + Step / 2, size - 1);
+
+        // Where the frame is in its sheet, in dots: a cell may show one of another frame.
+        public Point Corner => new(_frame.X / Step, _frame.Y / Step);
+
+        public Vector2 Texture(Cell c) => new((_frame.X + (c.X < Width ? Math.Min(c.X * Step + Step / 2, _frame.Width - 1) : c.X * Step + Step / 2) + 0.5f) / _sheetWidth,
+            (_frame.Y + c.Y * Step + Step / 2 + 0.5f) / _sheetHeight);
+
         public Color this[int x, int y] => x < 0 || y < 0 || x >= Width || y >= Height ? default : _colors[y * Width + x];
-        public bool Full(int x, int y) => this[x, y].A > 127;
+        public bool Full(int x, int y) => this[x, y].A > 0;
         public static int Light(Color c) => c.R + c.G + c.B;
+        public static Cell At(int x, int y) => new((short)x, (short)y, 255);
 
         // The dark line round the picture: a line in 2D, but a stripe over a body's side.
         private bool Outline(int x, int y)
-            => Light(this[x, y]) < 144 && !(Full(x - 1, y) && Full(x + 1, y) && Full(x, y - 1) && Full(x, y + 1)
+            => Light(this[x, y]) < 200 && !(Full(x - 1, y) && Full(x + 1, y) && Full(x, y - 1) && Full(x, y + 1)
                 && Full(x - 1, y - 1) && Full(x + 1, y - 1) && Full(x - 1, y + 1) && Full(x + 1, y + 1));
 
-        // The color at a dot, or beside it toward `middle` where the outline is.
-        public Color Inner(int x, int y, float middle)
+        // The dot, or the nearest one toward the middle where the outline is.
+        public Cell Inner(int x, int y, float middle)
         {
-            int way = x + 0.5f < middle ? 1 : -1;
+            int way = x + 0.5f < middle ? 1 : -1, down = y * 2 < Height ? 1 : -1;
             for (int i = 0; i < 4; i++)
                 if (Full(x + i * way, y) && !Outline(x + i * way, y))
-                    return this[x + i * way, y];
-            return Full(x, y) ? this[x, y] : this[(int)middle, y];
+                    return At(x + i * way, y);
+            for (int i = 1; i < 4; i++)
+                if (Full(x, y + i * down) && !Outline(x, y + i * down))
+                    return At(x, y + i * down);
+            return At(Full(x, y) ? x : (int)middle, y);
         }
 
-        // Its colors from dark to light, for what it does not show.
-        public Color[] Tones(int fromY, int darkest)
+        // Its dots from dark to light, to color what it does not show.
+        public Cell[] Tones(int darkest, bool gray = false)
         {
-            var found = new List<Color>();
-            for (int y = fromY; y < Height; y++)
+            var found = new List<Cell>();
+            for (int y = 0; y < Height; y++)
                 for (int x = 0; x < Width; x++)
-                    if (Full(x, y) && Light(this[x, y]) >= darkest)
-                        found.Add(this[x, y]);
-            return found.Count == 0 ? [Color.Gray] : found.OrderBy(Light).ToArray();
+                    if (Full(x, y) && Light(this[x, y]) >= darkest && !(gray && this[x, y].R > this[x, y].G * 1.3f))
+                        found.Add(At(x, y));
+            return found.Count == 0 ? [At(0, 0)] : found.OrderBy(c => Light(this[c.X, c.Y])).ToArray();
+        }
+
+        // Lying on its side, its left end down. `Upright` undoes it.
+        public Dots Lying()
+        {
+            var turned = new Color[_colors.Length];
+            for (int y = 0; y < Height; y++)
+                for (int x = 0; x < Width; x++)
+                    turned[(Width - 1 - x) * Height + y] = this[x, y];
+            return new Dots(turned, new Rectangle(0, 0, Height, Width), 1, 1, 1);
+        }
+
+        public static Blocks Upright(Blocks b)
+        {
+            var up = new Blocks(b.Height, b.Width, b.Depth);
+            for (int z = 0; z < b.Depth; z++)
+                for (int y = 0; y < b.Height; y++)
+                    for (int x = 0; x < b.Width; x++)
+                        if (b[x, y, z] is { Full: true } c)
+                            up[b.Height - 1 - y, x, z] = new Cell((short)(b.Height - 1 - c.Y), c.X, c.Light);
+            return up;
         }
     }
 
-    private static Color Tone(Color[] tones, float light)
+    private static Cell Tone(Cell[] tones, float light)
         => tones[(int)(Math.Clamp(light, 0f, 0.999f) * tones.Length)];
 
     // -1 to 1, the same for blocks that are close together.
@@ -95,40 +139,13 @@ public static partial class Enemy3D
         return (h >> 16 & 255) / 127.5f - 1f;
     }
 
-    private static Color Dim(Color c, float light) => new((int)(c.R * light), (int)(c.G * light), (int)(c.B * light), 255);
-
-    // The picture's dots that `of` picks, each row as deep as it is wide.
-    internal static Blocks Turned(Dots dots, Func<int, int, bool> of, float deepest)
-    {
-        int depth = (int)MathF.Ceiling(deepest) * 2;
-        var blocks = new Blocks(dots.Width, dots.Height, depth);
-        for (int y = 0; y < dots.Height; y++)
-            for (int x = 0, end; x < dots.Width; x = end)
-            {
-                end = x + 1;
-                if (!dots.Full(x, y) || !of(x, y))
-                    continue;
-                while (dots.Full(end, y) && of(end, y))
-                    end++;
-                float middle = (x + end) / 2f, half = (end - x) / 2f, deep = MathF.Min(half, deepest);
-                for (int i = x; i < end; i++)
-                    for (int z = 0; z < depth; z++)
-                    {
-                        float across = (i + 0.5f - middle) / half, along = (z + 0.5f - depth / 2f) / deep;
-                        if (across * across + along * along <= 1.1f)
-                            blocks[i, y, z] = dots.Inner(i, y, middle);
-                    }
-            }
-        return blocks;
-    }
-
     private static readonly (int X, int Y, int Z, float Light)[] Faces =
     {
         (0, -1, 0, 1f), (0, 1, 0, 0.62f), (0, 0, 1, 0.96f), (0, 0, -1, 0.84f), (1, 0, 0, 0.86f), (-1, 0, 0, 0.86f),
     };
 
     // The faces that touch air, darker in corners. Null when all is air.
-    internal static Part Build(Blocks b, Vector3 joint)
+    internal static Part Build(Blocks b, Dots dots, Vector3 joint)
     {
         var vertices = new List<VertexPositionColorTexture>();
         var indices = new List<int>();
@@ -138,9 +155,10 @@ public static partial class Enemy3D
             for (int y = 0; y < b.Height; y++)
                 for (int x = 0; x < b.Width; x++)
                 {
-                    Color color = b[x, y, z];
-                    if (color.A == 0)
+                    Cell cell = b[x, y, z];
+                    if (!cell.Full)
                         continue;
+                    Vector2 texture = dots.Texture(cell);
                     foreach ((int nx, int ny, int nz, float light) in Faces)
                     {
                         int ax = x + nx, ay = y + ny, az = z + nz;
@@ -161,18 +179,21 @@ public static partial class Enemy3D
                         }
                         int first = vertices.Count;
                         for (int i = 0; i < 4; i++)
-                            vertices.Add(new(corner[i], Dim(color, light * open[i]), new Vector2(0.5f, 0.5f)));
+                        {
+                            float shade = cell.Light / 255f * light * open[i];
+                            vertices.Add(new(corner[i], new Color(shade, shade, shade, 1f), texture));
+                        }
                         int turn = open[0] + open[2] < open[1] + open[3] ? 1 : 0; // split along the lighter corners
                         foreach (int i in (ReadOnlySpan<int>)[0, 1, 2, 0, 2, 3])
                             indices.Add(first + (i + turn) % 4);
                     }
                 }
-        return vertices.Count == 0 ? null : new Part { Joint = joint, Vertices = vertices.ToArray(), Indices = indices.ToArray() };
+        return vertices.Count == 0 ? null : new Part { Dot = dots.Step, Joint = joint, Vertices = vertices.ToArray(), Indices = indices.ToArray() };
     }
 
-    private static readonly Dictionary<(Texture2D, Rectangle), Part[]> Models = new();
+    private static readonly Dictionary<(Texture2D, Rectangle, Delegate), Part[]> Models = new();
 
-    private static void DisposeModels()
+    internal static void DisposeModels()
     {
         foreach (Part[] model in Models.Values)
             foreach (Part part in model ?? [])
@@ -183,21 +204,21 @@ public static partial class Enemy3D
         Models.Clear();
     }
 
-    // Null when the texture is not laid out as `build` expects: then it is drawn as a blown up sprite.
-    private static Part[] ModelOf(GraphicsDevice gd, Texture2D texture, Rectangle frame, Func<Func<Rectangle, Dots>, Part[]> build)
+    // Made once for each frame, from the texture in use (resource packs too). Null when it is not laid
+    // out as `build` expects or is not there.
+    private static Part[] ModelOf(GraphicsDevice gd, Texture2D texture, Rectangle frame, Func<Dots, Part[]> build, int step = Texel)
     {
-        if (Models.TryGetValue((texture, frame), out Part[] model))
+        if (Models.TryGetValue((texture, frame, build), out Part[] model))
             return model;
-        if (Models.Count > 100) // textures were reloaded over and over
+        if (Models.Count > 300) // textures were reloaded over and over
             DisposeModels();
         try
         {
-            model = build(from =>
-            {
-                var pixels = new Color[from.Width * from.Height];
-                texture.GetData(0, from, pixels, 0, pixels.Length);
-                return new Dots(pixels, from.Width, from.Height);
-            });
+            var pixels = new Color[frame.Width * frame.Height];
+            texture.GetData(0, frame, pixels, 0, pixels.Length);
+            while (frame.Width / step * (frame.Height / step) > 26000) // the largest are built of larger blocks
+                step += Texel;
+            model = build(new Dots(pixels, frame, texture.Width, texture.Height, step));
             foreach (Part part in model ?? [])
             {
                 part.VertexBuffer = new VertexBuffer(gd, VertexPositionColorTexture.VertexDeclaration, part.Vertices.Length, BufferUsage.WriteOnly);
@@ -208,26 +229,28 @@ public static partial class Enemy3D
             }
         }
         catch { model = null; }
-        return Models[(texture, frame)] = model;
+        return Models[(texture, frame, build)] = model;
     }
 
     private static readonly BlendState Unseen = new() { ColorWriteChannels = ColorWriteChannels.None };
 
-    // The parts at `at`, from dots to the world.
-    private static void DrawModel(GraphicsDevice gd, AlphaTestEffect effect, Part[] model, ReadOnlySpan<Matrix> at, Vector3 middle, float radius, Color shade)
+    // The parts at `at`, from dots to the world. `lights` is a sheet laid out as `tex` that shines on
+    // them by day as by night, and through a body that has faded out; `skin` is shown instead of `tex`.
+    private static void DrawModel(GraphicsDevice gd, AlphaTestEffect effect, Texture2D tex, Part[] model, ReadOnlySpan<Matrix> at, float distance,
+        Color shade, Texture2D lights = null, Color? shine = null, Texture2D skin = null)
     {
-        Vector3 eye = Matrix.Invert(effect.View).Translation;
-        shade *= Clearness(eye, TerrariumSystem.Player.Position, MathF.Max(0f, Vector3.Distance(eye, middle) - radius));
-        if (shade.A == 0)
-            return;
+        float clear = Clearness(Matrix.Invert(effect.View).Translation, TerrariumSystem.Player.Position, MathF.Max(0f, distance));
+        shade *= clear;
         Matrix outer = effect.World;
-        effect.Texture = TextureAssets.MagicPixel.Value;
-        effect.DiffuseColor = new Vector3(shade.R, shade.G, shade.B) / shade.A; // colors carry their alpha
-        effect.Alpha = shade.A / 255f;
-        void Show(ReadOnlySpan<Matrix> at)
+        void Show(ReadOnlySpan<Matrix> at, Texture2D sheet, Color color)
         {
+            effect.Texture = sheet;
+            effect.DiffuseColor = new Vector3(color.R, color.G, color.B) / Math.Max((byte)1, color.A); // colors carry their alpha
+            effect.Alpha = color.A / 255f;
             for (int i = 0; i < model.Length; i++)
             {
+                if (model[i] == null)
+                    continue;
                 effect.World = at[i] * outer;
                 gd.SetVertexBuffer(model[i].VertexBuffer);
                 gd.Indices = model[i].IndexBuffer;
@@ -238,14 +261,20 @@ public static partial class Enemy3D
                 }
             }
         }
-        if (shade.A < 255) // seen through: its nearest faces only, or all of them would add up
+        if (shade.A is > 0 and < 255) // seen through: its nearest faces only, or all of them would add up
         {
-            BlendState before = gd.BlendState;
+            BlendState blend = gd.BlendState;
+            DepthStencilState depth = gd.DepthStencilState;
             gd.BlendState = Unseen;
-            Show(at);
-            gd.BlendState = before;
+            gd.DepthStencilState = DepthStencilState.Default;
+            Show(at, skin ?? tex, shade);
+            gd.BlendState = blend;
+            gd.DepthStencilState = depth;
         }
-        Show(at);
+        if (shade.A > 0)
+            Show(at, skin ?? tex, shade);
+        if (lights != null && lights.Width == tex.Width && lights.Height == tex.Height && (shine ?? Color.White) * clear is { A: > 0 } bright)
+            Show(at, lights, bright);
         effect.World = outer;
         effect.DiffuseColor = Vector3.One;
         effect.Alpha = 1f;

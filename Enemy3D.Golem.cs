@@ -185,13 +185,6 @@ public static partial class Enemy3D
         }
     }
 
-    // The attached head's pictures: the front, from behind too, and its two sides.
-    internal static int HeadPose(Vector3 faces, Vector3 toEye, Vector3 right)
-    {
-        float front = Vector3.Dot(faces, toEye) / MathF.Max(Flat(toEye), 0.01f);
-        return MathF.Abs(front) > 0.6f ? 0 : Vector3.Dot(faces, right) > 0f ? 2 : 4;
-    }
-
     public static void DrawGolem(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex, Rectangle frame, Vector3 right, Color shade)
     {
         Vector3 eye = Matrix.Invert(effect.View).Translation, center = GetWorldCenter(npc);
@@ -203,22 +196,22 @@ public static partial class Enemy3D
         int tall = tex.Height / Main.npcFrameCount[npc.type], pose = frame.Y / tall;
         Vector3 faces = Ahead(npc);
         if (npc.type == NPCID.GolemHead)
-            pose = pose % 2 + HeadPose(faces, eye - center, right);
+            pose %= 2; // the others show its sides
         frame = new Rectangle(0, pose * tall, tex.Width, tall);
         float scale = npc.scale / 32f;
         Vector3 middle = GetWorldBottom(npc) + Vector3.Up * (tall * scale - 0.25f);
-        Upright(middle, right, eye, frame, tex.Width, tex.Height, scale, 0f, shade, Quads);
+        eye = LevelWith(eye, npc);
+        Upright(middle, right, eye with { Y = middle.Y }, frame, tex.Width, tex.Height, scale, 0f, shade, Quads);
         Lift(6);
-        if (npc.type != NPCID.GolemHead || pose < 2)
-            TurnQuads(Quads, 6, center, Outward(Quads, eye), faces);
+        TurnQuads(Quads, 6, center, Outward(Quads, eye), faces);
         Texture2D lights = Main.getGoodWorld || npc.alpha > 0 ? null
             : npc.type == NPCID.Golem ? TextureAssets.Golem[3] is { IsLoaded: true, Value: var body } ? body : null : LightsOf(gd, npc, tex);
         var shine = new Color(Main.mouseTextColor, Main.mouseTextColor, Main.mouseTextColor);
-        DrawSolid(gd, effect, tex, 6, lights: lights, shine: shine);
+        DrawSolid(gd, effect, tex, 6, npc.type == NPCID.Golem ? Stone : StoneHead, lights: lights, shine: shine);
         if (npc.type != NPCID.GolemHeadFree || Main.getGoodWorld || TextureAssets.Extra[ExtrasID.GolemLights4] is not { IsLoaded: true, Value: var fire })
             return;
         var flame = new Rectangle(0, ((int)npc.frameCounter / 4 * 2 + pose) % 8 * (fire.Height / 8), fire.Width, fire.Height / 8);
-        Upright(middle, right, eye, flame, fire.Width, fire.Height, scale, 0f, shine, Quads);
+        Upright(middle, right, eye with { Y = middle.Y }, flame, fire.Width, fire.Height, scale, 0f, shine, Quads);
         TurnQuads(Quads, 6, center, Outward(Quads, eye), faces);
         DrawSolid(gd, effect, fire, 6);
     }
@@ -241,14 +234,12 @@ public static partial class Enemy3D
         }
         if (points == Vector3.Zero)
             points = Vector3.UnitX;
-        Vector3 up = Vector3.Cross(points, eye - center);
-        up = up.LengthSquared() > 1e-3f ? Vector3.Normalize(up) : Vector3.Up;
-        if (up.Y < 0f)
-            up = -up;
+        Vector3 up = Vector3.Up - points * points.Y;
+        up = up.LengthSquared() > 1e-3f ? Vector3.Normalize(up) : Vector3.UnitX;
         void Put(Vector3 at, float scale, Color color)
             => Picture(at, points * ((left ? -1f : 1f) * tex.Width * scale / 32f), up * (tex.Height * scale / 32f), tex.Bounds, tex.Width, tex.Height, color, Quads);
         Put(center, npc.scale, shade);
-        DrawSolid(gd, effect, tex, 6);
+        DrawSolid(gd, effect, tex, 6, StoneFist);
         if (npc.ai[0] is not (1f or 2f))
             return;
         CompareFunction test = effect.AlphaFunction;

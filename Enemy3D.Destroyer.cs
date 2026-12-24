@@ -142,8 +142,6 @@ public static partial class Enemy3D
         Rectangle frame, Vector3 right, Color shade)
     {
         int kind = npc.type - NPCID.TheDestroyer;
-        // The body has a second picture, without the probe it carried.
-        DrawWorm(gd, effect, npc, tex, OutlineOf(tex, frame, kind == 1 && frame.Y > 0 ? 6 : 3 + kind), frame, right, shade,
-            kind < TextureAssets.Dest.Length ? TextureAssets.Dest[kind] : null);
+        DrawWorm(gd, effect, npc, tex, frame, shade, kind < TextureAssets.Dest.Length ? TextureAssets.Dest[kind] : null);
     }
 }

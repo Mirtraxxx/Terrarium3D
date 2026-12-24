@@ -453,12 +453,12 @@ public static partial class Enemy3D
                 Vector2 from = Shoulder * new Vector2(way, 1f), to = OnChest(GetWorldCenter(hand), npc, aside) + Wrist;
                 Pose(back + aside * (from.X / 16f) - Vector3.Up * (from.Y / 16f), aside, arm, arm.Bounds,
                     Mirror(new Vector2(76f, 66f), arm, other), Bend(from, to, way), other, shade);
-                DrawSolid(gd, effect, arm, 6, depth: 0.6f);
+                DrawSolid(gd, effect, arm, 6, Half);
             }
         if (ChestOf(gd) is { } chest)
         {
             Pose(back, aside, chest, chest.Bounds, new Vector2(chest.Width / 2f, 278f), 0f, false, shade);
-            DrawSolid(gd, effect, chest, 6, depth: 0.5f);
+            DrawSolid(gd, effect, chest, 6, Half);
         }
         if (Layer(ExtrasID.MoonLordCoreMoss) is { } moss)
         {
@@ -516,20 +516,20 @@ public static partial class Enemy3D
             if (Layer(ExtrasID.MoonLordHandMouth) is { } maw)
             {
                 Pose(center, aside, maw, Strip(maw, 4, (int)npc.ai[1] / 8), new Vector2(maw.Width / 2f, maw.Height / 8f), npc.rotation, flip, shade);
-                DrawSolid(gd, effect, maw, 6, depth: 0.4f);
+                DrawSolid(gd, effect, maw, 6, Thin);
             }
             return;
         }
         if (Layer(white) is not { } ball || Layer(ExtrasID.MoonLordEye) is not { } pupil)
             return;
         Pose(center, aside, ball, ball.Bounds, Mirror(origin, ball, flip), npc.rotation, flip, shade);
-        DrawSolid(gd, effect, ball, 6, depth: 0.5f);
+        DrawSolid(gd, effect, ball, 6, Half);
         (float sin, float cos) = MathF.SinCos(npc.localAI[0]);
         if (npc.type == NPCID.MoonLordHead && npc.ai[0] == 1f) // along its ray, as one sees that from in front
             cos *= Vector3.Dot(States[npc.whoAmI].DashDir, aside);
         off += Utils.Vector2FromElipse(new Vector2(cos, sin), reach * npc.localAI[1]);
         Pose(center + faces * 0.45f + (aside * off.X - Vector3.Up * off.Y) / 16f, aside, pupil, pupil.Bounds, pupil.Size() / 2f, npc.rotation, false, shade);
-        DrawSolid(gd, effect, pupil, 6, depth: 0.4f);
+        DrawSolid(gd, effect, pupil, 6, Pupil);
     }
 
     private static void DrawMoonHand(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, NPC core, Texture2D tex, Rectangle frame, Vector3 center,
@@ -542,12 +542,12 @@ public static partial class Enemy3D
             Vector2 from = OnChest(center, core, aside) + Wrist;
             Pose(center - Vector3.Up * (Wrist.Y / 16f) - faces * 1.5f, aside, arm, arm.Bounds, Mirror(new Vector2(60f, 30f), arm, other),
                 Bend(from, Shoulder * new Vector2(way, 1f), -way), other, shade);
-            DrawSolid(gd, effect, arm, 6, depth: 0.7f);
+            DrawSolid(gd, effect, arm, 6, Half);
         }
         DrawSocket(gd, effect, npc, center, faces, aside, ExtrasID.MoonLordEyeWhiteHand, new Vector2(26f, 42f), new Vector2(30f, 66f),
             new Vector2(-way, 3f), other, shade);
         Pose(center, aside, tex, frame, Mirror(new Vector2(120f, 180f), tex, other), 0f, other, shade);
-        DrawSolid(gd, effect, tex, 6, depth: 0.6f);
+        DrawSolid(gd, effect, tex, 6, Half);
     }
 
     private static void DrawMoonHead(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex, Vector3 center, Vector3 faces, Vector3 aside, Color shade)
@@ -555,7 +555,7 @@ public static partial class Enemy3D
         DrawSocket(gd, effect, npc, center, faces, aside, ExtrasID.MoonLordEyeWhiteHead, new Vector2(19f, 34f), new Vector2(27f, 59f), Vector2.Zero, false, shade);
         Texture2D face = FaceOf(gd, tex, (int)(npc.localAI[3] / 5f), (int)(npc.localAI[2] / 7f));
         Pose(center - faces * FaceBack, aside, tex, tex.Bounds, FaceOrigin, npc.rotation, false, shade);
-        DrawSolid(gd, effect, face == null ? tex : _mask, 6, depth: 0.5f, skin: face);
+        DrawSolid(gd, effect, face == null ? tex : _mask, 6, MoonHead, skin: face);
     }
 
     private const float FaceBack = 3f;
@@ -567,7 +567,7 @@ public static partial class Enemy3D
         Vector3 heading = new(s.HeadingX, 0f, s.HeadingZ), toEye = Vector3.Normalize(eye - center);
         (float sin, float cos) = MathF.SinCos(npc.rotation);
         Stand(center, heading * sin + Vector3.Up * cos, eye, tex, frame, 40f, 1f, shade);
-        DrawSolid(gd, effect, tex, 6);
+        DrawSolid(gd, effect, tex, 6, Hook);
         if (Layer(ExtrasID.MoonLordEye) is not { } pupil)
             return;
         (sin, cos) = MathF.SinCos(npc.localAI[0]);
@@ -576,7 +576,7 @@ public static partial class Enemy3D
         const float ball = 30f / 16f;
         Vector3 at = center + (look * 0.5f + toEye * MathF.Sqrt(MathF.Max(0f, 1f - look.LengthSquared() / 4f))) * ball;
         Stand(at, Vector3.Up, eye, pupil, pupil.Bounds, pupil.Height / 2f, npc.localAI[2], shade);
-        DrawSolid(gd, effect, pupil, 6, depth: 0.4f);
+        DrawSolid(gd, effect, pupil, 6, Pupil);
     }
 
     private static readonly Color Phantasm = new(230, 230, 230, 0);

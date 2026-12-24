@@ -251,34 +251,63 @@ public static partial class Enemy3D
         return Gaze[npc.whoAmI] = turned.LengthSquared() > 0.01f ? Vector3.Normalize(turned) : way;
     }
 
-    // An arm's end with its lower end along `points`, its picture toward the eye as far as that allows.
-    internal static int ArmEndQuad(NPC npc, Vector3 points, Vector3 right, Vector3 eye, Rectangle frame, int width, int height,
-        Color shade, VertexPositionColorTexture[] into)
+    private static readonly Func<Dots, Part[]> PrimeSkull = d => BuildSkull(d, new SkullFace(21f, 34, 50, true)), PrimeSpikes = BuildSpikes;
+
+    // The spikes of the third picture stand out in front view and once more from its side.
+    private static Part[] BuildSpikes(Dots d)
     {
-        Vector3 center = GetWorldCenter(npc), across = Vector3.Cross(eye - center, -points);
-        across = across.LengthSquared() > 1e-3f ? -Vector3.Normalize(across) : right;
-        float scale = npc.scale / 32f;
-        Picture(center, across * (frame.Width * scale), -points * (frame.Height * scale), frame, width, height, shade, into);
-        return 6;
+        const float x0 = 35f, y0 = 37f;
+        var b = new Blocks(d.Width, d.Height, d.Width);
+        Round(b, d, (x, y) => y < 50 && Vector2.Distance(new(x + 0.5f, y + 0.5f), new(x0, y0)) > 21f && (y < 30 || MathF.Abs(x + 0.5f - x0) > 21f), 4f);
+        for (int z = 0; z < b.Depth; z++)
+            for (int y = 0; y < b.Height; y++)
+                for (int x = 0; x < z; x++)
+                    if (!b[x, y, z].Full && b[z, y, x].Full)
+                        b[x, y, z] = b[z, y, x];
+                    else if (!b[z, y, x].Full && b[x, y, z].Full)
+                        b[z, y, x] = b[x, y, z];
+        return [Build(b, d, new Vector3(x0, y0, x0))];
     }
 
     public static void DrawPrime(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex, Rectangle frame, Vector3 right, Color shade)
     {
-        Vector3 eye = Matrix.Invert(effect.View).Translation;
+        Vector3 eye = Matrix.Invert(effect.View).Translation, center = GetWorldCenter(npc);
         if (npc.type == NPCID.SkeletronPrime)
         {
             SpriteQuad(npc, right, eye, frame, tex.Width, tex.Height, shade, Quads);
-            Lift(6);
-            TurnQuads(Quads, 6, GetWorldCenter(npc), Outward(Quads, eye), Ahead(npc));
-            DrawSolid(gd, effect, tex, 6);
+            center = (Quads[0].Position + Quads[2].Position) / 2f + Vector3.Up * GroundLift(Quads);
+            Vector3 to = TerrariumSystem.Player.Position - center;
+            to.Y = 0f;
+            Vector3 look = Gaze[npc.whoAmI] = to.LengthSquared() > 4f || Gaze[npc.whoAmI] == Vector3.Zero
+                ? TurnTo(Gaze[npc.whoAmI], to.LengthSquared() > 0.01f ? Vector3.Normalize(to) : Ahead(npc), Vector3.Up, 0.1f) : Gaze[npc.whoAmI];
+            // Its other pictures are this one with the jaw open and with spikes.
+            var face = new Rectangle(28, 30, 84, 102);
+            int pose = frame.Height > 0 ? frame.Y / frame.Height : 0;
+            float distance = Vector3.Distance(eye, center) - 3f;
+            if (tex.Width != 140 || ModelOf(gd, tex, face, PrimeSkull) is not { } skull)
+            {
+                DrawSolid(gd, effect, tex, 6);
+                return;
+            }
+            ref float open = ref States[npc.whoAmI].Limb;
+            open += ((pose == 1 ? 0.5f : 0.05f) - open) * 0.15f;
+            Matrix stand = HeadStand(npc, center, look);
+            PoseHead(skull, Matrix.CreateTranslation(0f, -1.5f, 0f) * stand, open);
+            DrawModel(gd, effect, tex, skull, Joints, distance, shade);
+            if (pose == 2 && ModelOf(gd, tex, frame, PrimeSpikes) is { } spikes)
+            {
+                Joints[0] = Matrix.CreateTranslation(0f, 2f, 0f) * stand;
+                DrawModel(gd, effect, tex, spikes, Joints, distance, shade);
+            }
             return;
         }
-        Vector3 points = ArmPoints(npc, GetWorldCenter(npc));
-        if (TextureAssets.BoneArm2 is { IsLoaded: true } bone)
-            DrawSolid(gd, effect, bone.Value, ArmQuads(npc, right, eye, bone.Value.Width, bone.Value.Height, shade, Quads));
-        ArmEndQuad(npc, points, right, eye, frame, tex.Width, tex.Height, shade, Quads);
-        DrawSolid(gd, effect, tex, 6, npc.type == NPCID.PrimeCannon ? Spin.Down : Spin.None,
-            glow: npc.type == NPCID.PrimeLaser ? TextureAssets.BoneLaser : null);
+        NPC head = Main.npc[(int)npc.ai[1]];
+        Vector3 points = ArmPoints(npc, center), ahead = Gaze[head.whoAmI] == Vector3.Zero ? Ahead(head) : Gaze[head.whoAmI];
+        DrawArm(gd, effect, npc, head, TextureAssets.BoneArm2, Vector3.Zero, ahead, eye, shade);
+        Matrix hold = Stand(-points, ahead);
+        float scale = npc.scale / 32f;
+        Picture(center, hold.Right * (frame.Width * scale), hold.Up * (frame.Height * scale), frame, tex.Width, tex.Height, shade, Quads);
+        DrawSolid(gd, effect, tex, 6, Limb, glow: npc.type == NPCID.PrimeLaser ? TextureAssets.BoneLaser : null);
     }
 
     public static void DrawTwin(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex, Rectangle frame, Vector3 right, Color shade)
@@ -287,7 +316,7 @@ public static partial class Enemy3D
         if (other >= 0 && other < npc.whoAmI && TextureAssets.Chain12 is { IsLoaded: true } rope)
             DrawRope(gd, effect, rope.Value, BackOf(npc), BackOf(Main.npc[other]), npc.scale, shade);
         EyeQuad(npc, right, frame, tex.Width, tex.Height, shade, Quads);
-        DrawSolid(gd, effect, tex, 6, Spin.Down, glow: npc.type == NPCID.Retinazer ? TextureAssets.EyeLaser : null);
+        DrawSolid(gd, effect, tex, 6, Eye, glow: npc.type == NPCID.Retinazer ? TextureAssets.EyeLaser : null);
     }
 
     // Where the tie comes out of an eye: not through what it looks with.

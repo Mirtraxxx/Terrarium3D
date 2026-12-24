@@ -19,76 +19,69 @@ public static class SolidChecks
     private static void Mode(bool on)
         => typeof(TerrariumSystem).GetProperty("Active3D", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, on);
 
-    // A white disc of radius r with a dark pit in the middle.
+    // A white disc of radius r with a dark pit in the middle, in dots.
     private static Color[] Disc(int size, float r)
     {
         var px = new Color[size * size];
         for (int y = 0; y < size; y++)
             for (int x = 0; x < size; x++)
             {
-                float d = MathF.Sqrt(MathF.Pow(x + 0.5f - size / 2f, 2) + MathF.Pow(y + 0.5f - size / 2f, 2));
-                px[y * size + x] = d > r ? Color.Transparent : d < 6f ? Color.Black : Color.White;
+                float d = MathF.Sqrt(MathF.Pow((x / 2) * 2 + 1f - size / 2f, 2) + MathF.Pow((y / 2) * 2 + 1f - size / 2f, 2));
+                px[y * size + x] = d > r ? Color.Transparent : d < 6f ? new Color(20, 20, 20) : Color.White;
             }
         return px;
     }
 
+    // Every shape made of a disc, and of one with a mouth cut into its lower end.
     public static void Bodies()
     {
         var frame = new Rectangle(0, 80, 80, 80);
-        Color[] disc = Disc(80, 36f);
-        Enemy3D.Solid blown = Enemy3D.BuildSolid(disc, frame, 80, 240), round = Enemy3D.BuildRound(disc, frame, 80, 240);
-        foreach ((string name, Enemy3D.Solid solid) in new[] { ("blown up", blown), ("round", round) })
-        {
-            var v = solid.Vertices;
-            Checks.Assert(solid.Indices.All(i => i >= 0 && i < v.Length), $"{name}: an index is out of range");
-            Checks.Assert(solid.Indices.Length % 6 == 0, $"{name}: {solid.Indices.Length} indices do not split into two halves");
-            Checks.Assert(v.All(p => p.TextureCoordinate.Y >= 80 / 240f && p.TextureCoordinate.Y <= 160 / 240f
-                && p.TextureCoordinate.X is >= 0f and <= 1f), $"{name}: shows the frame next to its own");
-            var used = solid.Indices.Select(i => v[i].Position).Where(p => MathF.Abs(p.Z) < 39.9f).ToArray(); // not the veins, as wide as the frame
-            float deep = used.Max(p => p.Z), flat = used.Min(p => p.Z);
-            Checks.Assert(deep > 20f && deep < 40f && MathF.Abs(deep + flat) < 0.5f, $"{name}: a disc of radius 36 is {flat:0.0} to {deep:0.0} deep");
-            int half = solid.Indices.Length / 2;
-            Checks.Assert(solid.Indices.Take(half).All(i => v[i].Position.Z > -0.01f) && solid.Indices.Skip(half).All(i => v[i].Position.Z < 0.01f),
-                $"{name}: its first half is not the side at +z");
-            Console.WriteLine($"  {name}: {v.Length} vertices, {solid.Indices.Length / 3} triangles, {deep:0.0} px deep each way");
-        }
-        float At(float x, float y) => blown.Vertices.Where(p => p.Position.Z >= 0f).OrderBy(p => Vector2.Distance(new(p.Position.X, p.Position.Y), new(x, y))).First().Position.Z;
-        Checks.Assert(At(40f, 40f) < At(52f, 40f) && At(74f, 40f) < At(60f, 40f), $"dark is not dug in: {At(40f, 40f):0.0} in the pit, {At(52f, 40f):0.0} beside it");
-        // Its ends close to a point, so it is no open tube.
-        Checks.Assert(round.Vertices.Take(Enemy3D.RoundSides).Concat(round.Vertices.SkipLast(16).TakeLast(Enemy3D.RoundSides)).All(p => MathF.Abs(p.Position.X - 40f) < 0.01f && MathF.Abs(p.Position.Z) < 0.01f),
-            "round: an end stays open");
-        // A mouth in its lower end is hollow, but closed: seen from there no ray gets through.
-        Color[] jaws = Disc(80, 36f);
+        Color[] disc = Disc(80, 36f), jaws = Disc(80, 36f);
         for (int y = 52; y < 80; y++)
             for (int x = 0; x < 80; x++)
                 if (MathF.Pow((x + 0.5f - 40f) / 18f, 2) + MathF.Pow((y - 74f) / 22f, 2) < 1f)
                     jaws[y * 80 + x] = Color.Transparent;
-        jaws[70 * 80 + 40] = Color.White; // the tip of a tooth, no end of the mouth
-        Enemy3D.Solid open = Enemy3D.BuildRound(jaws, frame, 80, 240);
-        var at = open.Vertices.Select(p => p.Position).ToArray();
-        float Depth(float x, float z)
-        {
-            float low = float.MinValue;
-            for (int i = 0; i < open.Indices.Length; i += 3)
+        Enemy3D.Dots Of(Color[] px) => new(px, frame, 80, 240);
+        var shapes = typeof(Enemy3D).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
+            .Where(f => f.FieldType == typeof(Func<Enemy3D.Dots, Enemy3D.Part[]>)).ToArray();
+        int made = 0;
+        foreach (FieldInfo field in shapes)
+            foreach (Color[] px in new[] { disc, jaws, new Color[6400] })
             {
-                Vector3 a = at[open.Indices[i]], b = at[open.Indices[i + 1]], c = at[open.Indices[i + 2]];
-                float area = (b.X - a.X) * (c.Z - a.Z) - (c.X - a.X) * (b.Z - a.Z);
-                if (MathF.Abs(area) < 1e-4f) continue;
-                float s = ((x - a.X) * (c.Z - a.Z) - (c.X - a.X) * (z - a.Z)) / area, t = ((b.X - a.X) * (z - a.Z) - (x - a.X) * (b.Z - a.Z)) / area;
-                if (s >= -1e-3f && t >= -1e-3f && s + t <= 1.001f) low = MathF.Max(low, a.Y + s * (b.Y - a.Y) + t * (c.Y - a.Y));
+                var parts = ((Func<Enemy3D.Dots, Enemy3D.Part[]>)field.GetValue(null))(Of(px));
+                foreach (Enemy3D.Part part in (parts ?? []).Where(p => p != null))
+                {
+                    VoxelChecks.Closed(field.Name, part);
+                    Checks.Assert(field.Name is nameof(Enemy3D.BrainOpen) or nameof(Enemy3D.Deer) || part.Vertices.All(v => v.TextureCoordinate.Y > 80 / 240f && v.TextureCoordinate.Y < 160 / 240f
+                        && v.TextureCoordinate.X is > 0f and < 1f), $"{field.Name}: shows the frame next to its own");
+                    made++;
+                }
             }
-            return low;
+        Checks.Assert(made > shapes.Length, $"{made} bodies from {shapes.Length} shapes");
+
+        Enemy3D.Part[] flat = Enemy3D.Plain(Of(disc)), round = Enemy3D.Eye(Of(disc));
+        foreach ((string name, Enemy3D.Part body) in new[] { ("blown up", flat[0]), ("round", round[0]) })
+        {
+            float deep = body.Vertices.Max(v => v.Position.Z), back = body.Vertices.Min(v => v.Position.Z);
+            Checks.Assert(deep is > 10f and < 20f && deep == -back, $"{name}: a disc of radius 18 is {back:0.0} to {deep:0.0} deep");
         }
-        for (float x = 20f; x <= 60f; x += 3.7f)
-            for (float z = -20f; z <= 20f; z += 3.7f)
-                if (new Vector2(x - 40f, z).Length() < 20f)
-                    Checks.Assert(Depth(x, z) > 40f, $"the mouth lets one look through at {x}, {z}: {Depth(x, z)}");
-        Checks.Assert(Depth(40.3f, 0.3f) < 60f, $"the mouth is {74f - Depth(40.3f, 0.3f):0.0} px deep");
-        Checks.Assert(open.Indices.All(i => i >= 0 && i < at.Length) && open.Indices.Length % 6 == 0, "the mouth's indices are wrong");
-        Checks.Assert(Enemy3D.BuildSolid(new Color[6400], frame, 80, 240) == null && Enemy3D.BuildRound(new Color[6400], frame, 80, 240) == null, "an empty frame has a body");
-        Enemy3D.Solid vast = Enemy3D.BuildSolid(Enumerable.Repeat(Color.White, 600 * 600).ToArray(), new Rectangle(0, 0, 600, 600), 600, 600);
-        Checks.Assert(vast.Vertices.Length <= short.MaxValue && vast.Indices.All(i => i >= 0 && i < vast.Vertices.Length)
-            && vast.Vertices.Max(v => v.Position.X) == 600f && vast.Vertices.Max(v => v.Position.Z) > 200f, "a mesh too large for its indices");
+        float Front(float x, float y) => flat[0].Vertices.Where(p => MathF.Abs(p.Position.X - x) < 1.1f && MathF.Abs(p.Position.Y + y) < 1.1f).Max(p => p.Position.Z);
+        Checks.Assert(Front(20f, 20f) < Front(26f, 20f), "dark is not dug in");
+
+        // A mouth is hollow, but closed at its arch, and the same from every side.
+        Enemy3D.Blocks open = Enemy3D.Eyeball(Of(jaws));
+        int Up(int x, int z)
+        {
+            int y = 37;
+            while (y >= 0 && !open.Full(x, y, z)) y--;
+            return y;
+        }
+        Checks.Assert(Up(20, open.Depth / 2) is > 20 and < 30, $"the mouth ends at {Up(20, open.Depth / 2)}");
+        Checks.Assert(open.Full(20, 15, open.Depth / 2) && open.Full(8, 32, open.Depth / 2) && open.Full(20, 32, open.Depth / 2 - 12), "its jaws are not all around");
+
+        Enemy3D.Dots vast = new(Enumerable.Repeat(Color.White, 600 * 600).ToArray(), new Rectangle(0, 0, 600, 600), 600, 600, 6);
+        Enemy3D.Part huge = Enemy3D.Plain(vast)[0];
+        Checks.Assert(huge.Dot == 6f && huge.Vertices.Max(v => v.Position.X) * huge.Dot == 600f, "larger blocks do not span the frame");
 
         Quads(frame);
     }
@@ -115,6 +108,7 @@ public static class SolidChecks
             float left = mirrored ? 2f : -2f;
             Checks.Assert(Vector3.Distance(corner, new(left, 2f, 7f)) < 0.01f && Vector3.Distance(end, new(-left, -2f, 7f)) < 0.01f, $"mirrored {mirrored}: the frame spans {corner} to {end}");
             Checks.Assert(MathF.Abs(world.Backward.Length() - 4f / 80f) < 1e-4f, "depth is not to scale");
+            Checks.Assert(world.Backward.Z > 0f, $"mirrored {mirrored}: its front is not out of the picture");
         }
         var turned = Quad(false);
         Enemy3D.TurnQuads(turned, 6, new Vector3(0f, 0f, 7f), Vector3.UnitX, Vector3.Normalize(new Vector3(1f, 0f, -0.3f)));
@@ -123,7 +117,7 @@ public static class SolidChecks
         turned = Quad(false);
         Enemy3D.TurnQuads(turned, 6, new Vector3(0f, 0f, 7f), Vector3.UnitX, -Vector3.UnitX);
         way = Vector3.Normalize(turned[1].Position - turned[0].Position);
-        Checks.Assert(way.X > 0.8f && MathF.Abs(turned[2].Position.Y - 2f) < 0.01f, $"facing away, it is seen from its edge: {way}");
+        Checks.Assert(way.X < -0.999f && MathF.Abs(turned[2].Position.Y - 2f) < 0.01f, $"facing away, it does not show its back: {way}");
 
         // How near the camera a body is, and what shows of it: all, but between the camera and the player.
         var plain = Quad(false);

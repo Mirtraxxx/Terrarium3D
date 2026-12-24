@@ -993,7 +993,7 @@ namespace Terrarium3D
             _glassTexture?.Dispose();
             _glassTexture = null;
             GrassTops.Dispose();
-            Enemy3D.DisposeSolids();
+            Enemy3D.DisposeModels();
             Enemy3D.DisposeHeadLights();
             Enemy3D.DisposeMoonLord();
             ClearChunks();

@@ -349,161 +349,7 @@ public static partial class Enemy3D
         return false;
     }
 
-    // ---- drawing: a round body lathed from vanilla's sprite ----
-
-    internal const int Bands = 10, Sides = 12;
-    internal const int EaterVertices = Bands * Sides * 6 + 2 * Sides * 3;
-    private static readonly VertexPositionColorTexture[] EaterMesh = new VertexPositionColorTexture[EaterVertices];
-
-    // Where a sprite is opaque, in px of its frame: the outline at each ring, and the
-    // rings and row that close its ends.
-    internal sealed class Outline
-    {
-        public Texture2D Texture;
-        public Rectangle Frame;
-        public readonly float[] Row = new float[Bands + 1], Middle = new float[Bands + 1], Half = new float[Bands + 1];
-        public int Front, Back;
-        public float FleshRow; // the row the end caps are cut from
-    }
-
-    private static readonly Outline[] Outlines = new Outline[10]; // each segment picture of the Eater, the Destroyer and leeches
-
-    // pixels null: unreadable, so a plain body as wide as the frame.
-    internal static Outline ReadOutline(Color[] pixels, int width, int height)
-    {
-        const int opaque = 40;
-        var o = new Outline();
-        int[] left = new int[height], right = new int[height], filled = new int[height];
-        int top = -1, bottom = -1;
-        for (int y = 0; y < height; y++)
-        {
-            left[y] = width;
-            right[y] = -1;
-            for (int x = 0; x < width; x++)
-            {
-                if (pixels != null && pixels[y * width + x].A <= opaque)
-                    continue;
-                left[y] = Math.Min(left[y], x);
-                right[y] = x;
-                filled[y]++;
-            }
-            if (right[y] < 0)
-                continue;
-            if (top < 0) top = y;
-            bottom = y;
-        }
-        if (top < 0)
-            return ReadOutline(null, width, height); // blank
-
-        int Edge(int ring) => top + (bottom + 1 - top) * ring / Bands;
-        int best = top;
-        for (int y = top; y <= bottom; y++)
-            if (filled[y] > filled[best])
-                best = y;
-        // Of equally full rows take the one in the middle, where a cap finds sprite around it.
-        int same = best;
-        while (same < bottom && filled[same + 1] == filled[best])
-            same++;
-        o.FleshRow = (best + same + 1) / 2f;
-        o.Front = Bands;
-        for (int ring = 0; ring <= Bands; ring++)
-        {
-            // It covers the rows on both sides, so no pixel falls off between two rings.
-            int from = Edge(Math.Max(0, ring - 1)), to = Math.Max(from + 1, Edge(Math.Min(Bands, ring + 1)));
-            int l = width, r = -1, most = 0;
-            for (int y = from; y < to && y <= bottom; y++)
-            {
-                l = Math.Min(l, left[y]);
-                r = Math.Max(r, right[y]);
-                most = Math.Max(most, filled[y]);
-            }
-            if (r < 0)
-                (l, r) = (width / 2, width / 2);
-            o.Row[ring] = Edge(ring);
-            o.Middle[ring] = (l + r + 1) / 2f;
-            o.Half[ring] = (r + 1 - l) / 2f;
-            // Mandibles and legs are mostly gap: the body is closed where flesh begins.
-            if (most * 2 < filled[best])
-                continue;
-            o.Front = Math.Min(o.Front, ring);
-            o.Back = ring;
-        }
-        return o;
-    }
-
-    private static Outline OutlineOf(Texture2D texture, Rectangle frame, int slot)
-    {
-        Outline o = Outlines[slot];
-        if (o != null && o.Texture == texture && o.Frame == frame)
-            return o;
-        Color[] pixels = null;
-        try
-        {
-            pixels = new Color[frame.Width * frame.Height];
-            texture.GetData(0, frame, pixels, 0, pixels.Length);
-        }
-        catch { pixels = null; }
-        o = ReadOutline(pixels, frame.Width, frame.Height);
-        o.Texture = texture;
-        o.Frame = frame;
-        return Outlines[slot] = o;
-    }
-
-    // The sprite's picture faces the eye, bent around a round body that lies along the
-    // segment's 3D direction: vanilla's sprite from the side, a full body from its end.
-    internal static int EaterBody(NPC npc, Outline o, Vector3 right, Vector3 eye, Rectangle frame, int width, int height,
-        Color shade, VertexPositionColorTexture[] into)
-    {
-        float scale = npc.scale / 16f;
-        Vector3 center = GetWorldCenter(npc), along = States[npc.whoAmI].DashDir;
-        if (along.LengthSquared() < 0.5f)
-            along = Vector3.Up;
-        Vector3 across = Vector3.Cross(along, eye - center);
-        if (across.LengthSquared() < 1e-4f)
-            across = Vector3.Cross(along, MathF.Abs(Vector3.Dot(along, right)) < 0.9f ? right : Vector3.Up);
-        across.Normalize();
-        Vector3 face = Vector3.Cross(across, along);
-
-        VertexPositionColorTexture At(int ring, int side, bool cap)
-        {
-            (float sin, float cos) = side < 0 ? (0f, 0f) : MathF.SinCos(side % Sides * MathHelper.TwoPi / Sides);
-            // A little thinner in front, so each one's rear lies over the next as in vanilla
-            // and overlapping bodies do not fight for the same depth.
-            float half = o.Half[ring], girth = 0.92f + 0.08f * ring / Bands;
-            float x = o.Middle[ring] + half * cos, y = o.Row[ring];
-            Vector3 at = center + along * ((frame.Height / 2f - y) * scale)
-                + across * ((x - frame.Width / 2f) * girth * scale) + face * (half * sin * girth * scale);
-            if (cap)
-                y = Math.Clamp(o.FleshRow + half * sin, o.Row[o.Front], o.Row[o.Back]);
-            float up = side < 0 ? 0f : across.Y * cos + face.Y * sin;
-            float light = 0.86f + 0.14f * up;
-            var tint = new Color((int)(shade.R * light), (int)(shade.G * light), (int)(shade.B * light), shade.A);
-            return new(at, tint, new Vector2((frame.X + Math.Clamp(x, 0.5f, frame.Width - 0.5f)) / width,
-                (frame.Y + Math.Clamp(y, 0.5f, frame.Height - 0.5f)) / height));
-        }
-
-        int count = 0;
-        for (int ring = 0; ring < Bands; ring++)
-            for (int side = 0; side < Sides; side++)
-            {
-                into[count++] = At(ring, side, false);
-                into[count++] = At(ring + 1, side, false);
-                into[count++] = At(ring + 1, side + 1, false);
-                into[count] = into[count - 3];
-                into[count + 1] = into[count - 1];
-                count += 2;
-                into[count++] = At(ring, side + 1, false);
-            }
-        for (int end = 0; end < 2; end++)
-            for (int side = 0; side < Sides; side++)
-            {
-                int ring = end == 0 ? o.Front : o.Back;
-                into[count++] = At(ring, -1, true);
-                into[count++] = At(ring, side, true);
-                into[count++] = At(ring, side + 1, true);
-            }
-        return count;
-    }
+    // ---- drawing ----
 
     // The worm, and vile spit.
     public static void DrawEater(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex,
@@ -515,35 +361,31 @@ public static partial class Enemy3D
             Draw(gd, effect, tex, SpriteQuad(npc, right, eye, frame, tex.Width, tex.Height, shade, Quads));
             return;
         }
-        DrawWorm(gd, effect, npc, tex, OutlineOf(tex, frame, npc.type - NPCID.EaterofWorldsHead), frame, right, shade);
+        DrawWorm(gd, effect, npc, tex, frame, shade);
     }
 
-    private static void DrawWorm(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex, Outline o,
-        Rectangle frame, Vector3 right, Color shade, Asset<Texture2D> glow = null)
+    internal static Vector3 AlongOf(NPC npc)
+        => States[npc.whoAmI].DashDir is var along && along.LengthSquared() > 0.5f ? along : Vector3.Up;
+
+    // Which way a worm's back is: up, and going straight up or down where it last was.
+    internal static Vector3 BackSide(NPC npc)
     {
-        Vector3 eye = Matrix.Invert(effect.View).Translation;
-        shade *= Clearness(eye, TerrariumSystem.Player.Position, Vector3.Distance(eye, GetWorldCenter(npc)) - npc.width / 32f);
-        int count = EaterBody(npc, o, right, eye, frame, tex.Width, tex.Height, shade, EaterMesh);
-        DepthStencilState depth = gd.DepthStencilState;
-        if (shade.A < 255) // what is seen through must not hide what is drawn later behind it
-            gd.DepthStencilState = DepthStencilState.DepthRead;
-        effect.Texture = tex;
-        foreach (EffectPass pass in effect.CurrentTechnique.Passes)
-        {
-            pass.Apply();
-            gd.DrawUserPrimitives(PrimitiveType.TriangleList, EaterMesh, 0, count / 3);
-        }
-        if (glow is { IsLoaded: true } && glow.Value.Width == tex.Width && glow.Value.Height == tex.Height)
-        {
-            for (int i = 0; i < count; i++)
-                EaterMesh[i].Color = Color.White * (shade.A / 255f);
-            effect.Texture = glow.Value;
-            foreach (EffectPass pass in effect.CurrentTechnique.Passes)
-            {
-                pass.Apply();
-                gd.DrawUserPrimitives(PrimitiveType.TriangleList, EaterMesh, 0, count / 3);
-            }
-        }
-        gd.DepthStencilState = depth;
+        Vector3 along = AlongOf(npc);
+        Vector3 back = Gaze[npc.whoAmI] * 0.8f + Vector3.Up * 0.2f;
+        back -= along * Vector3.Dot(back, along);
+        if (back.LengthSquared() < 1e-4f)
+            back = Vector3.Cross(along, MathF.Abs(along.X) < 0.9f ? Vector3.UnitX : Vector3.UnitZ);
+        return Gaze[npc.whoAmI] = Vector3.Normalize(back);
+    }
+
+    // One segment along the way it goes. Every other one is a little thinner: where two overlap, their
+    // blocks do not fight for the same place.
+    private static void DrawWorm(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex, Rectangle frame, Color shade, Asset<Texture2D> glow = null)
+    {
+        Vector3 along = AlongOf(npc);
+        float scale = npc.scale / 32f;
+        Picture(GetWorldCenter(npc), Vector3.Cross(along, BackSide(npc)) * (frame.Width * scale * (npc.whoAmI % 2 == 0 ? 1f : 0.96f)),
+            along * (frame.Height * scale), frame, tex.Width, tex.Height, shade, Quads);
+        DrawSolid(gd, effect, tex, 6, Segment, glow);
     }
 }

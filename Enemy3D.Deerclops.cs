@@ -435,9 +435,10 @@ public static partial class Enemy3D
                 Copy(tex, own * 0.5f, Vector2.UnitX.RotatedBy(i * MathHelper.TwoPi / 5f + time * 6f) * 80f * spread
                     + Vector2.UnitX.RotatedBy(i * MathHelper.TwoPi / 5f + time * 1.5f * i) * (80f + 30f * i) * spread);
         }
-        DeerclopsQuad(npc, right, eye, frame, tex.Width, tex.Height, own, Vector2.Zero, Quads);
-        TurnQuads(Quads, 6, GetWorldBottom(npc), LooksRight[npc.whoAmI] ? right : -right, Ahead(npc));
-        DrawSolid(gd, effect, tex, 6, depth: 0.4f); // rounder, its eye and fur would be lost around the bend
+        DeerclopsQuad(npc, right, LevelWith(eye, npc), frame, tex.Width, tex.Height, own, Vector2.Zero, Quads);
+        TurnQuads(Quads, 6, GetWorldBottom(npc),
+            npc.frame.Y / 5 == 4 ? Outward(Quads, eye) : LooksRight[npc.whoAmI] ? right : -right, Ahead(npc)); // the last column is his front
+        DrawSolid(gd, effect, tex, 6, Deer);
         if (far > 0f && TextureAssets.Extra[245] is { IsLoaded: true } eyes)
             for (int i = 0; i < 2; i++)
                 Copy(eyes.Value, new Color(255, 30, 30, 66) * npc.Opacity * red * 0.25f * (1f - gone),

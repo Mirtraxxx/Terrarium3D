@@ -241,7 +241,7 @@ public static partial class Enemy3D
             DrawLight(gd, effect, npc, tex, right, eye);
             return;
         }
-        SideQuad(npc, false, eye, frame, tex.Width, tex.Height, shade, Quads);
+        SideQuad(npc, false, frame, tex.Width, tex.Height, shade, Quads);
         if (!IsCultist(npc))
         {
             DrawSolid(gd, effect, tex, 6);
@@ -277,7 +277,7 @@ public static partial class Enemy3D
             for (int i = 0; i < 6; i++)
                 Quads[i] = Ghost[i];
         }
-        DrawSolid(gd, effect, tex, 6);
+        DrawSolid(gd, effect, tex, 6, Robed);
     }
 
     private static readonly (Vector3 Off, Color Shade)[] Ghosts = new (Vector3, Color)[4];
@@ -308,25 +308,12 @@ public static partial class Enemy3D
         gd.DepthStencilState = depth;
     }
 
-    // Its side toward the eye, its legs down. Flying straight at the eye it still shows some of it.
-    internal static int DragonQuad(NPC npc, Vector3 right, Vector3 eye, Rectangle frame, int width, int height, Color shade,
-        VertexPositionColorTexture[] into)
-    {
-        const float most = 0.8f; // of its length toward the eye
-        Vector3 center = GetWorldCenter(npc), along = States[npc.whoAmI].DashDir, to = Vector3.Normalize(eye - center);
-        if (along.LengthSquared() < 0.5f)
-            along = Vector3.Up;
-        float at = Vector3.Dot(along, to);
-        Vector3 aside = along - to * at;
-        aside = aside.LengthSquared() > 1e-4f ? Vector3.Normalize(aside) : right;
-        if (MathF.Abs(at) > most)
-            along = to * (MathF.Sign(at) * most) + aside * MathF.Sqrt(1f - most * most);
-        Vector3 down = Vector3.Normalize(Vector3.Cross(along, to));
-        float scale = npc.scale / 32f;
-        Picture(center, (down.Y > 0f ? -down : down) * (frame.Width * scale), along * (frame.Height * scale), frame, width, height, shade, into);
-        return 6;
-    }
-
+    // Its legs down.
     public static void DrawDragon(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex, Rectangle frame, Vector3 right, Color shade)
-        => DrawSolid(gd, effect, tex, DragonQuad(npc, right, Matrix.Invert(effect.View).Translation, frame, tex.Width, tex.Height, shade, Quads));
+    {
+        Vector3 along = AlongOf(npc);
+        float scale = npc.scale / 32f;
+        Picture(GetWorldCenter(npc), -BackSide(npc) * (frame.Width * scale), along * (frame.Height * scale), frame, tex.Width, tex.Height, shade, Quads);
+        DrawSolid(gd, effect, tex, 6, Serpent);
+    }
 }

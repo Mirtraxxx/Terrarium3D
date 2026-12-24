@@ -334,7 +334,7 @@ public static partial class Enemy3D
     public static void DrawBrain(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex,
         Rectangle frame, Vector3 right, Color shade)
     {
-        Vector3 eye = Matrix.Invert(effect.View).Translation;
+        Vector3 eye = LevelWith(Matrix.Invert(effect.View).Translation, npc);
         DepthStencilState depth = gd.DepthStencilState;
         for (int turn = CopyStrength(npc) > 0f ? 3 : 0; turn >= 0; turn--)
         {
@@ -344,7 +344,7 @@ public static partial class Enemy3D
             Lift(count);
             Vector3 middle = (Quads[0].Position + Quads[2].Position) / 2f;
             TurnQuads(Quads, count, middle, Outward(Quads, eye), TerrariumSystem.Player.Position - middle);
-            DrawSolid(gd, effect, tex, count);
+            DrawSolid(gd, effect, tex, count, npc.type == NPCID.Creeper ? Pupil : frame.Y >= frame.Height * 4 ? BrainOpen : Brain);
         }
         gd.DepthStencilState = depth;
     }

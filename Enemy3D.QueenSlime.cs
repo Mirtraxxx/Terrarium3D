@@ -69,11 +69,13 @@ public static partial class Enemy3D
         float tilt = npc.rotation * (s.HeadingX * right.X + s.HeadingZ * right.Z);
         (float sin, float cos) = MathF.SinCos(tilt);
         Vector3 axis = right * sin + Vector3.Up * cos; // she tilts about her feet
-        void Put(Texture2D sheet, float above, float scale, Color color, Texture2D skin = null)
+        void Put(Texture2D sheet, float above, float scale, Color color, Func<Dots, Part[]> shape = null, Texture2D skin = null)
         {
             Rectangle part = sheet == tex ? frame : sheet.Bounds;
-            Upright(feet + axis * (above / 16f), right, eye, part, sheet.Width, sheet.Height, scale / 32f, tilt, color, Quads);
-            DrawSolid(gd, effect, sheet, 6, skin: skin);
+            Vector3 middle = feet + axis * (above / 16f);
+            Upright(middle, right, eye with { Y = middle.Y }, part, sheet.Width, sheet.Height, scale / 32f, tilt, color, Quads);
+            TurnQuads(Quads, 6, middle, Outward(Quads, eye), Ahead(npc));
+            DrawSolid(gd, effect, sheet, 6, shape, skin: skin);
         }
         if (npc.life <= npc.lifeMax / 2 && TextureAssets.Extra[ExtrasID.QueenSlimeWing] is { IsLoaded: true } wing)
         {
@@ -87,16 +89,16 @@ public static partial class Enemy3D
                 Vector3 across = reach * level - Vector3.Up * down, up = reach * down + Vector3.Up * level;
                 Vector3 half = across * (part.Width * 0.8f / 32f);
                 Picture(root + half, -half, up * (part.Height * 0.8f / 32f), part, wing.Value.Width, wing.Value.Height, shade, Quads);
-                DrawSolid(gd, effect, wing.Value, 6, depth: 0.4f);
+                DrawSolid(gd, effect, wing.Value, 6, Thin);
             }
         }
         if (TextureAssets.Extra[ExtrasID.QueenSlimeCrystalCore] is { IsLoaded: true } core)
             Put(core.Value, npc.height / 2f - QueenSinks(pose, false), 1f, shade);
         if (TextureAssets.Extra[ExtrasID.QueenSlimeCrown] is { IsLoaded: true } crown)
-            Put(crown.Value, npc.height + crown.Value.Height - 44f - QueenSinks(pose, true), 1f, shade);
+            Put(crown.Value, npc.height + crown.Value.Height - 44f - QueenSinks(pose, true), 1f, shade, Crown);
         // Last, for one sees through her; a touch of transparency has only her near side drawn.
         if (SkinOf(tex) is { } skin)
-            Put(tex, frame.Height * npc.scale / 2f - 2f, npc.scale, npc.GetAlpha(shade) * 0.99f, skin);
+            Put(tex, frame.Height * npc.scale / 2f - 2f, npc.scale, npc.GetAlpha(shade) * 0.99f, Jelly, skin);
     }
 
     private static Rectangle StripWing(Texture2D wing, int pose)

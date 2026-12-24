@@ -136,71 +136,76 @@ public static partial class Enemy3D
 
     // ---- drawing ----
 
-    private const int FleshCells = 48; // each way
-    private const float FleshAcross = 98f / 3f / 16f, FleshDown = 35f / 16f; // tiles: a third and a quarter of the picture
-    private static readonly VertexPositionColorTexture[] Flesh = new VertexPositionColorTexture[FleshCells * FleshCells * 6];
+    private const int FleshDot = 7; // px: 14 by 20 to the picture
+    internal const float FleshAcross = 98f / 16f, FleshDown = 140f / 16f; // tiles
 
-    // Where the flesh is at a knot of its net: it bulges, and breathes.
-    private static float Bulge(int i, int j)
+    // Vanilla's strip of flesh: lumps, higher where it is lighter, that meet the strip above and below.
+    internal static readonly Func<Dots, Part[]> Flesh = Shape(d =>
     {
-        float seed = Hash01((i * 73 + j * 179) & 0xffff, 97);
-        return seed * 0.9f + 0.2f * MathF.Sin(Main.GameUpdateCount * 0.05f + seed * 40f);
-    }
-
-    // One face of the wall, `x` in tiles, bulging toward `way`: vanilla's strip of flesh, side by side.
-    internal static int FleshQuads(float x, float way, float topY, float bottomY, int width, int height, Color shade, VertexPositionColorTexture[] into)
-    {
-        int i0 = (int)MathF.Floor((World3D.HellZMin - 2f) / FleshAcross), i1 = (int)MathF.Ceiling((World3D.HellZMax + 3f) / FleshAcross);
-        int j0 = (int)MathF.Floor(topY / FleshDown), j1 = (int)MathF.Ceiling(bottomY / FleshDown);
-        i1 = Math.Min(i1, i0 + FleshCells);
-        j1 = Math.Min(j1, j0 + FleshCells);
-        int strip = (int)(Main.GameUpdateCount / 6 % 3) * (height / 3), count = 0;
-        VertexPositionColorTexture At(int i, int j, float u, float v)
-        {
-            float bulge = Bulge(i, j);
-            var normal = Vector3.Normalize(new Vector3(1.6f, Bulge(i, j - 1) - Bulge(i, j + 1), Bulge(i + 1, j) - Bulge(i - 1, j)));
-            float light = Math.Clamp(0.62f + 0.3f * bulge - 0.35f * normal.Y, 0.45f, 1f);
-            return new(new Vector3(x + way * bulge, -j * FleshDown, i * FleshAcross),
-                new Color((int)(shade.R * light), (int)(shade.G * light), (int)(shade.B * light), shade.A), new Vector2(u / width, (strip + v) / height));
-        }
-        for (int i = i0; i < i1; i++)
-            for (int j = j0; j < j1; j++)
+        Cell[] tones = d.Tones(0);
+        float usual = Math.Max(1, Dots.Light(d[tones[tones.Length / 2].X, tones[tones.Length / 2].Y]));
+        var b = new Blocks(d.Width, d.Height, 6); // the half behind the middle is empty
+        for (int y = 0; y < d.Height; y++)
+            for (int x = 0; x < d.Width; x++)
             {
-                // Every other strip mirrored, so their edges meet.
-                int k = i % 6, row = j % 4;
-                float u0 = 6f + 98f / 3f * (k < 3 ? k : 6 - k), u1 = 6f + 98f / 3f * (k < 3 ? k + 1 : 5 - k);
-                float v0 = row * 35f + 0.5f, v1 = v0 + 34f;
-                into[count++] = At(i, j, u0, v0);
-                into[count++] = At(i + 1, j, u1, v0);
-                into[count++] = At(i + 1, j + 1, u1, v1);
-                into[count++] = into[count - 4];
-                into[count++] = into[count - 3];
-                into[count++] = At(i, j + 1, u0, v1);
+                int shown = x; // the strip has gaps: more of the same row there
+                for (int i = 0; i < d.Width && !d.Full(shown, y); i++)
+                    shown = (shown + 5) % d.Width;
+                float lump = 0.6f * MathF.Sin(y * MathHelper.TwoPi / 10f + x * 0.7f) + Math.Clamp(Dots.Light(d[shown, y]) / usual - 1f, -0.8f, 0.8f);
+                int high = (int)Math.Clamp(MathF.Round(1f + lump), 0f, 2f);
+                for (int z = 0; z <= high; z++)
+                    b[x, y, b.Depth / 2 + z] = (d.Full(shown, y) ? Dots.At(shown, y) : tones[tones.Length / 3]).Dim(0.7f + 0.15f * high);
             }
-        return count;
+        return b;
+    });
+
+    // Which strips cover the depth of hell from `topY` to `bottomY`, in tiles down.
+    internal static (int I0, int I1, int J0, int J1) FleshSpan(float topY, float bottomY)
+        => ((int)MathF.Floor((World3D.HellZMin - 2f) / FleshAcross), (int)MathF.Ceiling((World3D.HellZMax + 3f) / FleshAcross),
+            (int)MathF.Floor(topY / FleshDown), (int)MathF.Ceiling(bottomY / FleshDown));
+
+    // One strip, from dots to the world, on the face at `x` that bulges toward `way`. Every other one
+    // is mirrored, so that their edges meet, and each breathes for itself.
+    internal static Matrix FleshPlace(int i, int j, float x, float way)
+    {
+        const float dot = FleshDot / 16f;
+        bool mirrored = (i & 1) != 0;
+        float breath = 1f + 0.12f * MathF.Sin(Main.GameUpdateCount * 0.05f + Grain(i, j, 0) * MathF.PI);
+        return new Matrix(0f, 0f, mirrored ? -dot : dot, 0f, 0f, dot, 0f, 0f, way * dot * 0.8f * breath, 0f, 0f, 0f,
+            x, -j * FleshDown, (mirrored ? i + 1 : i) * FleshAcross, 1f);
     }
 
     private static void DrawFlesh(GraphicsDevice gd, AlphaTestEffect effect, NPC wall, Color shade)
     {
         if (TextureAssets.Wof is not { IsLoaded: true } sheet)
             return;
+        int third = sheet.Value.Height / 3;
+        var frame = new Rectangle(6, (int)(Main.GameUpdateCount / 6 % 3) * third, 98, Math.Min(140, third));
+        if (ModelOf(gd, sheet.Value, frame, Flesh, FleshDot) is not { Length: > 0 } model)
+            return;
         // Over what vanilla covers, a screen: the rock hides the rest.
         float middle = -TerrariumSystem.Player.Position.Y;
-        float top = MathF.Max(Main.wofDrawAreaTop / 16f - 14f, middle - 50f), bottom = MathF.Min(Main.wofDrawAreaBottom / 16f + 14f, middle + 50f);
-        effect.Texture = sheet.Value;
+        (int i0, int i1, int j0, int j1) = FleshSpan(MathF.Max(Main.wofDrawAreaTop / 16f - 14f, middle - 50f), MathF.Min(Main.wofDrawAreaBottom / 16f + 14f, middle + 50f));
+        Vector3 eye = Matrix.Invert(effect.View).Translation;
+        var seen = new BoundingFrustum(effect.View * effect.Projection);
+        Span<Matrix> at = stackalloc Matrix[1];
         for (int side = 0; side < 2; side++)
         {
             float way = side == 0 ? wall.direction : -wall.direction;
             // In front it is where vanilla's touch begins.
             float x = wall.Center.X / 16f + (side == 0 ? 0f : way * 5f);
-            int count = FleshQuads(x, way, top, bottom, sheet.Value.Width, sheet.Value.Height, side == 0 ? shade : Color.Lerp(shade, Color.Black, 0.35f), Flesh);
-            if (count == 0)
-                return;
-            foreach (EffectPass pass in effect.CurrentTechnique.Passes)
-            {
-                pass.Apply();
-                gd.DrawUserPrimitives(PrimitiveType.TriangleList, Flesh, 0, count / 3);
-            }
+            if ((eye.X - x) * way < 0f)
+                continue; // seen from behind
+            Color tint = side == 0 ? shade : Color.Lerp(shade, Color.Black, 0.35f);
+            for (int i = i0; i < i1; i++)
+                for (int j = j0; j < j1; j++)
+                {
+                    var room = new BoundingBox(new Vector3(x - 1.4f, -(j + 1) * FleshDown, i * FleshAcross), new Vector3(x + 1.4f, -j * FleshDown, (i + 1) * FleshAcross));
+                    if (!seen.Intersects(room))
+                        continue;
+                    at[0] = FleshPlace(i, j, x, way);
+                    DrawModel(gd, effect, sheet.Value, model, at, 100f, tint);
+                }
         }
     }
 
@@ -227,7 +232,7 @@ public static partial class Enemy3D
     {
         if (IsLeech(npc))
         {
-            DrawWorm(gd, effect, npc, tex, OutlineOf(tex, frame, 7 + npc.type - NPCID.LeechHead), frame, right, shade);
+            DrawWorm(gd, effect, npc, tex, frame, shade);
             return;
         }
         if (npc.type == NPCID.WallofFlesh)
@@ -247,6 +252,6 @@ public static partial class Enemy3D
         if (npc.type == NPCID.WallofFlesh)
             frame.Y = 0;
         FaceQuad(npc, frame, shut, tex.Width, tex.Height, shade, Quads);
-        DrawSolid(gd, effect, tex, 6, Spin.Left);
+        DrawSolid(gd, effect, tex, 6, EyeLeft);
     }
 }

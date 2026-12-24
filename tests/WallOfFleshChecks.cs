@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -203,21 +204,27 @@ public static class WallOfFleshChecks
     {
         NPC wall = Wall(true, Home + 5f);
         for (int t = 0; t < 40; t++) Step();
-        var into = new VertexPositionColorTexture[48 * 48 * 6];
         float face = wall.Center.X / 16f;
-        int count = Enemy3D.FleshQuads(face, wall.direction, 110f, 160f, 190, 420, Color.White, into);
-        var used = into.Take(count).ToArray();
-        Expect(used.Min(v => v.Position.Z) < World3D.HellZMin && used.Max(v => v.Position.Z) > World3D.HellZMax, "it does not fill the depth of hell");
-        Expect(used.Min(v => v.Position.Y) <= -160f && used.Max(v => v.Position.Y) >= -110f, "it does not fill its height");
-        Expect(used.All(v => MathF.Abs(v.Position.X - face) < 1.3f), "it bulges too far from where it hurts");
-        Expect(used.All(v => v.TextureCoordinate.X is > 0f and < 0.56f && v.TextureCoordinate.Y is >= 0f and <= 1f), "it shows more than flesh");
+        (int i0, int i1, int j0, int j1) = Enemy3D.FleshSpan(110f, 160f);
+        // A plain strip, for its lumps alone.
+        var plain = Enumerable.Repeat(Color.White, 98 * 140).ToArray();
+        var strip = Enemy3D.Flesh(new Enemy3D.Dots(plain, new Rectangle(6, 140, 98, 140), 190, 420, 7))[0].Vertices;
+        var used = new List<Vector3>();
+        for (int i = i0; i < i1; i++)
+            for (int j = j0; j < j1; j++)
+                foreach (var v in strip)
+                    used.Add(Vector3.Transform(v.Position, Enemy3D.FleshPlace(i, j, face, wall.direction)));
+        Expect(used.Min(v => v.Z) < World3D.HellZMin && used.Max(v => v.Z) > World3D.HellZMax, "it does not fill the depth of hell");
+        Expect(used.Min(v => v.Y) <= -160f && used.Max(v => v.Y) >= -110f, "it does not fill its height");
+        Expect(used.All(v => (v.X - face) * wall.direction is > -0.01f and < 1.3f), "it bulges too far from where it hurts");
+        Expect(strip.All(v => v.TextureCoordinate.X is > 0f and < 0.56f && v.TextureCoordinate.Y is > 0.33f and < 0.67f), "it shows more than flesh");
         // Its pictures look left; spun, the end they look to is closed.
         var disc = new Color[60 * 40];
         for (int y = 0; y < 40; y++)
             for (int x = 0; x < 60; x++)
                 if ((x - 20) * (x - 20) + (y - 20) * (y - 20) < 400) disc[y * 60 + x] = Color.White;
-        Enemy3D.Solid ball = Enemy3D.BuildRoundLeft(disc, new Rectangle(0, 40, 60, 40), 60, 80);
-        Expect(ball.Vertices.Min(v => v.Position.X) < 3f && ball.Vertices.Max(v => v.Position.Z) > 17f
-            && ball.Vertices.All(v => v.TextureCoordinate.Y is > 0.49f and < 1.01f), "a ball that looks left is not one");
+        var spots = Enemy3D.EyeLeft(new Enemy3D.Dots(disc, new Rectangle(0, 40, 60, 40), 60, 80))[0].Vertices;
+        Expect(spots.Min(v => v.Position.X) < 2f && spots.Max(v => v.Position.Z) > 8f
+            && spots.All(v => v.TextureCoordinate.Y is > 0.5f and < 1f), "a ball that looks left is not one");
     }
 }

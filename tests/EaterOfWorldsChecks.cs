@@ -584,163 +584,34 @@ public static class EaterOfWorldsChecks
 
     // ---- drawing ----
 
-    // A made-up sprite: a round body, with two mandibles or legs in front when asked,
-    // and a hole through the middle.
-    private static Color[] Sprite(int w, int h, bool mandibles, bool hole)
-    {
-        var px = new Color[w * h];
-        for (int y = 4; y < h - 4; y++)
-            for (int x = 0; x < w; x++)
-            {
-                bool on = mandibles && y < h / 3 ? x is >= 6 and < 12 || (x >= w - 12 && x < w - 6) : x >= 8 && x < w - 8;
-                if (hole && Math.Abs(x - w / 2) < 3 && Math.Abs(y - h * 2 / 3) < 3) on = false;
-                if (on) px[y * w + x] = Color.White;
-            }
-        return px;
-    }
-
+    // Bodies overlap at every joint of a real, bent worm, and none turns over from one tick to the next.
     private static void Drawing()
     {
-        const int w = 56, h = 72;
-        Setup(true, false, Home + 14f);
-        var into = new VertexPositionColorTexture[Enemy3D.EaterVertices];
-        var frame = new Rectangle(0, 0, w, h);
-        var directions = new[]
-        {
-            Vector3.UnitX, Vector3.UnitZ, -Vector3.UnitZ, Vector3.Up, Vector3.Down,
-            Vector3.Normalize(new Vector3(1f, 0.6f, -0.8f)),
-        };
-        var eyes = new[]
-        {
-            Vector3.UnitZ * 9f, -Vector3.UnitX * 9f, Vector3.Up * 9f, Vector3.Down * 9f,
-            new Vector3(0.3f, 9f, 0.2f), new Vector3(5f, 2f, -6f),
-        };
-        float thinnest = float.MaxValue;
-        foreach (bool mandibles in new[] { false, true })
-        {
-            Color[] sprite = Sprite(w, h, mandibles, true);
-            var outline = Enemy3D.ReadOutline(sprite, w, h);
-            NPC n = Main.npc[1] = new NPC { whoAmI = 1 };
-            n.SetDefaults(NPCID.EaterofWorldsHead);
-            n.active = true;
-            n.position = new Vector2(Px * 16, (FloorY - 20) * 16);
-            foreach (Vector3 along in directions)
-                foreach (Vector3 from in eyes)
-                {
-                    Put(n, Home + 14f, along);
-                    Vector3 center = Enemy3D.GetWorldCenter(n), eye = center + from, look = Vector3.Normalize(-from);
-                    Vector3 right = Vector3.Cross(look, Vector3.Up);
-                    right = right.LengthSquared() < 1e-6f ? Vector3.UnitX : Vector3.Normalize(right);
-                    Vector3 up = Vector3.Cross(right, look);
-                    int count = Enemy3D.EaterBody(n, outline, right, eye, frame, w, h, Color.White, into);
-                    string label = $"{(mandibles ? "mandibles" : "body")} along {along} from {from}";
-                    Expect(count == into.Length, $"{label}: {count} vertices");
-                    Expect(into.All(v => float.IsFinite(v.Position.LengthSquared()) && v.TextureCoordinate.X is >= 0f and <= 1f && v.TextureCoordinate.Y is >= 0f and <= 1f),
-                        $"{label}: broken vertex");
-                    // Its front is ahead: vertices lie along the direction by their row in the sprite.
-                    for (int i = 0; i < Enemy3D.Bands * Enemy3D.Sides * 6; i++)
-                    {
-                        float ahead = Vector3.Dot(into[i].Position - center, along) * 16f, row = h / 2f - into[i].TextureCoordinate.Y * h;
-                        if (MathF.Abs(ahead - row) > 0.6f) { Expect(false, $"{label}: row {row:0.0} drawn {ahead:0.0} px ahead"); break; }
-                    }
-                    // What is seen: rays through a grid of points, keeping only opaque texels.
-                    (float wide, float tall, bool middle) = Seen(into, count, sprite, w, h, center, right, up);
-                    thinnest = MathF.Min(thinnest, MathF.Min(wide, tall));
-                    Expect(MathF.Min(wide, tall) > 24f, $"{label}: looks {wide:0} by {tall:0} px, a sliver");
-                    Expect(middle, $"{label}: nothing drawn at the middle of the segment");
-                }
-
-            // From the side it is the sprite itself: holes and the gap between mandibles stay empty.
-            Put(n, Home + 14f, Vector3.Up);
-            Vector3 c = Enemy3D.GetWorldCenter(n);
-            int total = Enemy3D.EaterBody(n, outline, Vector3.UnitX, c + Vector3.UnitZ * 900f, frame, w, h, Color.White, into);
-            int wrong = 0;
-            for (int y = 1; y < h; y += 3)
-                for (int x = 1; x < w; x += 3)
-                {
-                    float girth = 0.92f + 0.08f * Math.Clamp((y + 0.5f - 4f) / (h - 8f), 0f, 1f);
-                    bool opaque = sprite[y * w + x].A > 0;
-                    if (Neighbours(sprite, w, h, x, y, opaque) != 9) continue; // not on an outline
-                    // The camera looks along -Z with its right at +X, and so does the picture.
-                    var p = new Vector2((x + 0.5f - w / 2f) * girth, h / 2f - y - 0.5f) / 16f;
-                    float side = Vector3.Dot(into[0].Position - c, Vector3.UnitX) >= 0f ? 1f : -1f; // side 0 is the sprite's right
-                    if (Hit(into, total, sprite, w, h, c, Vector3.UnitX * side, Vector3.Up, p) != opaque) wrong++;
-                }
-            Expect(wrong == 0, $"{(mandibles ? "mandibles" : "body")}: {wrong} points unlike the sprite from the side");
-        }
-
-        // Neighbours in a real, bent worm: the bodies overlap at every joint.
+        const float reach = 90f / 32f; // half of vanilla's shortest picture, tiles
         Setup(true, true, Home + 14f);
         Summon();
-        for (int t = 0; t < 700; t++) { Heal(); Tick(); }
-        var plain = Enemy3D.ReadOutline(null, w, h);
-        Expect(plain.Half.All(x => x == w / 2f) && plain.Row[0] == 0f && plain.Row[^1] == h, "unreadable texture: not a plain full-width body");
-        Expect(Enemy3D.ReadOutline(new Color[w * h], w, h).Half.All(x => x == w / 2f), "blank texture: not a plain body");
-        var solid = Enemy3D.ReadOutline(Sprite(w, h, false, false), w, h);
-        float least = float.MaxValue;
+        float least = float.MaxValue, turned = 1f;
+        var backs = new Dictionary<int, Vector3>();
+        for (int t = 0; t < 700; t++)
+        {
+            Heal();
+            Tick();
+            foreach (NPC n in Worm())
+            {
+                Vector3 back = Enemy3D.BackSide(n);
+                if (backs.TryGetValue(n.whoAmI, out Vector3 before) && t > 60)
+                    turned = MathF.Min(turned, Vector3.Dot(before, back));
+                backs[n.whoAmI] = back;
+                Expect(MathF.Abs(Vector3.Dot(back, Enemy3D.AlongOf(n))) < 1e-3f, "a back that is not across its body");
+            }
+        }
         foreach (NPC n in Worm().Where(n => n.type != 13))
         {
-            Vector3 a = Enemy3D.GetWorldCenter(n), b = Enemy3D.GetWorldCenter(Main.npc[(int)n.ai[1]]), way = Vector3.Normalize(b - a);
-            float front = Reach(n, way, solid, frame, into, a), back = Reach(Main.npc[(int)n.ai[1]], -way, solid, frame, into, b);
-            least = MathF.Min(least, front + back - Vector3.Distance(a, b));
+            Vector3 a = Enemy3D.GetWorldCenter(n), b = Enemy3D.GetWorldCenter(Main.npc[(int)n.ai[1]]);
+            least = MathF.Min(least, 2f * reach - Vector3.Distance(a, b));
         }
         Expect(least > 0f, $"a gap of {-least * 16f:0.0} px between two segments");
-        NPC one = Worm()[3];
-        long bytes = GC.GetAllocatedBytesForCurrentThread();
-        Enemy3D.EaterBody(one, solid, Vector3.UnitX, Me, frame, w, h, Color.White, into);
-        bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
-        Expect(bytes == 0, $"{bytes} bytes allocated per segment drawn");
-        Console.WriteLine($"  drawing: never thinner than {thinnest:0} px on screen from {directions.Length * eyes.Length} views, joints overlap by {least * 16f:0.0} px or more");
-    }
-
-    private static float Reach(NPC n, Vector3 way, Enemy3D.Outline o, Rectangle frame, VertexPositionColorTexture[] into, Vector3 center)
-    {
-        int count = Enemy3D.EaterBody(n, o, Vector3.UnitX, Me, frame, frame.Width, frame.Height, Color.White, into);
-        float most = 0f;
-        for (int i = 0; i < count; i++)
-            most = MathF.Max(most, Vector3.Dot(into[i].Position - center, way));
-        return most;
-    }
-
-    private static int Neighbours(Color[] sprite, int w, int h, int x, int y, bool opaque)
-    {
-        int same = 0;
-        for (int j = y - 1; j <= y + 1; j++)
-            for (int i = x - 1; i <= x + 1; i++)
-                if ((i >= 0 && j >= 0 && i < w && j < h && sprite[j * w + i].A > 0) == opaque) same++;
-        return same;
-    }
-
-    private static (float Wide, float Tall, bool Middle) Seen(VertexPositionColorTexture[] v, int count, Color[] sprite, int w, int h,
-        Vector3 center, Vector3 right, Vector3 up)
-    {
-        float x0 = 99f, x1 = -99f, y0 = 99f, y1 = -99f;
-        for (int y = -40; y <= 40; y += 4)
-            for (int x = -40; x <= 40; x += 4)
-                if (Hit(v, count, sprite, w, h, center, right, up, new Vector2(x + 0.13f, y + 0.17f) / 16f))
-                {
-                    x0 = MathF.Min(x0, x); x1 = MathF.Max(x1, x);
-                    y0 = MathF.Min(y0, y); y1 = MathF.Max(y1, y);
-                }
-        return (x1 - x0, y1 - y0, x0 <= 0f && x1 >= 0f && y0 <= 0f && y1 >= 0f);
-    }
-
-    // Whether anything opaque is drawn at a point of the picture (seen in parallel).
-    private static bool Hit(VertexPositionColorTexture[] v, int count, Color[] sprite, int w, int h, Vector3 center, Vector3 right, Vector3 up, Vector2 p)
-    {
-        Vector2 On(int i) => new(Vector3.Dot(v[i].Position - center, right), Vector3.Dot(v[i].Position - center, up));
-        for (int i = 0; i < count; i += 3)
-        {
-            Vector2 a = On(i), b = On(i + 1) - a, c = On(i + 2) - a, q = p - a;
-            float area = b.X * c.Y - b.Y * c.X;
-            if (MathF.Abs(area) < 1e-9f) continue;
-            float s = (q.X * c.Y - q.Y * c.X) / area, t = (b.X * q.Y - b.Y * q.X) / area;
-            if (s < 0f || t < 0f || s + t > 1f) continue;
-            Vector2 uv = v[i].TextureCoordinate + (v[i + 1].TextureCoordinate - v[i].TextureCoordinate) * s
-                + (v[i + 2].TextureCoordinate - v[i].TextureCoordinate) * t;
-            int x = Math.Clamp((int)(uv.X * w), 0, w - 1), y = Math.Clamp((int)(uv.Y * h), 0, h - 1);
-            if (sprite[y * w + x].A > 0) return true;
-        }
-        return false;
+        Expect(turned > 0f, $"a segment turned over within a tick: {turned:0.00}");
+        Console.WriteLine($"  drawing: joints overlap by {least * 16f:0.0} px or more, backs turn at most {MathF.Acos(turned):0.00} a tick");
     }
 }

@@ -190,7 +190,7 @@ public static partial class Enemy3D
                 Vector3 reach = Vector3.Normalize(aside * side - faces * 0.45f) * (half.Width * scale / 32f);
                 Picture(center - faces * 0.3f + reach, reach * side, Vector3.Up * (half.Height * scale / 32f), half, sheet.Width, sheet.Height, color, Quads);
                 if (solid)
-                    DrawSolid(gd, effect, sheet, 6);
+                    DrawSolid(gd, effect, sheet, 6, Thin);
                 else
                     Draw(gd, effect, skin ?? sheet, 6);
             }
@@ -207,7 +207,7 @@ public static partial class Enemy3D
 
         void Put(Texture2D sheet, Rectangle part, float ahead)
         {
-            Upright(center, right, eye, part, sheet.Width, sheet.Height, npc.scale / 32f, 0f, shade, Quads);
+            Upright(center, right, LevelWith(eye, npc), part, sheet.Width, sheet.Height, npc.scale / 32f, 0f, shade, Quads);
             TurnQuads(Quads, 6, center, Outward(Quads, eye), faces);
             for (int i = 0; i < 6; i++)
                 Quads[i].Position += faces * ahead;

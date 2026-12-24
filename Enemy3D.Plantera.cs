@@ -160,24 +160,6 @@ public static partial class Enemy3D
 
     // ---- drawing ----
 
-    // The same picture `copies` times around the axis up through it: petals and claws on every side.
-    internal static int AroundQuads(Vector3 center, Vector3 axis, int copies, bool left, Rectangle frame, int width, int height,
-        float scale, Color shade, VertexPositionColorTexture[] into)
-    {
-        Vector3 across = Vector3.Cross(axis, MathF.Abs(axis.Y) < 0.9f ? Vector3.Up : Vector3.UnitX);
-        across.Normalize();
-        for (int i = 0; i < copies; i++)
-        {
-            Vector3 side = Vector3.TransformNormal(across, Matrix.CreateFromAxisAngle(axis, i * MathHelper.Pi / copies));
-            (Vector3 x, Vector3 y) = left ? (-axis, side) : (side, axis);
-            Picture(center, x * (frame.Width * scale / 32f), y * (frame.Height * scale / 32f), frame, width, height, shade, OneQuad);
-            OneQuad.CopyTo(into, i * 6);
-        }
-        return copies * 6;
-    }
-
-    private static readonly VertexPositionColorTexture[] OneQuad = new VertexPositionColorTexture[6];
-
     public static void DrawPlantera(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex, Rectangle frame, Color shade)
     {
         Vector3 center = GetWorldCenter(npc);
@@ -189,7 +171,10 @@ public static partial class Enemy3D
             : TerrariumSystem.Player.Position + Vector3.Up * (Player3D.Height / 2f) - center;
         axis = axis.LengthSquared() > 0.01f ? Vector3.Normalize(axis) : Vector3.Up;
         axis = Gaze[npc.whoAmI] = TurnTo(Gaze[npc.whoAmI], axis, Vector3.Up, 0.2f);
-        DrawSolid(gd, effect, tex, AroundQuads(center, axis, npc.type == NPCID.Plantera ? 3 : 2, npc.type == NPCID.PlanterasTentacle, frame,
-            tex.Width, tex.Height, npc.scale, shade, Quads));
+        Vector3 side = Vector3.Normalize(Vector3.Cross(axis, MathF.Abs(axis.Y) < 0.9f ? Vector3.Up : Vector3.UnitX));
+        bool left = npc.type == NPCID.PlanterasTentacle; // the way its picture looks
+        float scale = npc.scale / 32f;
+        Picture(center, (left ? -axis : side) * (frame.Width * scale), (left ? side : axis) * (frame.Height * scale), frame, tex.Width, tex.Height, shade, Quads);
+        DrawSolid(gd, effect, tex, 6, left ? EyeLeft : npc.type != NPCID.Plantera ? Hook : frame.Y >= frame.Height * 4 ? Maw : Bloom);
     }
 }

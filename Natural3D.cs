@@ -83,6 +83,9 @@ public static class Natural3D
     // True while the live block is still the original one.
     internal static bool Unchanged(int x, int y) => NaturalTile.From(Main.tile[x, y]).SameTile(At(x, y));
 
+    // After Load: the cells whose live tile may differ from the remembered one.
+    internal static IEnumerable<int> ChangedCells => _changed;
+
     public static void Ensure()
     {
         if (Main.maxTilesX > 0 && Main.maxTilesY > 0)

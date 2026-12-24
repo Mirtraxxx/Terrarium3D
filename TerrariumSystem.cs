@@ -251,6 +251,7 @@ namespace Terrarium3D
             SkyIsland3D.SaveWorldData(tag);
             LiquidFlow3D.SaveWorldData(tag);
             Natural3D.Save(tag);
+            Spread3D.Save(tag);
         }
 
         // Remember the world before the first tick can change it.
@@ -260,6 +261,7 @@ namespace Terrarium3D
                 return;
             Natural3D.Ensure();
             SkyIsland3D.EnsureBuilt();
+            Spread3D.Update();
         }
 
         public override void LoadWorldData(TagCompound tag)
@@ -279,6 +281,7 @@ namespace Terrarium3D
             DungeonEntrance3D.Load(tag);
             SkyIsland3D.LoadWorldData(tag);
             LiquidFlow3D.LoadWorldData(tag);
+            Spread3D.Load(tag);
         }
 
         private static bool ShouldSkipVanillaTiles()

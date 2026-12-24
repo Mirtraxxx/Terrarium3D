@@ -386,7 +386,8 @@ public static class Liquid3D
             _epoch++;
         _cacheVersion = World3D.Version;
         foreach (World3D.EditRegion r in _edits)
-            InvalidateAround(cx, cy, r.MinTx, r.MinTy, r.MaxTx, r.MaxTy);
+            if (!r.Background) // a conversion moves no liquid and no ground
+                InvalidateAround(cx, cy, r.MinTx, r.MinTy, r.MaxTx, r.MaxTy);
 
         // Terraria changes tiles without logging them (liquid, grass, doors), so
         // compare everything a cached column can depend on with the last rebuild.
@@ -534,6 +535,8 @@ public static class Liquid3D
             return true;
         foreach (World3D.EditRegion r in _edits)
         {
+            if (r.Background)
+                continue;
             const int reach = EditMargin + 1; // a face also reads the next column
             if ((long)(r.MaxTx - r.MinTx + 2 * reach) * (r.MaxTy - r.MinTy + 2 * reach) > 4096)
                 return true;

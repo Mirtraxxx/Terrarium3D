@@ -97,6 +97,7 @@ public static class Checks
         ("depth-rules", DepthChecks.Rules),
         ("depth-edits", DepthChecks.Edits),
         ("depth-chests", DepthChecks.Chests),
+        ("depth-spread", DepthSpreadChecks.Run),
         ("mod-windows", WindowChecks.CheatSheet),
         ("projectile-depth", ProjectileChecks.Run),
         ("ranged-mobs", RangedChecks.Run),

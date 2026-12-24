@@ -170,6 +170,41 @@ public static class RendererChecks
         Checks.Assert(beside.SequenceEqual(away), "the torch is out when the chunk is built from afar");
     }
 
+    // A block hit by a pickaxe swells for 10 ticks as in vanilla: closed all round, with the
+    // pictures its chunk draws, buried or not.
+    public static void MiningSwell()
+    {
+        Fresh();
+        bool wobble = Main.SettingsEnabled_MinersWobble;
+        Main.SettingsEnabled_MinersWobble = true;
+        var steps = Enumerable.Range(0, 12).Select(t => Renderer3D.MiningSwell((uint)t, 0.5f)).ToArray();
+        Checks.Assert(steps[0] == 1f && steps[5] == 1.2f && steps[1] < steps[3] && steps[9] < steps[7] && steps[10] == 1f, "wrong curve");
+        Checks.Assert(Renderer3D.MiningSwell(5, 0.1f) == 1f, "swells on a scratch");
+        Main.SettingsEnabled_MinersWobble = false;
+        Checks.Assert(Renderer3D.MiningSwell(5, 0.5f) == 1f, "ignores the game's setting");
+        Main.SettingsEnabled_MinersWobble = wobble;
+
+        var renderer = NewRenderer();
+        const int x = 60;
+        int y = SyntheticWorld.GroundY(x), z = World3D.HomeZ;
+        Settle(renderer, View(x, y - 2, false));
+        var chunk = renderer.Chunks.Single(c => c.Core.Contains(x, y));
+        var plain = new List<VertexPositionColorTexture>();
+        var grass = new List<VertexPositionColorTexture>();
+        foreach (int ty in new[] { y, y + 6 })
+        {
+            Checks.Assert(renderer.SwollenBlock(x, ty, z, 1.2f, plain, grass) != null, $"no block at row {ty}");
+            var all = plain.Concat(grass).ToList();
+            Vector3 middle = new(x + 0.5f, -ty - 0.5f, z + 0.5f);
+            Checks.Assert(all.Count == 36, $"{all.Count} vertices at row {ty}, not six faces");
+            Checks.Assert(all.All(v => Math.Abs(Vector3.Distance(v.Position, middle) - 0.6f * MathF.Sqrt(3f)) < 0.001f), "not a cube of 1.2");
+            Checks.Assert(all.Chunk(6).Select(f => f.Aggregate(Vector3.Zero, (sum, v) => sum + v.Position)).Distinct().Count() == 6, "a side twice");
+        }
+        renderer.SwollenBlock(x, y, z, 1f, plain, grass);
+        var drawn = chunk.CpuVertices.Select(v => (v.Position, v.TextureCoordinate)).ToHashSet();
+        Checks.Assert(plain.Concat(grass).Count(v => drawn.Contains((v.Position, v.TextureCoordinate))) >= 6, "its top is not the one the chunk draws");
+    }
+
     // The cave background picture never hangs in the middle of a cave, hiding what is behind it.
     public static void MeshBackdrop()
     {

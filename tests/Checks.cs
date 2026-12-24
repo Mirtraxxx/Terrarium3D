@@ -33,6 +33,7 @@ public static class Checks
         ("bench-crater", BenchCrater),
         ("mesh-faces", RendererChecks.MeshFaces),
         ("mesh-torches", RendererChecks.MeshTorches),
+        ("mining-swell", RendererChecks.MiningSwell),
         ("mesh-backdrop", RendererChecks.MeshBackdrop),
         ("mesh-bomb", RendererChecks.MeshBomb),
         ("mesh-stations", RendererChecks.MeshStations),

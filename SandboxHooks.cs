@@ -18,6 +18,7 @@ public static class SandboxHooks
     public static int MiningTy { get; set; }
     public static int MiningZ { get; set; }
     public static float MiningProgress { get; set; } // 0..1
+    public static uint MiningHitTick { get; set; }   // Main.GameUpdateCount of the last hit
 
     // Tree chop shake feedback for Renderer3D.
     public static int ShakingTreeTx { get; set; } = -1;

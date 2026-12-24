@@ -26,6 +26,7 @@ install: `-p:tML=<folder>\`.
 | edit-log | craters and single edits are one `TryGetEditsSince` region; every changed voxel is within it plus the `Influence` constants; `Reset` returns false |
 | packaging | `build.txt` keeps `tests/` out of the mod |
 | bench-fill, bench-crater | ms, reference and current |
+| mining-swell | a block hit by a pickaxe swells to 1.2 and back in 10 ticks, from a fifth broken on and only with the game's setting on; six closed faces with the pictures its chunk draws |
 | mesh-torches | a torch off the middle layer lights the blocks around it whether the mesh was built with the player beside it or far away |
 | mesh-backdrop | the cave background picture is only ever on the glass, never inside a cave |
 | mesh-faces | every open block face near the crimson chasm is meshed exactly once at every depth (no holes in cave walls) |

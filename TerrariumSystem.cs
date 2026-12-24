@@ -1596,6 +1596,7 @@ namespace Terrarium3D
             SandboxHooks.MiningTy = h.Ty;
             SandboxHooks.MiningZ = h.Z;
             SandboxHooks.MiningProgress = Math.Clamp(_mineDamage / hardness, 0f, 1f);
+            SandboxHooks.MiningHitTick = Main.GameUpdateCount;
 
             if (_mineDamage < hardness)
             {

@@ -3788,11 +3788,15 @@ namespace Terrarium3D
                 }
             }
             Vector3 center = new(SandboxHooks.MiningTx + 0.5f, -SandboxHooks.MiningTy - 0.5f, SandboxHooks.MiningZ + 0.5f);
+            float swell = MiningSwell(Main.GameUpdateCount - SandboxHooks.MiningHitTick, SandboxHooks.MiningProgress);
+            if (swell > 1f)
+                DrawSwollenBlock(gd, SandboxHooks.MiningTx, SandboxHooks.MiningTy, SandboxHooks.MiningZ, swell);
+            float half = 0.508f * swell;
             int count = 0;
             void Face(Vector3 normal, Vector3 u, Vector3 v)
             {
-                Vector3 p = center + normal * 0.508f;
-                u *= 0.508f; v *= 0.508f;
+                Vector3 p = center + normal * half;
+                u *= half; v *= half;
                 _crackFaces[count++] = new(p - u - v, Color.White, Vector2.Zero);
                 _crackFaces[count++] = new(p + u - v, Color.White, Vector2.UnitX);
                 _crackFaces[count++] = new(p + u + v, Color.White, Vector2.One);
@@ -3814,6 +3818,93 @@ namespace Terrarium3D
             DrawBoxes(gd, _crackFaces, count);
             gd.DepthStencilState = depth;
             gd.BlendState = blend;
+        }
+
+        // HitTile.DrawFreshAnimations: for 10 ticks after a hit that leaves the block at
+        // least a fifth broken, it swells to 1.2 and back.
+        internal static float MiningSwell(uint ticks, float progress)
+        {
+            if (ticks >= 10 || progress < 0.2f || !Main.SettingsEnabled_MinersWobble)
+                return 1f;
+            float t = ticks / 5f;
+            return 1f + 0.2f * (t < 1f ? t : 2f - t);
+        }
+
+        private readonly List<VertexPositionColorTexture> _swollenPlain = new(), _swollenGrass = new();
+        private readonly byte[] _swollenOcc = new byte[27];
+        private VertexPositionColorTexture[] _swollenVerts = new VertexPositionColorTexture[36];
+
+        private void DrawSwollenBlock(GraphicsDevice gd, int tx, int ty, int z, float scale)
+        {
+            Texture2D sheet = SwollenBlock(tx, ty, z, scale, _swollenPlain, _swollenGrass);
+            if (sheet == null)
+                return;
+            GrassTops.Upload(gd);
+            foreach (var (faces, texture) in new[] { (_swollenPlain, sheet), (_swollenGrass, GrassTops.Texture) })
+            {
+                if (faces.Count == 0 || texture == null)
+                    continue;
+                faces.CopyTo(_swollenVerts);
+                _effect.Texture = texture;
+                DrawBoxes(gd, _swollenVerts, faces.Count);
+            }
+        }
+
+        // The six faces of a block as its chunk draws them, scaled about its middle and
+        // darkened as vanilla does. The tile sheet of the plain ones, null if it is no block.
+        internal Texture2D SwollenBlock(int tx, int ty, int z, float scale,
+            List<VertexPositionColorTexture> plain, List<VertexPositionColorTexture> grass)
+        {
+            plain.Clear();
+            grass.Clear();
+            const int stepX = 9, stepY = 3, at = 13;
+            if (_cells.Length == 0 || !World3D.TryGetTileType(tx, ty, z, out ushort type))
+                return null;
+            byte[] occ = _swollenOcc;
+            for (int i = 0; i < occ.Length; i++)
+            {
+                occ[i] = 0;
+                if (World3D.TryGetTileType(tx + i / stepX - 1, ty + i / stepY % 3 - 1, z + i % 3 - 1, out ushort beside))
+                {
+                    LearnCell((ushort)(beside + 1));
+                    occ[i] = _cells[beside + 1].Occ;
+                }
+            }
+            CellInfo info = _cells[type + 1];
+            if ((info.Flags & CellFlags.Cube) == 0 || info.Texture is not { IsDisposed: false })
+                return null;
+            Texture2D sheet = info.Texture;
+            int slot = info.TopSlot;
+            Tile tile = Main.tile[tx, ty];
+            if ((info.Flags & CellFlags.Grass) != 0 && tile.HasTile && tile.TileType == type && tile.TileColor != 0
+                && GrassTops.PaintedSheet(type, tile.TileColor) is { } painted)
+            {
+                slot = GrassTops.Slot(type, sheet, tile.TileColor, painted);
+                sheet = painted;
+            }
+            Color light = Warm(EntityLight(tx, ty, _underground ? 0.03f : 0.35f), tx, ty, z + 0.5f);
+            light = new Color(light.ToVector3() * 0.8f);
+            void Emit() => EmitVoxelFaces(plain, tx, ty, z, info, light, grass, slot, GrassTops.Style,
+                occ, at, stepX, stepY, false, false);
+            Emit();
+            // Then the faces its neighbours hide, one at a time: they show round the edge.
+            ReadOnlySpan<int> sides = stackalloc int[] { -1, 1, -stepY, stepY, -stepX, stepX };
+            Span<byte> around = stackalloc byte[6];
+            for (int k = 0; k < 6; k++)
+                around[k] = occ[at + sides[k]];
+            for (int k = 0; k < 6; k++)
+            {
+                if (around[k] == 0)
+                    continue;
+                for (int j = 0; j < 6; j++)
+                    occ[at + sides[j]] = j == k ? (byte)0 : (byte)(around[j] | 1);
+                Emit();
+            }
+            Vector3 middle = new(tx + 0.5f, -ty - 0.5f, z + 0.5f);
+            foreach (var faces in new[] { plain, grass })
+                for (int i = 0; i < faces.Count; i++)
+                    faces[i] = new(middle + (faces[i].Position - middle) * scale, faces[i].Color, faces[i].TextureCoordinate);
+            return sheet;
         }
 
         private void DrawTargetWireframe(GraphicsDevice gd, Raycast3D.HitResult target)

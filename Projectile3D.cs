@@ -23,13 +23,15 @@ public static class Projectile3D
         public float Z;     // tiles
         public float Vz;    // px per update, like Projectile.velocity
         public float Turn;  // px per update, the homing strength seen in X/Y
-        public float HeadingX, HeadingZ; // Drifts(): the plane its AI runs in
+        public float HeadingX, HeadingZ; // Drifts(), Planar(): the plane its AI runs in
+        public Vector2 Seen; // the newest of oldPos whose depth is in Trail
     }
 
     private const float AimCone = 0.707f;   // cos 45: beyond that the shot was not meant for the player
     private const float FollowSpeed = 0.25f; // tiles per tick, for minions and pets
 
     private static readonly State[] States = new State[Main.maxProjectiles + 1];
+    private static readonly float[,] Trail = new float[Main.maxProjectiles + 1, 80]; // the depths of oldPos, for Trails()
     private static int _moving = -1; // slot inside Projectile.Update right now
     private static bool _blockedZ;   // its Z step this tick ran into a voxel
 
@@ -122,10 +124,19 @@ public static class Projectile3D
                 {
                     s.Z = z;
                     s.Vz = vz;
+                    if (Planar(p))
+                        (s.HeadingX, s.HeadingZ) = Enemy3D.PlaneHeading;
                     break;
                 }
                 s.Z = Enemy3D.GetZ(npc);
                 s.Aim = source is not EntitySource_Death && npc.life > 0; // death bursts have no aim
+                break;
+            case Projectile parent when parent != p && Enemy3D.PlaceShot(parent, p, out float depth, out float inward):
+                s.Npc = true;
+                s.Z = depth;
+                s.Vz = inward;
+                if (Planar(p))
+                    (s.HeadingX, s.HeadingZ) = Enemy3D.PlaneHeading;
                 break;
             case Projectile parent when parent != p:
                 s.Z = GetZ(parent);
@@ -175,18 +186,55 @@ public static class Projectile3D
     // see that in X/Y, so their AI runs in the plane through them and the player.
     private static bool Drifts(Projectile p)
         => p.type is ProjectileID.DesertDjinnCurse or ProjectileID.DandelionSeed
-            || p.type == ProjectileID.SharknadoBolt && p.ai[1] > 0f; // the one that follows; it turns at once
+            || p.type == ProjectileID.SharknadoBolt && p.ai[1] > 0f // the one that follows; it turns at once
+            || p.type is ProjectileID.CultistBossFireBall or ProjectileID.CultistBossFireBallClone && p.ai[1] < 200f
+            || p.type == ProjectileID.CultistBossLightningOrb; // it stands, and shoots
+
+    // Shots that are a figure in vanilla's X/Y, or turn within it: they keep the plane they were
+    // shot in, and are drawn and touch the player there (Enemy3D.Shots.cs).
+    internal static bool Planar(Projectile p)
+        => p.type is ProjectileID.CultistBossIceMist or ProjectileID.CultistBossLightningOrbArc or ProjectileID.CultistRitual;
+
+    // The plane a Planar() shot lies in.
+    internal static Vector3 Heading(Projectile p)
+        => Owns(p) && (States[p.whoAmI].HeadingX != 0f || States[p.whoAmI].HeadingZ != 0f)
+            ? new Vector3(States[p.whoAmI].HeadingX, 0f, States[p.whoAmI].HeadingZ) : Vector3.UnitX;
+
+    // Shots that are drawn, and hit, all along where they have been.
+    private static bool Trails(Projectile p) => p.type == ProjectileID.CultistBossLightningOrbArc;
+
+    // Where it was, `i` places back; false past the end of its trail.
+    internal static bool Was(Projectile p, int i, out Vector3 at)
+    {
+        at = default;
+        if (i >= p.oldPos.Length || i >= Trail.GetLength(1) || p.oldPos[i] == Vector2.Zero)
+            return false;
+        at = new Vector3((p.oldPos[i].X + p.width / 2f) / 16f, -(p.oldPos[i].Y + p.height / 2f) / 16f, Trail[p.whoAmI, i]);
+        return true;
+    }
+
+    private static void Remember(Projectile p, ref State s)
+    {
+        if (p.oldPos[0] == s.Seen)
+            return;
+        s.Seen = p.oldPos[0];
+        for (int i = Math.Min(p.oldPos.Length, Trail.GetLength(1)) - 1; i > 0; i--)
+            Trail[p.whoAmI, i] = Trail[p.whoAmI, i - 1];
+        Trail[p.whoAmI, 0] = s.Z;
+    }
 
     private static void Drift(On_Projectile.orig_VanillaAI orig, Projectile p, ref State s)
     {
         var at = new Vector3(p.Center.X / 16f, -p.Bottom.Y / 16f, s.Z);
-        Vector2 real = Enemy3D.EnterPlane(p, at, p.Center.X, ref s.HeadingX, ref s.HeadingZ);
+        bool keeps = Planar(p) && (s.HeadingX != 0f || s.HeadingZ != 0f);
+        Vector2 real = keeps ? Enemy3D.HoldPlane(p, at, p.Center.X, s.HeadingX, s.HeadingZ)
+            : Enemy3D.EnterPlane(p, at, p.Center.X, ref s.HeadingX, ref s.HeadingZ);
         float along = p.velocity.X * s.HeadingX + s.Vz * s.HeadingZ;
         var across = new Vector2(p.velocity.X - along * s.HeadingX, s.Vz - along * s.HeadingZ);
         p.velocity.X = along;
         try { orig(p); }
         finally { Enemy3D.LeavePlane(real); }
-        across *= 0.9f; // the speed across the plane is not vanilla's to see: let it die out
+        across *= keeps ? 0f : 0.9f; // the speed across the plane is not vanilla's to see: let it die out
         float after = p.velocity.X;
         p.velocity.X = after * s.HeadingX + across.X;
         s.Vz = after * s.HeadingZ + across.Y;
@@ -286,6 +334,31 @@ public static class Projectile3D
     }
 
     // ---- damage ----
+
+    // As vanilla has it, within its own plane: the player is where they are along that.
+    private static bool TouchesInPlane(On_Projectile.orig_Colliding orig, Projectile p, Rectangle mine, Rectangle target)
+    {
+        ref State s = ref States[p.whoAmI];
+        Vector3 h = Heading(p), player = TerrariumSystem.Player.Position;
+        float dx = player.X * 16f - p.Center.X, dz = (player.Z - s.Z) * 16f;
+        if (MathF.Abs(dx * h.Z - dz * h.X) > Player3D.HalfWidth * 16f + Enemy3D.ShotDepth(p) / 2f)
+            return false;
+        target.X = (int)(p.Center.X + dx * h.X + dz * h.Z) - target.Width / 2;
+        float speed = p.velocity.X;
+        p.velocity.X = speed * h.X + s.Vz * h.Z;
+        try { return orig(p, mine, target); }
+        finally { p.velocity.X = speed; }
+    }
+
+    private static bool TrailTouches(Projectile p, Rectangle target)
+    {
+        float wide = p.width / 32f + Player3D.HalfWidth, high = p.height / 32f + target.Height / 32f;
+        Vector3 player = new(TerrariumSystem.Player.Position.X, -(target.Y + target.Height / 2f) / 16f, TerrariumSystem.Player.Position.Z);
+        for (int i = 0; Was(p, i, out Vector3 at); i++)
+            if (MathF.Abs(at.X - player.X) <= wide && MathF.Abs(at.Z - player.Z) <= wide && MathF.Abs(at.Y - player.Y) <= high)
+                return true;
+        return false;
+    }
 
     private static bool TouchesPlayer(Projectile p)
     {
@@ -457,8 +530,11 @@ public static class Projectile3D
             _moving = outer;
             _blockedZ = false;
         }
-        if (self.active)
-            Follow(self, ref s);
+        if (!self.active)
+            return;
+        Follow(self, ref s);
+        if (Trails(self))
+            Remember(self, ref s);
     }
 
     private static void OnVanillaAI(On_Projectile.orig_VanillaAI orig, Projectile self)
@@ -469,7 +545,9 @@ public static class Projectile3D
             return;
         }
         ref State s = ref States[_moving];
-        if (s.Npc && self.hostile && Drifts(self))
+        if (Trails(self))
+            Remember(self, ref s);
+        if (s.Npc && self.hostile && (Drifts(self) || Planar(self)))
         {
             Drift(orig, self, ref s);
             return;
@@ -552,10 +630,11 @@ public static class Projectile3D
 
         // Every hostile hit on the player asks Colliding first, before any side effect.
         On_Projectile.Colliding += (orig, self, mine, target) =>
-            self.type == ProjectileID.DeerclopsIceSpike && self.hostile && In3D && Owns(self)
-                && target == Main.player[Main.myPlayer].getRect() ? Enemy3D.SpikeTouches(self) :
-            !(self.hostile && In3D && Owns(self) && target == Main.player[Main.myPlayer].getRect() && !TouchesPlayer(self))
-            && orig(self, mine, target);
+            !(self.hostile && In3D && Owns(self) && target == Main.player[Main.myPlayer].getRect()) ? orig(self, mine, target)
+                : self.type == ProjectileID.DeerclopsIceSpike ? Enemy3D.SpikeTouches(self)
+                : Trails(self) ? TrailTouches(self, target)
+                : Planar(self) ? TouchesInPlane(orig, self, mine, target)
+                : TouchesPlayer(self) && orig(self, mine, target);
         // Your own bombs skip Colliding.
         On_Projectile.BombsHurtPlayers += (orig, self, area, j) =>
         {

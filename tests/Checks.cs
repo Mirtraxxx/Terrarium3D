@@ -73,6 +73,7 @@ public static class Checks
         ("wall-of-flesh", WallOfFleshChecks.Run),
         ("duke-fishron", LateBossChecks.Fishron),
         ("queen-slime", LateBossChecks.QueenSlime),
+        ("lunatic-cultist", LateBossChecks.Cultist),
         ("boss-bodies", SolidChecks.Bodies),
         ("boss-switch", SolidChecks.Switch),
         ("open-door", OpenDoor),

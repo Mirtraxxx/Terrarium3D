@@ -50,6 +50,7 @@ public static partial class Enemy3D
             668, // Deerclops (Enemy3D.Deerclops.cs)
             125, 126, 127, 128, 129, 130, 131, // the Twins and Skeletron Prime (Enemy3D.Swung.cs)
             370, 371, 372, 373, 657, // Duke Fishron, his bubbles and sharks, and Queen Slime
+            439, 440, 454, 455, 456, 457, 458, 459, 521, 522, 523, // the Cultist (Enemy3D.Cultist.cs)
         })
             ranged[type] = true;
         return ranged;
@@ -191,7 +192,7 @@ public static partial class Enemy3D
     }
 
     // The same for a plane that is given: the player is seen where they are along it.
-    private static Vector2 HoldPlane(Entity who, Vector3 at, float centerX, float headingX, float headingZ)
+    internal static Vector2 HoldPlane(Entity who, Vector3 at, float centerX, float headingX, float headingZ)
     {
         (_hx, _hz) = (headingX, headingZ);
         _cx = centerX;
@@ -244,15 +245,34 @@ public static partial class Enemy3D
             AimShot(npc, p, out z, out vz);
             return true;
         }
+        if (PlaceDoubleShot(npc, p, out z, out vz))
+            return true;
+        PlaceInPlane(p, out z, out vz);
+        if (_shots < Shots.Length)
+            Shots[_shots++] = p.whoAmI;
+        return true;
+    }
+
+    // The same for what a shot whose AI runs swung lets go of.
+    internal static bool PlaceShot(Projectile parent, Projectile p, out float z, out float vz)
+    {
+        z = vz = 0f;
+        if (_frame != parent)
+            return false;
+        PlaceInPlane(p, out z, out vz);
+        return true;
+    }
+
+    internal static (float X, float Z) PlaneHeading => (_hx, _hz);
+
+    private static void PlaceInPlane(Projectile p, out float z, out float vz)
+    {
         Vector3 at = Unswung(p.Center.X, p.Center.Y);
         z = Math.Clamp(at.Z, 0f, World3D.Depth - 0.01f);
         p.position.X = at.X * 16f - p.width / 2f;
         float along = p.velocity.X;
         p.velocity.X = along * _hx;
         vz = along * _hz;
-        if (_shots < Shots.Length)
-            Shots[_shots++] = p.whoAmI;
-        return true;
     }
 
     private static void Place(int i)
@@ -263,6 +283,8 @@ public static partial class Enemy3D
         s.Pos = Unswung(npc.Center.X, npc.Bottom.Y);
         s.Pos.Z = Math.Clamp(s.Pos.Z, MinZ, World3D.Depth - MinZ);
         npc.Bottom = new Vector2(s.Pos.X * 16f, npc.Bottom.Y);
+        if (Coasts(npc)) // thrown along this plane, and keeps it
+            (s.HeadingX, s.HeadingZ) = (_hx, _hz);
         if (_spawns < Spawns.Length)
             Spawns[_spawns++] = i;
     }

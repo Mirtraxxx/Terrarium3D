@@ -102,7 +102,7 @@ public static partial class Enemy3D
     }
 
     // What the Destroyer or the wall lets go of, a probe, a leech or a Hungry torn loose, starts
-    // at the depth of where it came out, and so do the sharks of a tornado.
+    // at the depth of where it came out, and so do the sharks of a tornado and what the Cultist's circle calls.
     private static void PlaceChild(IEntitySource source, int i)
     {
         if (!TerrariumSystem.Active3D || source is not EntitySource_Parent { Entity: { } parent })

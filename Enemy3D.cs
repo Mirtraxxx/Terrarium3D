@@ -253,6 +253,8 @@ public static partial class Enemy3D
             }
             else if (IsWallPart(npc))
                 UpdateWallPart(ref s, npc, player, dt);
+            else if (IsDragon(npc))
+                MoveDragon(ref s, npc, dt);
             else if (IsRanged(npc))
                 MoveRanged(ref s, npc, dt, halfW, height, wasOnGround);
             else if (IsFlyer(npc))

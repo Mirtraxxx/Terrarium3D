@@ -7,11 +7,12 @@ using static Terrarium3D.Tests.BossArena;
 
 namespace Terrarium3D.Tests;
 
-// The later bosses that run vanilla's AI swung, against vanilla: Duke Fishron and Queen Slime.
+// The later bosses that run vanilla's AI swung, against vanilla: Duke Fishron, Queen Slime and the Cultist.
 public static class LateBossChecks
 {
     public static void Fishron() => BossArena.Run(FishronFights, FishronDodged, FishronTornado);
     public static void QueenSlime() => BossArena.Run(QueenFights, QueenTeleports, QueenSmashes);
+    public static void Cultist() => BossArena.Run(CultistFights, CultistRitual, CultistLightning, CultistDoom);
 
     private static Trace Meet(int type, bool in3D, float side, bool expert, float life, int ticks, Func<NPC, int> phase, float up = 12f)
     {
@@ -141,5 +142,172 @@ public static class LateBossChecks
                 Expect(MathF.Abs(Projectile3D.GetZ(p) - At(queen).Z) < 0.5f, "the wave is not where she lands");
             });
         Expect(hit, "no wave");
+    }
+
+    // ---- the Lunatic Cultist ----
+
+    private static NPC Called(Vector3 at, float life = 1f, bool in3D = true, bool expert = false)
+    {
+        Fresh(in3D, Home, expert);
+        NPC he = Spawn(NPCID.CultistBoss, at);
+        he.life = (int)(he.lifeMax * life);
+        for (int t = 0; t < 421; t++) Tick(_ => { });
+        return he;
+    }
+
+    // Every attack in turn, his likenesses joining in after the ritual. Vanilla has them right over
+    // the player, and here they lean out to where they can be seen: as far away, but he flies a few
+    // ticks longer to it each time.
+    private static void CultistFights()
+    {
+        foreach (float life in new[] { 1f, 0.4f })
+            Same($"Cultist at {life:P0}", (deep, side) => Meet(NPCID.CultistBoss, deep, side, false, life, life == 1f ? 3400 : 3350, n => (int)n.ai[0]), 30, 6.5f, 0.6f, loose: 0.4f);
+    }
+
+    private static NPC[] Likenesses(NPC he) => Main.npc.Where(n => n.active && n.type == NPCID.CultistBossClone && n.ai[3] == he.whoAmI).ToArray();
+
+    private static void CultistRitual()
+    {
+        foreach (Vector3 at in new[] { new Vector3(12f, 9f, 0f), new Vector3(-6f, 9f, 9f), new Vector3(0f, 12f, -3f) })
+        {
+            NPC he = Called(at);
+            for (int round = 0; round < 2; round++)
+            {
+                he.ai[0] = 5f; he.ai[1] = 0f;
+                for (int t = 0; t < 60; t++) Tick();
+                Projectile circle = Main.projectile.FirstOrDefault(p => p.active && p.type == ProjectileID.CultistRitual);
+                Expect(circle != null, "no circle");
+                if (circle == null) return;
+                Vector3 middle = new(circle.Center.X / 16f, -circle.Center.Y / 16f, Projectile3D.GetZ(circle)), line = Me - middle;
+                line.Y = 0f;
+                NPC[] ring = Likenesses(he).Append(he).ToArray();
+                Expect(ring.Length == 3 + 2 * round, $"{ring.Length} stand around the circle in round {round}");
+                foreach (NPC n in ring)
+                {
+                    Vector3 off = At(n) - middle;
+                    Expect(MathF.Abs(off.Length() - 11.25f) < 0.6f, $"NPC {n.type} stands {off.Length():0.0} from the circle's middle");
+                    Expect(line.Length() < 0.5f || MathF.Abs(Vector3.Dot(off, Vector3.Normalize(line))) < 0.6f, $"NPC {n.type} stands {Vector3.Dot(off, line)} out of the ring");
+                    Expect(At(n).Y - n.height / 32f > -FloorY - 0.5f, $"NPC {n.type} stands in the ground");
+                }
+                for (int i = 0; i < ring.Length; i++)
+                    for (int j = 0; j < i; j++)
+                        Expect(Vector3.Distance(At(ring[i]), At(ring[j])) > 6f, "two stand in one place");
+                if (round == 1)
+                {
+                    ring[0].justHit = true; // a likeness was hit: the ritual fails for the player
+                    for (int t = 0; t < 330; t++) Tick();
+                    NPC head = Main.npc.FirstOrDefault(n => n.active && n.type == NPCID.CultistDragonHead);
+                    Expect(head != null, "no dragon came");
+                    if (head != null) CheckDragon(head);
+                    break;
+                }
+                he.ai[0] = 0f; he.ai[1] = 0f; he.ai[3] = 0f;
+                circle.active = false;
+                for (int t = 0; t < 41; t++) Tick(); // and gather over the player
+                float steps = he.ai[1] / 2f;
+                Expect(he.ai[0] == 1f && steps > 0f, "they do not gather");
+                for (int t = 0; t < steps * 2f && he.ai[0] == 1f; t++) Tick();
+                NPC[] all = Likenesses(he).Append(he).ToArray();
+                foreach (NPC n in all)
+                    Expect((At(n) - Me).Length() is > 11f and < 19.5f, $"NPC {n.type} gathers {(At(n) - Me).Length():0.0} from the player");
+                Expect(all.All(n => all.All(m => m == n || Vector3.Distance(At(n), At(m)) > 4f)), "they gather in one place");
+                Vector3 before = At(he);
+                for (int t = 0; t < 10; t++) Tick();
+                Expect(all.All(n => ((Vector3)State(n, "Vel")).Length() < 0.01f) && Vector3.Distance(before, At(he)) < 0.01f, "they do not stop where they gathered");
+
+                // Fireballs from each of them, at the player.
+                he.ai[0] = 3f; he.ai[1] = 0f;
+                int shots = 0;
+                for (int t = 0; t < 60; t++)
+                    Tick(p =>
+                    {
+                        if (p.type != ProjectileID.CultistBossFireBallClone) return;
+                        shots++;
+                        Vector3 from = new(p.Center.X / 16f, -p.Center.Y / 16f, Projectile3D.GetZ(p)), way = new(p.velocity.X, -p.velocity.Y, Projectile3D.GetVz(p));
+                        Expect(all.Any(n => n.type == NPCID.CultistBossClone && Vector3.Distance(At(n), from) < 3f), $"a fireball out of nothing, at {from - Me}");
+                        Expect(Vector3.Dot(Vector3.Normalize(way), Vector3.Normalize(Me - from)) > 0.8f, "a likeness shoots past the player");
+                    });
+                Expect(shots == all.Length - 1, $"{shots} fireballs from {all.Length - 1} likenesses");
+            }
+        }
+    }
+
+    private static void CheckDragon(NPC head)
+    {
+        for (int t = 0; t < 200; t++) Tick();
+        NPC[] body = Main.npc.Where(n => n.active && n.type is > NPCID.CultistDragonHead and <= NPCID.CultistDragonTail).ToArray();
+        Expect(body.Length == 30, $"a dragon of {body.Length}");
+        foreach (NPC n in body.Where(n => n.ai[1] > 0f)) // vanilla takes slot 0 for none
+            Expect(MathF.Abs(Vector3.Distance(At(n), At(Main.npc[(int)n.ai[1]])) - 36f / 16f) < 1.3f, $"a segment {Vector3.Distance(At(n), At(Main.npc[(int)n.ai[1]])):0.0} behind the one ahead");
+        float closest = float.MaxValue, far = 0f;
+        for (int t = 0; t < 600; t++)
+        {
+            Tick();
+            closest = MathF.Min(closest, (At(head) - Me).Length());
+            far = MathF.Max(far, (At(head) - Me).Length());
+        }
+        Console.WriteLine($"  the dragon came within {closest:0.0} and went {far:0.0} away");
+        Expect(closest < 2.5f && far < 80f, $"the dragon came within {closest:0.0} and went {far:0.0} away");
+    }
+
+    // The orb hangs over him; its bolts reach the player from any side, and hit all along their length.
+    private static void CultistLightning()
+    {
+        foreach (float side in new[] { 0f, 90f, 215f })
+        {
+            NPC he = Called(Bearing(side) * 10f + Vector3.Up * 9f);
+            he.ai[0] = 4f; he.ai[1] = 0f;
+            var touches = typeof(Projectile3D).GetMethod("TrailTouches", Any);
+            float closest = float.MaxValue;
+            int bolts = 0, hits = 0;
+            for (int t = 0; t < 260; t++)
+            {
+                Tick();
+                foreach (Projectile p in Main.projectile.Where(p => p.active && p.type == ProjectileID.CultistBossLightningOrbArc))
+                {
+                    bolts++;
+                    if ((bool)touches.Invoke(null, new object[] { p, player.getRect() })) hits++;
+                    for (int i = 0; Projectile3D.Was(p, i, out Vector3 at); i++)
+                        closest = MathF.Min(closest, Vector3.Distance(at, Me));
+                }
+            }
+            Console.WriteLine($"  lightning from {side}: within {closest:0.0}, {hits} of {bolts} ticks on the player");
+            Expect(closest < 2f && hits > 0, $"lightning from {side} passes {closest:0.0} from the player");
+        }
+    }
+
+    private static void CultistDoom()
+    {
+        NPC he = Called(new Vector3(9f, 9f, 4f), 0.3f, expert: true);
+        he.ai[0] = 8f; he.ai[1] = 0f;
+        for (int t = 0; t < 70; t++) Tick();
+        NPC[] dooms = Main.npc.Where(n => n.active && n.type == NPCID.AncientDoom).ToArray();
+        Expect(dooms.Length > 0, "no doom");
+        foreach (NPC doom in dooms)
+        {
+            Vector3 off = At(doom) - Me;
+            Expect(MathF.Max(MathF.Abs(off.X), MathF.Abs(off.Z)) is > 6f and < 21.5f, $"doom {off} from the player");
+        }
+        int shots = 0;
+        for (int t = 0; t < 420; t++)
+            Tick(p => shots += p.type == ProjectileID.AncientDoomProjectile ? 1 : 0);
+        Expect(shots == 4 * dooms.Length, $"{shots} shots from {dooms.Length} dooms");
+
+        he = Called(new Vector3(9f, 9f, 4f), 0.3f); // his lights curve, but only within the plane they were thrown in
+        he.ai[0] = 7f; he.ai[1] = 0f;
+        for (int t = 0; t < 6; t++) Tick(_ => { });
+        NPC[] lights = Main.npc.Where(n => n.active && n.type == NPCID.AncientLight).ToArray();
+        Expect(lights.Length == 5, $"{lights.Length} lights");
+        Vector3 from = At(he);
+        Vector3[] ways = lights.Select(n => Vector3.Normalize((Vector3)State(n, "Vel"))).ToArray();
+        Vector3 mean = Vector3.Normalize(ways.Aggregate((a, b) => a + b)), at = Vector3.Normalize(Me - from);
+        Expect(Vector3.Dot(mean, at) > 0.95f, $"the lights go {mean}, the player is at {at}");
+        Expect(ways.Max(w => ways.Max(v => MathF.Acos(MathHelper.Clamp(Vector3.Dot(w, v), -1f, 1f)))) is > 0.5f and < 1.3f, "the lights do not fan out");
+        for (int t = 0; t < 150; t++)
+        {
+            Tick(_ => { });
+            for (int i = 0; i < lights.Length; i++)
+                Expect(!lights[i].active || MathF.Abs(Vector3.Dot(At(lights[i]) - from, Vector3.Normalize(new Vector3(-ways[i].Z, 0f, ways[i].X)))) < 1.2f, "a light left its plane");
+        }
     }
 }

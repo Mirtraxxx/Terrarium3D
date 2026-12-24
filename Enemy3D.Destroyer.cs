@@ -16,7 +16,7 @@ public static partial class Enemy3D
     internal static bool IsDestroyer(NPC npc)
         => (npc.type is NPCID.TheDestroyer or NPCID.TheDestroyerBody or NPCID.TheDestroyerTail) && !NPC.IsMechQueenUp;
 
-    internal static bool IsBossWorm(NPC npc) => IsEaterOfWorlds(npc) || IsDestroyer(npc);
+    internal static bool IsBossWorm(NPC npc) => IsEaterOfWorlds(npc) || IsDestroyer(npc) || IsDragon(npc);
 
     // False once it has left.
     private static bool UpdateDestroyer(ref MobState s, NPC npc, Player3D player)

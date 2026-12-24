@@ -173,8 +173,9 @@ public static class Projectile3D
 
     // Shots that drift after the player without ever turning sharply: AfterAI cannot
     // see that in X/Y, so their AI runs in the plane through them and the player.
-    private static bool Drifts(int type)
-        => type is ProjectileID.DesertDjinnCurse or ProjectileID.DandelionSeed;
+    private static bool Drifts(Projectile p)
+        => p.type is ProjectileID.DesertDjinnCurse or ProjectileID.DandelionSeed
+            || p.type == ProjectileID.SharknadoBolt && p.ai[1] > 0f; // the one that follows; it turns at once
 
     private static void Drift(On_Projectile.orig_VanillaAI orig, Projectile p, ref State s)
     {
@@ -288,7 +289,7 @@ public static class Projectile3D
 
     private static bool TouchesPlayer(Projectile p)
     {
-        float half = Math.Max(0.25f, Math.Min(p.width, p.height) / 32f); // explosions grow in Z too
+        float half = Math.Max(0.25f, Enemy3D.ShotDepth(p) / 32f); // explosions grow in Z too
         return MathF.Abs(GetZ(p) - TerrariumSystem.Player.Position.Z) <= Player3D.HalfWidth + half;
     }
 
@@ -468,7 +469,7 @@ public static class Projectile3D
             return;
         }
         ref State s = ref States[_moving];
-        if (s.Npc && self.hostile && Drifts(self.type))
+        if (s.Npc && self.hostile && Drifts(self))
         {
             Drift(orig, self, ref s);
             return;

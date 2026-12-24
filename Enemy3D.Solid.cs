@@ -416,19 +416,22 @@ public static partial class Enemy3D
             + y * Math.Clamp(Vector3.Dot(to, y) / y.LengthSquared(), -1f, 1f));
     }
 
-    // Draws the quads in Quads as solid bodies. `glow` is what shines on them: a sheet laid out as
-    // `tex` is.
+    // Draws the quads in Quads as solid bodies. `glow` is what shines on them, by day as by night and
+    // through a body that has faded out; `skin` is what they show instead of `tex`. Both are sheets
+    // laid out as `tex` is.
     private static void DrawSolid(GraphicsDevice gd, AlphaTestEffect effect, Texture2D tex, int count, Spin spin = Spin.None, float depth = 1f,
-        Asset<Texture2D> glow = null)
+        Asset<Texture2D> glow = null, Color? shine = null, Texture2D skin = null)
     {
+        bool glows = glow is { IsLoaded: true } && glow.Value.Width == tex.Width && glow.Value.Height == tex.Height;
         Vector3 eye = Matrix.Invert(effect.View).Translation;
         DepthStencilState before = gd.DepthStencilState;
         for (int first = 0; first + 6 <= count; first += 6)
         {
-            Color shade = Quads[first].Color * Clearness(eye, TerrariumSystem.Player.Position, DistanceTo(Quads.AsSpan(first, 6), eye));
+            float clear = Clearness(eye, TerrariumSystem.Player.Position, DistanceTo(Quads.AsSpan(first, 6), eye));
+            Color shade = Quads[first].Color * clear;
             Matrix world = SolidWorld(Quads.AsSpan(first, 6), tex.Width, tex.Height, out Rectangle frame);
-            Solid solid = shade.A == 0 ? null : SolidOf(gd, tex, frame, spin);
-            effect.Texture = tex;
+            Solid solid = shade.A == 0 && !glows ? null : SolidOf(gd, tex, frame, spin);
+            effect.Texture = skin ?? tex;
             if (solid == null)
             {
                 foreach (EffectPass pass in effect.CurrentTechnique.Passes)
@@ -448,24 +451,24 @@ public static partial class Enemy3D
             world.Backward *= depth;
             Matrix outer = effect.World;
             effect.World = world * outer;
-            effect.DiffuseColor = new Vector3(shade.R, shade.G, shade.B) / shade.A; // colors carry their alpha
-            effect.Alpha = shade.A / 255f;
             gd.SetVertexBuffer(solid.VertexBuffer);
             gd.Indices = solid.IndexBuffer;
-            foreach (EffectPass pass in effect.CurrentTechnique.Passes)
+            void Show(Color color)
             {
-                pass.Apply();
-                gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, solid.VertexBuffer.VertexCount, from, triangles);
-            }
-            if (glow is { IsLoaded: true } && glow.Value.Width == tex.Width && glow.Value.Height == tex.Height)
-            {
-                effect.Texture = glow.Value;
-                effect.DiffuseColor = Vector3.One;
+                effect.DiffuseColor = new Vector3(color.R, color.G, color.B) / color.A; // colors carry their alpha
+                effect.Alpha = color.A / 255f;
                 foreach (EffectPass pass in effect.CurrentTechnique.Passes)
                 {
                     pass.Apply();
                     gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, solid.VertexBuffer.VertexCount, from, triangles);
                 }
+            }
+            if (shade.A > 0)
+                Show(shade);
+            if (glows && (shine ?? Color.White) * clear is { A: > 0 } bright)
+            {
+                effect.Texture = glow.Value;
+                Show(bright);
             }
             gd.DepthStencilState = before;
             effect.World = outer;

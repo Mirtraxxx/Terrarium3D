@@ -49,6 +49,7 @@ public static partial class Enemy3D
             210, 211, 222, // bees and their queen (Enemy3D.QueenBee.cs)
             668, // Deerclops (Enemy3D.Deerclops.cs)
             125, 126, 127, 128, 129, 130, 131, // the Twins and Skeletron Prime (Enemy3D.Swung.cs)
+            370, 371, 372, 373, 657, // Duke Fishron, his bubbles and sharks, and Queen Slime
         })
             ranged[type] = true;
         return ranged;

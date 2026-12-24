@@ -71,6 +71,8 @@ public static class Checks
         ("mech-bosses", MechChecks.Run),
         ("destroyer", DestroyerChecks.Run),
         ("wall-of-flesh", WallOfFleshChecks.Run),
+        ("duke-fishron", LateBossChecks.Fishron),
+        ("queen-slime", LateBossChecks.QueenSlime),
         ("boss-bodies", SolidChecks.Bodies),
         ("boss-switch", SolidChecks.Switch),
         ("open-door", OpenDoor),

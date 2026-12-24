@@ -291,7 +291,7 @@ public static partial class Enemy3D
 
     // A shadow would show where he is while he is unseen, or which of the four is real.
     internal static bool HidesShadow(NPC npc)
-        => IsWallPart(npc) || npc.type == NPCID.BrainofCthulhu && (npc.alpha > 0 || CopyStrength(npc) > 0f);
+        => IsWallPart(npc) || npc.hide || npc.alpha > 200 || npc.type == NPCID.BrainofCthulhu && (npc.alpha > 0 || CopyStrength(npc) > 0f);
 
     // NPC slots in drawing order: the Brain after the rest, since he is seen through.
     internal static int DrawSlot(int order)

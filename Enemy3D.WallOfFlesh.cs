@@ -102,14 +102,20 @@ public static partial class Enemy3D
     }
 
     // What the Destroyer or the wall lets go of, a probe, a leech or a Hungry torn loose, starts
-    // at the depth of where it came out.
+    // at the depth of where it came out, and so do the sharks of a tornado.
     private static void PlaceChild(IEntitySource source, int i)
     {
-        if (source is not EntitySource_Parent { Entity: NPC parent } || !States[parent.whoAmI].Active
-            || Main.npc[parent.whoAmI] != parent || !(IsDestroyer(parent) || IsWallPart(parent)) || !TerrariumSystem.Active3D)
+        if (!TerrariumSystem.Active3D || source is not EntitySource_Parent { Entity: { } parent })
+            return;
+        float z;
+        if (parent is NPC npc && Main.npc[npc.whoAmI] == npc && States[npc.whoAmI].Active && (IsDestroyer(npc) || IsWallPart(npc)))
+            z = States[npc.whoAmI].Pos.Z;
+        else if (parent is Projectile { hostile: true } shot)
+            z = Projectile3D.GetZ(shot);
+        else
             return;
         Initialize(ref States[i], Main.npc[i], i);
-        States[i].Pos.Z = Math.Clamp(States[parent.whoAmI].Pos.Z, MinZ, World3D.Depth - MinZ);
+        States[i].Pos.Z = Math.Clamp(z, MinZ, World3D.Depth - MinZ);
     }
 
     // The tongue pulls whoever got behind the wall through anything, back to its front

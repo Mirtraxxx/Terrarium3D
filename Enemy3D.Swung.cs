@@ -8,10 +8,11 @@ using Terraria.ID;
 
 namespace Terrarium3D;
 
-// The Twins and Skeletron Prime: vanilla's own AI, run swung (Enemy3D.Ranged.cs). A flying
-// body only ever means "toward the player" by X. Prime's arms mean two things by it: they rest,
-// wind up and shoot beside the head, and chase and strike the player. So theirs runs in the
-// plane of the head's own side axis, or in the one through the player, whichever it is about.
+// Bosses that run vanilla's own AI swung (Enemy3D.Ranged.cs), and here the Twins and Skeletron
+// Prime. A body on its own only ever means "toward the player" by X. Prime's arms mean two
+// things by it: they rest, wind up and shoot beside the head, and chase and strike the player.
+// So theirs runs in the plane of the head's own side axis, or in the one through the player,
+// whichever it is about.
 public static partial class Enemy3D
 {
     internal static bool IsTwin(NPC npc) => npc.type is NPCID.Retinazer or NPCID.Spazmatism;
@@ -21,7 +22,8 @@ public static partial class Enemy3D
 
     // Mechdusa is one figure built in X/Y: it stays vanilla's.
     internal static bool IsSwungBoss(NPC npc)
-        => (IsTwin(npc) || IsPrimeArm(npc) || npc.type == NPCID.SkeletronPrime) && !NPC.IsMechQueenUp;
+        => npc.type is NPCID.DukeFishron or NPCID.QueenSlimeBoss
+            || (IsTwin(npc) || IsPrimeArm(npc) || npc.type == NPCID.SkeletronPrime) && !NPC.IsMechQueenUp;
 
     private static bool _aims; // what is shot now flies at the player, not along the plane
 
@@ -30,6 +32,8 @@ public static partial class Enemy3D
         InitQueenBee(ref s, npc, player);
         if (IsPrimeArm(npc) && States[(int)npc.ai[1]].Active)
             s.Pos.Z = States[(int)npc.ai[1]].Pos.Z;
+        if (!npc.noTileCollide)
+            StandClear(ref s, npc.width / 32f, npc.height / 16f);
     }
 
     private static void OnSwungAI(On_NPC.orig_VanillaAI orig, NPC npc)
@@ -45,14 +49,21 @@ public static partial class Enemy3D
             orig(npc);
         else if (IsPrimeArm(npc) && Main.npc[(int)npc.ai[1]] is { active: true, type: NPCID.SkeletronPrime } head && States[head.whoAmI].Active)
             SwingArm(orig, npc, head);
+        else if (npc.type == NPCID.QueenSlimeBoss)
+            SwingQueenSlime(orig, npc);
         else
             SwingBoss(orig, npc);
     }
 
     // A charge is aimed once. It keeps the plane it was aimed in, so it stays straight past a
     // player who dodged.
-    private static bool Coasts(NPC npc)
-        => IsTwin(npc) ? npc.ai[1] == 2f && npc.ai[0] is 0f or 3f : npc.type is NPCID.PrimeSaw or NPCID.PrimeVice && npc.ai[2] is 2f or 5f;
+    private static bool Coasts(NPC npc) => npc.type switch
+    {
+        NPCID.Retinazer or NPCID.Spazmatism => npc.ai[1] == 2f && npc.ai[0] is 0f or 3f,
+        NPCID.PrimeSaw or NPCID.PrimeVice => npc.ai[2] is 2f or 5f,
+        NPCID.DukeFishron => npc.ai[0] is 1f or 6f or 7f or 11f, // and its loop, blowing bubbles
+        _ => false,
+    };
 
     private static void SwingBoss(On_NPC.orig_VanillaAI orig, NPC npc)
     {
@@ -60,7 +71,12 @@ public static partial class Enemy3D
         bool coasts = Coasts(npc);
         Vector2 real = coasts ? HoldPlane(npc, s.Pos, npc.Center.X, s.HeadingX, s.HeadingZ)
             : EnterPlane(npc, s.Pos, npc.Center.X, ref s.HeadingX, ref s.HeadingZ);
-        Vector2 before = RunSwung(orig, npc, real);
+        Vector2 stood = npc.position, before = RunSwung(orig, npc, real);
+        if (Vector2.DistanceSquared(npc.position, stood) > 48f * 48f) // it put itself elsewhere
+        {
+            s.Pos = Unswung(npc.Center.X, npc.Bottom.Y);
+            s.OnGround = false;
+        }
         KeepAcross(ref s, npc.velocity, coasts || Vector2.DistanceSquared(before, npc.velocity) > 16f ? 0f : 0.9f);
         TurnAtEdge(ref s, npc, coasts);
 
@@ -78,7 +94,11 @@ public static partial class Enemy3D
     // Vanilla's tick inside the plane that was entered; returns the speed it began with.
     private static Vector2 RunSwung(On_NPC.orig_VanillaAI orig, NPC npc, Vector2 real)
     {
-        Vector2 before = npc.velocity = Swung(States[npc.whoAmI].Vel);
+        ref MobState s = ref States[npc.whoAmI];
+        npc.velocity = Swung(s.Vel);
+        if (s.OnGround)
+            npc.velocity.Y = 0f;
+        Vector2 before = npc.velocity;
         _spawns = _shots = 0;
         try { orig(npc); }
         finally

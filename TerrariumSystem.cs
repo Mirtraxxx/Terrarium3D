@@ -99,6 +99,7 @@ namespace Terrarium3D
                 On_Main.Draw += (orig, self, time) =>
                 {
                     PlayerBillboard3D.Prepare(self.GraphicsDevice);
+                    Enemy3D.PaintSkins(self.GraphicsDevice);
                     orig(self, time);
                 };
             if (!Main.dedServ && DebugCapture.Enabled)
@@ -143,6 +144,7 @@ namespace Terrarium3D
             Main.QueueMainThreadAction(() =>
             {
                 try { PlayerBillboard3D.Dispose(); } catch { }
+                try { Enemy3D.DisposeSkins(); } catch { }
                 try { renderer?.Dispose(); } catch { }
                 try { bgPixel?.Dispose(); } catch { }
                 try { Melee3D.Dispose(); } catch { }

@@ -139,6 +139,8 @@ namespace Terrarium3D
             public Rectangle Urgent;
             public bool NeedsMesh = true, HasMesh, Evicted;
             public bool RelightAfterEdit;
+            // The layer each tree, plant and object of the core was last drawn on.
+            public readonly List<(int Tx, int Ty, ushort Type, float Z)> Props = new();
             public ChunkMesh Job;
 
             // On screen. Kept until the replacement is uploaded.
@@ -1281,6 +1283,21 @@ namespace Terrarium3D
             return sky.Top < skyRows ? Join(near, sky) : near;
         }
 
+        // A tree or plant stands where its foot allows, however far below (or, for
+        // a vine, above) the rows that draw it: an edit there can move all of it.
+        private static bool PropMoved(Chunk chunk, Rectangle footing)
+        {
+            const int Arms = 2; // branches and cactus arms beside the root column
+            if (chunk.Core.Left >= footing.Right + Arms || chunk.Core.Right <= footing.Left - Arms)
+                return false;
+            foreach (var (tx, ty, type, z) in chunk.Props)
+                if (tx >= footing.Left - Arms && tx < footing.Right + Arms
+                    && (!Main.tile[tx, ty].HasTile || Main.tile[tx, ty].TileType != type
+                        || World3D.GetPropZ(tx, ty, type) != z))
+                    return true;
+            return false;
+        }
+
         private void MarkEdited(World3D.EditRegion region, bool urgent)
         {
             Rectangle near = Inflate(region, World3D.InfluenceX, World3D.InfluenceUp, World3D.InfluenceDown);
@@ -1289,9 +1306,15 @@ namespace Terrarium3D
             // Opening or closing a tile also changes the daylight this far around it.
             Rectangle sunlit = !_underground && region.MinTy <= Main.worldSurface + 2 * SunReach
                 ? Inflate(region, SunReach, SunReach, SunReach) : Rectangle.Empty;
+            // Sky islands answer to edits much farther away.
+            Rectangle footing = region.MinTy < Math.Max(40, Main.spawnTileY - 55) ? all : near;
             foreach (var chunk in _chunks.Values)
             {
-                if (chunk.Core.IsEmpty || !chunk.Padded.Intersects(all))
+                if (chunk.Core.IsEmpty)
+                    continue;
+                if (!chunk.NeedsMesh && PropMoved(chunk, footing))
+                    chunk.NeedsMesh = chunk.RelightAfterEdit = true;
+                if (!chunk.Padded.Intersects(all))
                     continue;
                 chunk.Stale = Join(chunk.Stale, Rectangle.Intersect(chunk.Padded, all));
                 if (urgent)
@@ -1743,6 +1766,7 @@ namespace Terrarium3D
         {
             ChunkMesh mesh = _idleMeshes.Count > 0 ? _idleMeshes.Pop() : new ChunkMesh();
             chunk.NeedsMesh = false;
+            chunk.Props.Clear();
             int depth = World3D.Depth;
             int fromX = chunk.ChunkX * ChunkWidth + ChunkWidth / 2 - px, fromY = chunk.YBand * ChunkHeight + ChunkHeight / 2 - py;
             bool distant = fromX * fromX + fromY * fromY > 104 * 104;
@@ -2000,6 +2024,7 @@ namespace Terrarium3D
                 return;
 
             float zCenter = World3D.GetPropZ(tx, ty, t.TileType, out int facingSign);
+            chunk.Owner.Props.Add((tx, ty, t.TileType, zCenter));
             if (EmitModelAt(chunk, models, t.TileType, t.TileFrameX, t.TileFrameY, tx, ty, zCenter, facingSign))
                 return;
 

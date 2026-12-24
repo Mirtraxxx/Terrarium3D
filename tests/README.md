@@ -35,6 +35,7 @@ install: `-p:tML=<folder>\`.
 | open-door | opening a door clears only the doorway; the walls beside it in depth stay, whichever way it swings |
 | mod-windows | an open, sliding-in or expanded-hotbar Cheat Sheet window counts as UI, so the mouse is released; a closed, closing, collapsed or deselected one does not, and standard 2D mode leaves every interface layer active with no `Terrarium3D: Scene` |
 | mesh-palms | palms are drawn with vanilla's frames, lean and crown, scattered over the depth, and an axe fells them where they are drawn |
+| tree-depth | every tile of a tree, palm, cactus, bamboo, cattail or vine shares one z across the sky row, chunk borders and slopes, and mining its footing redraws all of it |
 | grass-tops | the top of every vanilla grass type, plain and painted, is drawn close to the blade colour of that type's own sheet (read from the installed game), whatever zone the player is in |
 | daylight-props | far from the 2D viewport, plants, trunks, furniture, sprites and walls in open air get the ground's daylight and Blood Moon tint; indoors and sealed caves stay dim |
 | daylight-water | daylight dims and turns blue with water depth, on the bed, coral and sprites |
@@ -51,6 +52,14 @@ install: `-p:tML=<folder>\`.
 | hell | Hell is a vast volcanic cavern open at HomeZ ± 40 and sealed at the z edges, ruined towers stand alone (interior ± 10, shell ± 11), lava spans the depth, and HomeZ matches vanilla |
 | sky-islands | round sky islands: watertight bowl water, HomeZ fidelity, house pavilion (DiscWall ± 6 and door jambs ± 2..6 all Sunplate, zero Stone), dig/save-load stability, z-aware swimming |
 | ocean | Ocean seabed varies in 3D relief at shoreline and deep floor, deep water stays open across the depth, HomeZ +/- 1 matches vanilla, no underwater air pockets, liquid cached == full, inland pools untouched |
+| prop-spread | every passive decoration type, and trees, scatter across [12..83] at Depth 96, attached and clear of rock; interactive tiles stay on HomeZ; Ref == World; cattails, lily pads, bamboo, seaweed, underwater plants, sea oats and oasis plants do too, in their water or on their sand |
+| prop-multi | neighbouring plants, piles, pebbles, sunflowers and vines get their own z while the tiles of one object (by its frames) share it |
+| stalagmite | standing stalagmites scatter on the floor and hanging stalactites from the ceiling, by their frame |
+| jungle-water | no generated voxel hangs over water, inland pools are closed at z = 0 and Depth-1 and open between, Ref == World; rim hills step down to water and cave mouths, with no bare mud where none stands |
+| living-buried | underground LivingWood and buried roots and root rooms leave no voids around them |
+| living-cost | `FillVoxels` under a wide crown costs about the same as under a narrow one |
+| living-edits | an edit changes living voxels only within the `Influence` constants |
+| living-tree | LivingWood/LivingMahogany trunk and LeafBlock/LivingMahoganyLeaves canopy are rounded (thin edges, thick centre), the hollow is not a full-depth slab, HomeZ±4 shaft preserved; nothing sprouts off a crown and the entrance platform ends at the trunk |
 | grapple | every vanilla hook item against the game's own 2D code (range, speeds, pull, hooks attached), then in 3D: aiming off HomeZ, pull without entering blocks, jump release, mined anchor, platforms and rails, mount and cart, death / teleport / 2D switch, key clash |
 | liquid-flow | gravity liquid flow off HomeZ: bottom and side breaks, platforms, sky-lake drain, settled = 0 work, save/load |
 | liquid-range | water at dx 120 / dy 80, 8-tile walk cached == full, pools 128 apart do not alias, cache tables are powers of two with headroom |

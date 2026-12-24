@@ -16,6 +16,14 @@ public static class Checks
     public static readonly (string Name, Action Run)[] All =
     {
         ("match", Match),
+        ("prop-spread", PropAndTerrainChecks.PropSpread),
+        ("prop-multi", PropAndTerrainChecks.PropMulti),
+        ("stalagmite", PropAndTerrainChecks.Stalagmite),
+        ("jungle-water", PropAndTerrainChecks.JungleWater),
+        ("living-buried", PropAndTerrainChecks.LivingBuried),
+        ("living-cost", PropAndTerrainChecks.LivingCost),
+        ("living-edits", PropAndTerrainChecks.LivingEdits),
+        ("living-tree", PropAndTerrainChecks.LivingTree),
         ("match-config", MatchConfig),
         ("match-edits", MatchEdits),
         ("edit-log", EditLog),
@@ -26,6 +34,7 @@ public static class Checks
         ("mesh-bomb", RendererChecks.MeshBomb),
         ("mesh-stations", RendererChecks.MeshStations),
         ("mesh-palms", RendererChecks.MeshPalms),
+        ("tree-depth", RendererChecks.TreeDepth),
         ("grass-tops", GrassTopChecks.Colours),
         ("daylight-props", DaylightChecks.Props),
         ("daylight-water", DaylightChecks.Water),
@@ -544,14 +553,14 @@ public static class Checks
         Assert(failures.Count == 0, $"{failures.Count} edits: " + string.Join("; ", failures.Take(5)));
     }
 
-    private static bool External(int x, int y, Action change)
+    internal static bool External(int x, int y, Action change)
     {
         change();
         World3D.NotifyExternalTileEdit(x, y);
         return true;
     }
 
-    private static void CheckEdit(string name, int x, int y, Func<bool> edit, List<string> failures,
+    internal static void CheckEdit(string name, int x, int y, Func<bool> edit, List<string> failures,
         bool mustChange = false)
     {
         // Wider and taller than the sky influence plus the largest crater.

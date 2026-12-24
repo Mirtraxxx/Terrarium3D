@@ -443,6 +443,15 @@ public static class PropAndTerrainChecks
             Checks.Assert(!World3D.IsSolid(320, g - 10, World3D.HomeZ + dz),
                 $"the hollow trunk is a full-depth slab: solid at HomeZ{dz:+0;-0;+0}");
 
+        // The entrance platform closes the hollow; it does not cross the forest.
+        for (int x = 318; x <= 322; x++) SyntheticWorld.Set(x, g - 5, TileID.Platforms);
+        World3D.Reset();
+        Checks.Assert(World3D.IsPlatform(320, g - 5, World3D.HomeZ) && World3D.IsPlatform(320, g - 5, World3D.HomeZ + 4),
+            "the hollow has lost its platform");
+        foreach (int dz in new[] { -30, -15, 15, 30 })
+            Checks.Assert(!World3D.IsPlatform(320, g - 5, World3D.HomeZ + dz),
+                $"the entrance platform stretches out to HomeZ{dz:+0;-0;+0}");
+
         // Jungle LivingMahogany fixture: same profile rules.
         for (int y = 80; y <= 100; y++)
         {
@@ -471,5 +480,19 @@ public static class PropAndTerrainChecks
         for (int dz = -4; dz <= 4; dz++)
             Checks.Assert(!World3D.IsSolid(404, 90, World3D.HomeZ + dz),
                 $"LivingMahogany hollow shaft blocked at HomeZ{dz:+0;-0;+0}");
+
+        // Nothing sprouts on a crown: open air of the 2D map is open on every
+        // layer, both on the fixture's tree and on a broad flat leaf clump.
+        for (int x = 430; x <= 475; x++)
+            for (int y = 70; y <= 72; y++)
+                SyntheticWorld.Set(x, y, TileID.LeafBlock);
+        var sprouted = new List<string>();
+        foreach (var (x0, x1, y0, y1) in new[] { (290, 350, g - 52, g - 12), (430, 475, 66, 69) })
+            for (int x = x0; x <= x1; x++)
+                for (int y = y0; y <= y1; y++)
+                    if (!Main.tile[x, y].HasTile && Main.tile[x, y].WallType == 0 // rim hills keep the outer 12 layers
+                        && Enumerable.Range(12, 72).Any(z => World3D.IsSolid(x, y, z)))
+                        sprouted.Add($"{x},{y}");
+        Checks.Assert(sprouted.Count == 0, $"{sprouted.Count} open cells have blocks off HomeZ, first {sprouted.FirstOrDefault()}");
     }
 }

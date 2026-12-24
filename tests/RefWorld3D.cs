@@ -1413,7 +1413,8 @@ public static class RefWorld3D
                 if (below.HasTile && below.TileType < Main.tileSolid.Length
                     && below.TileType < Main.tileSolidTop.Length
                     && Main.tileSolid[below.TileType] && !Main.tileSolidTop[below.TileType]
-                    && !IsSkyMaterial(below.TileType) && !IsStructuralTile(below.TileType))
+                    && !IsSkyMaterial(below.TileType) && !IsStructuralTile(below.TileType)
+                        && !IsLivingLeaves(below.TileType) && !IsLivingTrunk(below.TileType))
                 {
                     float mound = SmoothNoise(tx * 0.05f, 0f, z * 0.05f);
                     if (mound > 0.70f)
@@ -1487,6 +1488,9 @@ public static class RefWorld3D
         bool isCanopy = type == TileID.LeafBlock || type == TileID.LivingMahoganyLeaves;
         if (isTrunk && Depth >= 60 && ty < (int)Main.worldSurface && Math.Abs(z - HomeZ) > 1
             && !BanksLiquid(tx, ty) && OutsideTrunk(tx, ty, z))
+            return Buried(tx, ty, z, out tileType);
+        if (Depth >= 60 && ty < (int)Main.worldSurface && type < TileID.Sets.Platforms.Length
+            && TileID.Sets.Platforms[type] && IsTreeHollow(tx, ty) && OutsideTrunk(tx, ty, z))
             return Buried(tx, ty, z, out tileType);
         if (isCanopy && Math.Abs(z - HomeZ) > 0 && !BanksLiquid(tx, ty))
         {
@@ -1681,7 +1685,7 @@ public static class RefWorld3D
             return false;
         if (HasNonHouseWallAround(tx, ty))
             return false;
-        if (!TryEdgeSolidNeighbor(tx, ty, out ushort neighborType))
+        if (!TryEdgeSolidNeighbor(tx, ty, out ushort neighborType) || IsLivingLeaves(neighborType) || IsLivingTrunk(neighborType))
             return false;
         float strength = Math.Clamp((Math.Abs(z - HomeZ) - 2f) / 6f, 0f, 1f);
         if (ReliefNoise(tx, ty, z) > 0.12f + 0.10f * strength)
@@ -1838,6 +1842,10 @@ public static class RefWorld3D
         if (ty >= UnderworldY && tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
             && IsHellRuinedWall(Main.tile[tx, ty].WallType)
             && (z < HellRoomZMin || z > HellRoomZMax))
+            return false;
+        if (!Overrides.ContainsKey(Key(tx, ty, z)) && Depth >= 60 && ty < (int)Main.worldSurface
+            && type < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[type]
+            && IsTreeHollow(tx, ty) && OutsideTrunk(tx, ty, z))
             return false;
         if (type < Main.tileSolidTop.Length && Main.tileSolidTop[type])
         {

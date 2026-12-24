@@ -1322,6 +1322,17 @@ public static class World3D
         }
 
         // FillVoxels value: solid or platform as type + 1, else 0. Ignores overrides.
+        // A Living Tree's entrance platform ends at its trunk instead of crossing
+        // the forest on every layer.
+        public bool BeyondEntrance(in Env e, int z)
+        {
+            if (e.Depth < 60 || ty >= e.Surface)
+                return false;
+            Tile t = Main.tile[tx, ty];
+            return t.HasTile && t.TileType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[t.TileType]
+                && IsTreeHollow(tx, ty) && OutsideTrunk(e, z);
+        }
+
         public ushort Voxel(in Env e, int z)
         {
             if (Solid(e, z, out ushort type))
@@ -1330,7 +1341,7 @@ public static class World3D
             if (ty >= e.Underworld && IsHellRuinedWall(t.WallType)
                 && (z < e.HellRoomZMin || z > e.HellRoomZMax))
                 return 0;
-            return t.HasTile && t.TileType < Main.tileSolidTop.Length && Main.tileSolidTop[t.TileType]
+            return t.HasTile && t.TileType < Main.tileSolidTop.Length && Main.tileSolidTop[t.TileType] && !BeyondEntrance(e, z)
                 ? (ushort)(t.TileType + 1) : (ushort)0;
         }
 
@@ -1691,7 +1702,7 @@ public static class World3D
                 return false;
             if (NonHouseWall())
                 return false;
-            if (!EdgeNeighbor(out ushort neighborType))
+            if (!EdgeNeighbor(out ushort neighborType) || IsLivingLeaves(neighborType) || IsLivingTrunk(neighborType))
                 return false;
             float strength = Math.Clamp((Math.Abs(z - e.HomeZ) - 2f) / 6f, 0f, 1f);
             if (Relief(z) > 0.12f + 0.10f * strength)
@@ -1926,7 +1937,8 @@ public static class World3D
                     if (below.HasTile && below.TileType < Main.tileSolid.Length
                         && below.TileType < Main.tileSolidTop.Length
                         && Main.tileSolid[below.TileType] && !Main.tileSolidTop[below.TileType]
-                        && !IsSkyMaterial(below.TileType) && !IsStructuralTile(below.TileType))
+                        && !IsSkyMaterial(below.TileType) && !IsStructuralTile(below.TileType)
+                        && !IsLivingLeaves(below.TileType) && !IsLivingTrunk(below.TileType))
                     {
                         float mound = Mound(z);
                         if (mound > 0.70f)
@@ -2001,6 +2013,8 @@ public static class World3D
             // Above ground the trunk is rounded; underground it stays solid.
             if (isTrunk && e.Depth >= 60 && ty < e.Surface && fromHome > 1
                 && !BanksLiquid() && OutsideTrunk(e, z))
+                return Buried(e, z, out tileType);
+            if (BeyondEntrance(e, z))
                 return Buried(e, z, out tileType);
             if (isCanopy && fromHome > 0 && !BanksLiquid())
             {
@@ -2309,6 +2323,8 @@ public static class World3D
         if (ty >= UnderworldY && tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
             && IsHellRuinedWall(Main.tile[tx, ty].WallType)
             && (z < HellRoomZMin || z > HellRoomZMax))
+            return false;
+        if (!Overrides.ContainsKey(Key(tx, ty, z)) && new Column(tx, ty).BeyondEntrance(ReadEnv(), z))
             return false;
         if (type < Main.tileSolidTop.Length && Main.tileSolidTop[type])
         {

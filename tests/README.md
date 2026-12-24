@@ -52,7 +52,7 @@ install: `-p:tML=<folder>\`.
 | living-buried | underground LivingWood and buried roots and root rooms leave no voids around them |
 | living-cost | `FillVoxels` under a wide crown costs about the same as under a narrow one |
 | living-edits | an edit changes living voxels only within the `Influence` constants |
-| living-tree | LivingWood/LivingMahogany trunk and LeafBlock/LivingMahoganyLeaves canopy are rounded (thin edges, thick centre), the hollow is not a full-depth slab, HomeZ±4 shaft preserved |
+| living-tree | LivingWood/LivingMahogany trunk and LeafBlock/LivingMahoganyLeaves canopy are rounded (thin edges, thick centre), the hollow is not a full-depth slab, HomeZ±4 shaft preserved; nothing sprouts off a crown and the entrance platform ends at the trunk |
 | liquid-flow | gravity liquid flow off HomeZ: bottom and side breaks, platforms, sky-lake drain, settled = 0 work, save/load |
 | liquid-range | water at dx 120 / dy 80, 8-tile walk cached == full, pools 128 apart do not alias, cache tables are powers of two with headroom |
 | breath-3d | breath/wet follow 3D position: HomeZ water does not drain breath at HomeZ + 20, off-HomeZ bowl water does |

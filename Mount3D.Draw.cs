@@ -34,6 +34,11 @@ public static partial class Mount3D
     private static readonly VertexPositionColorTexture[] Fx = new VertexPositionColorTexture[2048];
     private static BasicEffect _effect;
     private static BlendState _depthOnly;
+    // Colour pass of the ghost: only the surface the depth pass left, once.
+    private static readonly DepthStencilState Nearest = new() { DepthBufferFunction = CompareFunction.Less };
+    private static readonly RasterizerState Nudged = new() { CullMode = CullMode.None, DepthBias = -2e-6f };
+    private static bool _inHand;                        // first person holds the drill's clamp
+    private static readonly Vector3[] Jaws = new Vector3[2];
     private static float _tilt, _ringSpin, _lift;
 
     private static void UpdateTilt(Mount mount)
@@ -64,6 +69,8 @@ public static partial class Mount3D
     public static void Draw(GraphicsDevice gd, Matrix view, Matrix projection, Player3D body, bool firstPerson, bool diorama,
         float fogStart, float fogEnd, Vector3 fogColor)
     {
+        Parts.Clear();
+        _inHand = false;
         bool riding = IsRiding, sparks = false;
         foreach (ref Spark s in Sparks.AsSpan())
             sparks |= s.Life > 0f;
@@ -93,14 +100,18 @@ public static partial class Mount3D
             Matrix model = Matrix.Identity;
             if (riding)
             {
+                _inHand = firstPerson && IsDrill;
                 model = BuildParts(gd, body, firstPerson, diorama);
-                DrawParts(gd, firstPerson ? body.Pitch : 0f);
+                // The clamp and the ghost are drawn last, over the whole scene.
+                if (_inHand)
+                    HoldClamp(view, projection);
+                else if (!Ghosted)
+                    DrawParts(gd, firstPerson ? body.Pitch : 0f);
             }
             DrawEffects(gd, view, model);
         }
         finally
         {
-            Parts.Clear();
             gd.SetVertexBuffer(null);
             gd.BlendState = blend;
             gd.DepthStencilState = depth;
@@ -134,8 +145,8 @@ public static partial class Mount3D
             local.fullRotation = 0f;
             for (int layer = 0; layer < 4; layer++)
             {
-                if (drill && firstPerson && layer == 0)
-                    continue; // the hoop circles the rider and would cover the view
+                if (drill && firstPerson && layer != 3)
+                    continue; // only the clamp: hull and hoop would cover the view
                 Draws.Clear();
                 // PlayerDrawSet lifts the whole drawing by PlayerOffset and Mount.Draw takes it back.
                 mount.Draw(Draws, layer, local, new Vector2(-local.width * 0.5f, -pxHalf - mount.PlayerOffset), light, SpriteEffects.None, 0f);
@@ -175,6 +186,11 @@ public static partial class Mount3D
                     Vector3 at = new(d.position.X / 16f, (pxHalf - d.position.Y) / 16f, 0f);
                     if (ring && diorama)
                         at.Z = 0.8f * Math.Clamp(-MathF.Sin(yaw) * 3f, -1f, 1f); // behind the rider, as in 2D
+                    if (_inHand)
+                    {
+                        Parts.Add(new Part(mesh, d.texture, sheet, d.color));
+                        continue;
+                    }
                     if (diode)
                     {
                         // The clamp points along the 3D aim; model space undoes the yaw.
@@ -205,6 +221,8 @@ public static partial class Mount3D
             local.fullRotation = savedRotation;
         }
 
+        if (_inHand)
+            return Matrix.Identity;
         // Hulls that hang below the feet rest on the floor instead of in it.
         float want = Math.Clamp(-bottom - GroundDistance(body, 1.3f), 0f, 1.2f);
         _lift += (want - _lift) * 0.25f;
@@ -218,6 +236,64 @@ public static partial class Mount3D
         for (int i = 0; i < Parts.Count; i++)
             Parts[i] = Parts[i] with { World = Parts[i].World * model };
         return model;
+    }
+
+    // Places the clamp in the lower right of the view, its jaws turned to where
+    // the drill aims. View space, close enough to the eye never to be in a wall.
+    private static void HoldClamp(Matrix view, Matrix projection)
+    {
+        const float depth = 0.2f, middle = 28f / 16f, tall = 24f / 16f;
+        float halfHigh = depth / projection.M22, halfWide = depth / projection.M11;
+        Vector3 at = new(0.58f * halfWide, -0.62f * halfHigh, -depth);
+        Vector3 seen = Vector3.Transform(_target, view);
+        Vector2 flat = (seen.Z < -0.1f ? new Vector2(seen.X, seen.Y) * (depth / -seen.Z) : Vector2.Zero) - new Vector2(at.X, at.Y);
+        flat.Normalize();
+        Vector3 a = Vector3.Normalize(new Vector3(flat * 0.8f, -0.6f));
+        Vector3 up = Vector3.Normalize(Vector3.Cross(Vector3.Normalize(Vector3.UnitZ - a * a.Z), a));
+        if (up.Y < 0f)
+            up = -up;
+        Vector3 side = Vector3.Cross(a, up);
+        Matrix hold = Matrix.CreateTranslation(-middle, 0f, 0f) * Matrix.CreateScale(0.42f * halfHigh / tall)
+            * new Matrix(a.X, a.Y, a.Z, 0f, up.X, up.Y, up.Z, 0f, side.X, side.Y, side.Z, 0f, at.X, at.Y, at.Z, 1f);
+        for (int i = 0; i < Parts.Count; i++)
+            Parts[i] = Parts[i] with { World = Parts[i].World * hold };
+        Matrix camera = Matrix.Invert(view);
+        for (int i = 0; i < 2; i++)
+            Jaws[i] = Vector3.Transform(Vector3.Transform(new Vector3(36f, i == 0 ? 6f : -7f, 0f) / 16f, hold), camera);
+    }
+
+    public static void DrawClamp(GraphicsDevice gd)
+    {
+        if (!_inHand || Parts.Count == 0)
+            return;
+        gd.Clear(ClearOptions.DepthBuffer, Color.Transparent, 1f, 0);
+        _effect.View = Matrix.Identity;
+        _effect.FogEnabled = false;
+        gd.BlendState = BlendState.AlphaBlend;
+        gd.RasterizerState = RasterizerState.CullNone;
+        DrawMeshes(gd, DepthStencilState.Default, 1f);
+    }
+
+    // Machine at its ghost opacity: a depth pass, then colour over it, so that
+    // one surface shows. The caller draws the rider between, with the same states.
+    public static void DrawGhost(GraphicsDevice gd, bool colour)
+    {
+        gd.BlendState = colour ? BlendState.AlphaBlend
+            : _depthOnly ??= new BlendState { ColorWriteChannels = ColorWriteChannels.None };
+        gd.RasterizerState = colour ? Nudged : RasterizerState.CullNone;
+        DrawMeshes(gd, colour ? Nearest : DepthStencilState.Default, _ghost);
+    }
+
+    private static void DrawMeshes(GraphicsDevice gd, DepthStencilState depth, float alpha)
+    {
+        gd.DepthStencilState = depth;
+        gd.SamplerStates[0] = SamplerState.PointClamp;
+        _effect.TextureEnabled = true;
+        foreach (Part p in Parts)
+            DrawPart(gd, p, alpha);
+        _effect.DiffuseColor = Vector3.One;
+        _effect.Alpha = 1f;
+        gd.SetVertexBuffer(null);
     }
 
     private static float GroundDistance(Player3D body, float max)
@@ -279,10 +355,12 @@ public static partial class Mount3D
             Player local = Main.LocalPlayer;
             Vector3 hub = Vector3.Transform(new Vector3(0f, (local.height * 0.5f - local.mount.YOffset) / 16f, 0f), model);
             Basis(_aim, out Vector3 up, out _);
+            Vector3 upper = _inHand ? Jaws[0] : hub + (_aim * 36f + up * 6f) / 16f;
+            Vector3 lower = _inHand ? Jaws[1] : hub + (_aim * 36f - up * 8f) / 16f;
             for (int i = 0; i < _beamCount; i++)
             {
-                Ribbon(ref n, camera.Translation, hub + (_aim * 36f + up * 6f) / 16f, Beams[i], Color.CornflowerBlue);
-                Ribbon(ref n, camera.Translation, hub + (_aim * 36f - up * 8f) / 16f, Beams[i], Color.LightGreen);
+                Ribbon(ref n, camera.Translation, upper, Beams[i], Color.CornflowerBlue);
+                Ribbon(ref n, camera.Translation, lower, Beams[i], Color.LightGreen);
             }
         }
         Vector3 r = camera.Right * 0.07f, u = camera.Up * 0.07f;
@@ -307,8 +385,11 @@ public static partial class Mount3D
         if (side.LengthSquared() < 1e-6f)
             return;
         side = Vector3.Normalize(side) * (1f / 16f);
+        // Beams that start at the hand taper, or they would fill the view there.
+        float wa = _inHand ? MathF.Min(1f, Vector3.Distance(a, eye) / 6f) : 1f;
+        float wb = _inHand ? MathF.Min(1f, Vector3.Distance(b, eye) / 6f) : 1f;
         color.A = 128;
-        FxQuad(ref n, a - side, a + side, b + side, b - side, color * 0.5f);
+        FxQuad(ref n, a - side * wa, a + side * wa, b + side * wb, b - side * wb, color * 0.5f);
     }
 
     private static void FxQuad(ref int n, Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color color)

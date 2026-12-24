@@ -73,6 +73,7 @@ public static class Checks
         ("avatar-anchor", PlayerBillboardChecks.Placement),
         ("mount-vanilla", MountChecks.MatchesVanilla),
         ("mount-drill", MountChecks.Drill),
+        ("mount-aim", MountChecks.Aim),
         ("mount-lifecycle", MountChecks.Lifecycle),
         ("old-man", TownChecks.OldMan),
         ("king-slime", KingSlimeChecks.Run),

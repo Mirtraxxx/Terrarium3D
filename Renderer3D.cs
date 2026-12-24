@@ -491,8 +491,11 @@ namespace Terrarium3D
                     DrawGlassWalls(gd, player);
                 }
 
+                // The drill's outline replaces the single-block wireframe.
+                bool outlined = Mount3D.DrawOutline(gd, _effect, _whiteTexture);
+
                 // Yellow wireframe around the targeted voxel.
-                if (target.HasValue)
+                if (target.HasValue && !outlined)
                 {
                     _effect.FogEnabled = false;
                     gd.BlendState = BlendState.Opaque;
@@ -502,6 +505,16 @@ namespace Terrarium3D
                     _effect.Texture = _whiteTexture;
                     DrawTargetWireframe(gd, target.Value);
                 }
+
+                // Over everything: the see-through drill with its rider, or the
+                // clamp held in first person.
+                if (Mount3D.Ghosted)
+                    for (int pass = 0; pass < 2; pass++)
+                    {
+                        Mount3D.DrawGhost(gd, pass == 1);
+                        DrawPlayerSprite(gd, player, Mount3D.Opacity);
+                    }
+                Mount3D.DrawClamp(gd);
             }
             finally
             {
@@ -3376,20 +3389,10 @@ namespace Terrarium3D
                 gd.BlendState = BlendState.AlphaBlend;
                 Vector3 right = BillboardRight(forward);
                 DrawNpcSprites(gd, player, right);
-                if (TerrariumSystem.CurrentCameraMode != CameraMode.FirstPerson && PlayerBillboard3D.Frame is { } frame)
+                if (!Mount3D.Ghosted) // drawn with the drill, at the end
                 {
-                    Vector3 feet = player.Position;
-                    Matrix world = _propEffect.World;
-                    try
-                    {
-                        gd.DepthStencilState = DepthStencilState.Default;
-                        _propEffect.World = Minecart3D.IsRiding
-                            ? PlayerBillboard3D.CartWorld(feet, CartOrigin(player), Minecart3D.SlopePitch)
-                            : Mount3D.BillboardWorld(player);
-                        DrawSprite(gd, frame, frame.Bounds, PlayerBillboard3D.Right, feet.X, feet.Y - PlayerBillboard3D.BottomOffset,
-                            PlayerBillboard3D.Scale, EntityLight((int)feet.X, (int)-(feet.Y + 0.5f), PropFloor), false, feet.Z);
-                    }
-                    finally { _propEffect.World = world; }
+                    gd.DepthStencilState = DepthStencilState.Default;
+                    DrawPlayerSprite(gd, player, 1f);
                 }
             }
             finally
@@ -3400,6 +3403,32 @@ namespace Terrarium3D
                 _propEffect.FogEnd = fogEnd;
                 gd.BlendState = blend;
                 gd.DepthStencilState = depth;
+            }
+        }
+
+        // Blend and depth states are the caller's.
+        private void DrawPlayerSprite(GraphicsDevice gd, Player3D player, float opacity)
+        {
+            if (TerrariumSystem.CurrentCameraMode == CameraMode.FirstPerson || PlayerBillboard3D.Frame is not { } frame)
+                return;
+            Vector3 feet = player.Position;
+            Matrix world = _propEffect.World;
+            int cutoff = _propEffect.ReferenceAlpha;
+            try
+            {
+                _propEffect.ReferenceAlpha = 0;
+                _propEffect.Alpha = opacity;
+                _propEffect.World = Minecart3D.IsRiding
+                    ? PlayerBillboard3D.CartWorld(feet, CartOrigin(player), Minecart3D.SlopePitch)
+                    : Mount3D.BillboardWorld(player);
+                DrawSprite(gd, frame, frame.Bounds, PlayerBillboard3D.Right, feet.X, feet.Y - PlayerBillboard3D.BottomOffset,
+                    PlayerBillboard3D.Scale, EntityLight((int)feet.X, (int)-(feet.Y + 0.5f), PropFloor), false, feet.Z);
+            }
+            finally
+            {
+                _propEffect.World = world;
+                _propEffect.Alpha = 1f;
+                _propEffect.ReferenceAlpha = cutoff;
             }
         }
 

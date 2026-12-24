@@ -171,7 +171,9 @@ namespace Terrarium3D
             public readonly Color[] TileLight = new Color[GridWidth * GridHeight];
             public readonly int[] HomeCell = new int[GridWidth * GridHeight]; // vanilla tile type + 1
             public readonly short[] HomeFrameY = new short[GridWidth * GridHeight];
-            public Color Daylight, GrassTint;
+            public Color Daylight;
+            // Painted grass of a core column: its paint, top swatch and painted sheet.
+            public readonly (byte Color, int Slot, Texture2D Sheet)[] Paint = new (byte, int, Texture2D)[GridWidth * GridHeight];
             public bool HoldingLight;
             public Vector3 LightOrigin;
             public readonly List<Vector3> PlacedLights = new();
@@ -186,9 +188,9 @@ namespace Terrarium3D
             private readonly SortedDictionary<int, (Texture2D Texture, List<VertexPositionColorTexture> Faces)> _buckets = new();
             private readonly Stack<List<VertexPositionColorTexture>> _spare = new();
 
-            public List<VertexPositionColorTexture> Bucket(Layer layer, ushort type = 0, Texture2D texture = null)
+            public List<VertexPositionColorTexture> Bucket(Layer layer, ushort type = 0, Texture2D texture = null, byte paint = 0)
             {
-                int key = (int)layer << 16 | type;
+                int key = (int)layer << 24 | paint << 16 | type;
                 if (!_buckets.TryGetValue(key, out var bucket))
                     _buckets[key] = bucket = (texture, _spare.Count > 0 ? _spare.Pop() : new());
                 return bucket.Faces;
@@ -227,8 +229,8 @@ namespace Terrarium3D
                     int count = bucket.Faces.Count;
                     if (count == 0)
                         continue;
-                    if (layer != key >> 16)
-                        (layer, layerStart) = (key >> 16, start);
+                    if (layer != key >> 24)
+                        (layer, layerStart) = (key >> 24, start);
                     foreach (var part in Parts)
                         if (part.Bucket == bucket.Faces)
                         {
@@ -236,7 +238,7 @@ namespace Terrarium3D
                             part.Bucket = null;
                         }
                     bucket.Faces.CopyTo(Vertices, start);
-                    Ranges.Add(new DrawRange((Layer)(key >> 16), (ushort)key, bucket.Texture, start, count));
+                    Ranges.Add(new DrawRange((Layer)(key >> 24), (ushort)key, bucket.Texture, start, count));
                     start += count;
                 }
                 Vector3 min = new(float.MaxValue), max = new(float.MinValue);
@@ -266,6 +268,7 @@ namespace Terrarium3D
             public Texture2D Texture;
             public int Width, Height;
             public UVRect Rect, SideRect;
+            public int TopSlot; // grass: its swatch in the GrassTops atlas
         }
 
         private readonly List<Chunk> _visibleChunks = new();
@@ -290,7 +293,8 @@ namespace Terrarium3D
         private AlphaTestEffect _propEffect;
         private Texture2D _whiteTexture;
         private Texture2D _glassTexture;
-        private Texture2D _grassTopTex;
+        internal readonly GrassTop3D GrassTops = new();
+        private readonly HashSet<(Chunk Chunk, ushort Type, byte Paint)> _awaitingPaint = new();
         private Texture2D _biomeBg;
         private VertexPositionColorTexture[] _skyDomeVerts;
         private Color _skyTint;
@@ -325,6 +329,7 @@ namespace Terrarium3D
             bool diorama = camMode == CameraMode.Diorama25D;
             bool thirdPerson = camMode == CameraMode.ThirdPersonBehind;
             RebuildIfNeeded(gd, player);
+            GrassTops.Upload(gd);
 
             Vector3 eye = player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
             Vector3 forward = new Vector3(
@@ -984,8 +989,7 @@ namespace Terrarium3D
             _whiteTexture = null;
             _glassTexture?.Dispose();
             _glassTexture = null;
-            _grassTopTex?.Dispose();
-            _grassTopTex = null;
+            GrassTops.Dispose();
             ClearChunks();
             _crown = null;
             _tileTextures.Clear();
@@ -1024,37 +1028,6 @@ namespace Terrarium3D
             {
                 _whiteTexture = new Texture2D(gd, 1, 1);
                 _whiteTexture.SetData(new[] { Color.White });
-            }
-
-            if (_grassTopTex == null)
-            {
-                // Tiny organic grass sheet: five Terraria emerald/leaf shades
-                // with subtle per-pixel jitter. No grid lines, PointClamped.
-                const int size = 16;
-                Color[] palette =
-                {
-                    new Color(0x3a, 0x9d, 0x3a),
-                    new Color(0x48, 0xb3, 0x44),
-                    new Color(0x33, 0x8f, 0x34),
-                    new Color(0x56, 0xc4, 0x4e),
-                    new Color(0x2e, 0x7f, 0x30),
-                };
-                Color[] pixels = new Color[size * size];
-                for (int y = 0; y < size; y++)
-                {
-                    for (int x = 0; x < size; x++)
-                    {
-                        int hash = (x * 73856093) ^ (y * 19349663);
-                        hash ^= hash >> 13;
-                        hash *= 0x5bd1e995;
-                        hash ^= hash >> 15;
-                        Color baseCol = palette[(hash & 0x7fffffff) % palette.Length];
-                        float jitter = 0.92f + ((hash >> 4) & 0xF) * (0.16f / 15f);
-                        pixels[y * size + x] = new Color(baseCol.ToVector3() * jitter);
-                    }
-                }
-                _grassTopTex = new Texture2D(gd, size, size);
-                _grassTopTex.SetData(pixels);
             }
 
             if (_glassTexture == null && TerrariumConfig.Instance?.ShowGlassWalls == true)
@@ -1124,6 +1097,7 @@ namespace Terrarium3D
                 chunk.Buffer?.Dispose();
             }
             _chunks.Clear();
+            _awaitingPaint.Clear();
             _surfaceBands.Clear();
             _idleMeshes.Clear();
             _idleGrids.Clear();
@@ -1211,6 +1185,7 @@ namespace Terrarium3D
 
             if (edited)
                 ApplyEdits(gd, px, py);
+            CheckAwaitedPaint();
             Stream(gd, px, py, clock);
             if (!view.Underground && HorizonEnabled && py < World3D.UnderworldY)
             {
@@ -1484,7 +1459,8 @@ namespace Terrarium3D
             if ((uint)tx >= Main.maxTilesX || (uint)ty >= Main.maxTilesY)
                 return 0;
             Tile t = Main.tile[tx, ty];
-            return (t.HasTile ? t.TileType + 1u : 0u) | (uint)(t.WallType & 0x7FFF) << 16 | (t.LiquidAmount > 0 ? 1u << 31 : 0u);
+            uint mark = (t.HasTile ? t.TileType + 1u : 0u) | (uint)(t.WallType & 0x7FFF) << 16 | (t.LiquidAmount > 0 ? 1u << 31 : 0u);
+            return t.HasTile ? mark ^ t.TileColor * 0x9E3779B1u : mark; // painting changes the mesh too
         }
 
         private static bool FindUnreportedEdit(Chunk chunk, out World3D.EditRegion region)
@@ -1580,7 +1556,7 @@ namespace Terrarium3D
             bool furniture = IsFurniture(type), platform = TileID.Sets.Platforms[type];
             if (!furniture && !Main.tileSolidTop[type]) learned.Flags |= CellFlags.Occluder;
             if (Main.tileSolid[type] && !Main.tileSolidTop[type]) learned.Flags |= CellFlags.Solid;
-            if (IsGrassTopTile(type)) learned.Flags |= CellFlags.Grass;
+            if (GrassTop3D.IsGrass(type)) learned.Flags |= CellFlags.Grass;
             if (IsDistantClutter(type)) learned.Flags |= CellFlags.Clutter;
             if (type is TileID.Cobweb or TileID.Grate or TileID.GrateClosed) learned.Flags |= CellFlags.Cutout;
             bool drawn = type != TileID.MinecartTrack && (platform || !Main.tileSolidTop[type] && !furniture);
@@ -1599,8 +1575,12 @@ namespace Terrarium3D
                 learned.Width = tex.Width;
                 learned.Height = tex.Height;
                 learned.Rect = learned.SideRect = ComputeTileRect(tex);
-                if (IsGrassTopTile(type) && tex.Width >= 34 && tex.Height >= 16)
-                    learned.SideRect = FrameUv(tex, new Rectangle(18, 2, 16, 14));
+                if ((learned.Flags & CellFlags.Grass) != 0)
+                {
+                    learned.TopSlot = GrassTops.Slot(type, tex);
+                    if (tex.Width >= 34 && tex.Height >= 16)
+                        learned.SideRect = FrameUv(tex, new Rectangle(18, 2, 16, 14));
+                }
                 learned.Flags |= platform ? CellFlags.Platform : CellFlags.Cube;
             }
             if (known.Known)
@@ -1678,7 +1658,6 @@ namespace Terrarium3D
             mesh.Padded = chunk.Padded;
             mesh.Depth = depth;
             mesh.SealedTy = depth > 40 ? (int)Main.worldSurface + 4 : int.MaxValue;
-            mesh.GrassTint = GrassTint();
             mesh.Daylight = SurfaceDaylight();
             if (!underground && chunk.Core.Top <= Main.worldSurface + SunReach)
                 ReadSunSteps(chunk.Core, mesh.SunSteps);
@@ -1728,6 +1707,8 @@ namespace Terrarium3D
             bool biome = biomeBg is { IsDisposed: false, Width: > 0, Height: > 0 } && ty >= (int)Main.worldSurface;
             chunk.HomeCell[tile] = t.HasTile ? t.TileType + 1 : 0;
             chunk.HomeFrameY[tile] = t.TileFrameY;
+            chunk.Paint[tile] = t.HasTile && t.TileColor != 0 && GrassTop3D.IsGrass(t.TileType)
+                ? PaintedGrass(chunk.Owner, t.TileType, t.TileColor) : default;
             if (!t.HasTile && t.WallType == WallID.None && !overridden && !biome
                 && grid.AsSpan(tile * depth, depth).IndexOfAnyExcept((ushort)0) < 0)
                 return; // open sky
@@ -1974,6 +1955,35 @@ namespace Terrarium3D
             }
         }
 
+        // Vanilla renders painted sheets a frame or more after they are first asked
+        // for. Until then the grass is drawn unpainted, and the chunk waits.
+        private (byte Color, int Slot, Texture2D Sheet) PaintedGrass(Chunk chunk, ushort type, byte paint)
+        {
+            if (!TryGetTileTextureCached(type, out Texture2D plain))
+                return default;
+            Texture2D painted = GrassTops.PaintedSheet(type, paint);
+            if (painted == null)
+            {
+                _awaitingPaint.Add((chunk, type, paint));
+                return default;
+            }
+            return (paint, GrassTops.Slot(type, plain, paint, painted), painted);
+        }
+
+        private void CheckAwaitedPaint()
+        {
+            if (_awaitingPaint.Count == 0)
+                return;
+            _awaitingPaint.RemoveWhere(wait =>
+            {
+                if (wait.Chunk.Evicted)
+                    return true;
+                if (GrassTops.PaintedSheet(wait.Type, wait.Paint) == null)
+                    return false;
+                return wait.Chunk.NeedsMesh = true;
+            });
+        }
+
         // Worker half of a build: the faces of every visible voxel, then the final
         // vertex array. Reads only `mesh`; never Main, World3D or a GraphicsDevice.
         private static void BuildVoxels(ChunkMesh mesh)
@@ -1994,6 +2004,7 @@ namespace Terrarium3D
             var grassTops = mesh.Bucket(Layer.GrassTop);
             List<VertexPositionColorTexture> bucket = null;
             ushort bucketCell = 0;
+            byte bucketPaint = 0;
             for (int ty = mesh.Core.Top; ty < mesh.Core.Bottom; ty++)
             {
                 for (int tx = mesh.Core.Left; tx < mesh.Core.Right; tx++)
@@ -2032,11 +2043,13 @@ namespace Terrarium3D
                                 occ[i + 1] == 0, occ[i - 1] == 0);
                             continue;
                         }
-                        if (cell != bucketCell)
+                        // Paint belongs to the 2D tile and follows it through the depth.
+                        byte paint = (flags & CellFlags.Grass) != 0 && mesh.HomeCell[tile] == cell ? mesh.Paint[tile].Color : (byte)0;
+                        if (cell != bucketCell || paint != bucketPaint)
                         {
-                            bucketCell = cell;
-                            bucket = (flags & (CellFlags.Platform | CellFlags.Cutout)) != 0
-                                ? mesh.PropBucket(type) : mesh.Bucket(Layer.Opaque, type);
+                            (bucketCell, bucketPaint) = (cell, paint);
+                            bucket = (flags & (CellFlags.Platform | CellFlags.Cutout)) != 0 ? mesh.PropBucket(type)
+                                : mesh.Bucket(Layer.Opaque, type, paint == 0 ? null : mesh.Paint[tile].Sheet, paint);
                         }
                         if ((flags & CellFlags.Platform) != 0)
                         {
@@ -2049,7 +2062,8 @@ namespace Terrarium3D
                         }
                         // Sealed rock is solid out to the glass. Nothing inside can see
                         // its outermost faces, and they would block the diorama camera.
-                        EmitVoxelFaces(bucket, tx, ty, z, info, lit, grassTops, mesh.GrassTint, occ, i, stepX, stepY,
+                        EmitVoxelFaces(bucket, tx, ty, z, info, lit, grassTops,
+                            paint == 0 ? info.TopSlot : mesh.Paint[tile].Slot, occ, i, stepX, stepY,
                             isSealed && z == 0, isSealed && z == depth - 1);
                     }
                 }
@@ -2090,12 +2104,15 @@ namespace Terrarium3D
         {
             switch (range.Layer)
             {
-                case Layer.GrassTop: return _grassTopTex;
+                case Layer.GrassTop: return GrassTops.Texture;
                 case Layer.Models: return _whiteTexture;
                 case Layer.BiomeBack or Layer.BiomeFront: return chunk.BiomeBg;
                 case Layer.WallBack or Layer.WallFront: return range.Texture;
                 case Layer.TreeTop: return range.Texture ?? chunk.Crown;
-                default: return _tileTextures.TryGetValue(range.Type, out Texture2D tex) ? tex : null;
+                default: // painted grass brings its own sheet
+                    if (range.Texture is { IsDisposed: false } painted)
+                        return painted;
+                    return _tileTextures.TryGetValue(range.Type, out Texture2D tex) ? tex : null;
             }
         }
 
@@ -2658,7 +2675,7 @@ namespace Terrarium3D
 
         private static void EmitVoxelFaces(
             List<VertexPositionColorTexture> bucket, int tx, int ty, int z, in CellInfo info, Color tileLight,
-            List<VertexPositionColorTexture> grassTopVerts, Color grassTint,
+            List<VertexPositionColorTexture> grassTopVerts, int topSlot,
             byte[] occ, int i, int stepX, int stepY, bool hideFront, bool hideBack)
         {
             float x0 = tx;
@@ -2679,7 +2696,6 @@ namespace Terrarium3D
             Vector3 h = new Vector3(x0, yTop, z1);
 
             bool grass = (info.Flags & CellFlags.Grass) != 0;
-            Color top = grass ? new Color(tileLight.ToVector3() * grassTint.ToVector3()) : tileLight;
             Color xSide = tileLight * 0.85f;
             Color zSide = tileLight * 0.66f;
             Color bottom = tileLight * 0.57f;
@@ -2692,7 +2708,7 @@ namespace Terrarium3D
             if (occ[up] == 0)
                 EmitQuad(grass ? grassTopVerts : bucket, e, f, g, h,
                     new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f),
-                    top, grass ? GrassTopUv : rect, false,
+                    tileLight, grass ? GrassTop3D.Uv(topSlot, tx, ty, z) : rect, false,
                     CornerAo(occ, up, -stepX, -1), CornerAo(occ, up, stepX, -1),
                     CornerAo(occ, up, stepX, 1), CornerAo(occ, up, -stepX, 1));
             // Bottom (-Y): D,C,B,A.
@@ -2912,42 +2928,6 @@ namespace Terrarium3D
 
             // Tiny inset so PointClamp never samples adjacent sprite-sheet padding.
             return FrameUv(tex, crop);
-        }
-
-        private static bool IsGrassTopTile(ushort tileType)
-        {
-            return tileType == TileID.Grass
-                || tileType == TileID.JungleGrass
-                || tileType == TileID.HallowedGrass
-                || tileType == TileID.MushroomGrass
-                || tileType == TileID.CorruptGrass
-                || tileType == TileID.CrimsonGrass;
-        }
-
-        // Half-pixel inset of the procedural 16x16 grass sheet.
-        private static readonly UVRect GrassTopUv = new UVRect(0.5f / 16f, 0.5f / 16f, 15.5f / 16f, 15.5f / 16f);
-
-        // Multiplicative tint so each biome's grass top reads as its own color.
-        private static Color GrassTint()
-        {
-            Player p = Main.LocalPlayer;
-            if (p == null)
-                return Color.White;
-            if (p.ZoneJungle)
-                return new Color(178, 248, 128);
-            if (p.ZoneHallow)
-                return new Color(196, 236, 208);
-            if (p.ZoneCorrupt)
-                return new Color(178, 152, 204);
-            if (p.ZoneCrimson)
-                return new Color(216, 132, 122);
-            if (p.ZoneGlowshroom)
-                return new Color(152, 162, 224);
-            if (p.ZoneSnow)
-                return new Color(226, 236, 246);
-            if (p.ZoneDesert)
-                return new Color(236, 216, 162);
-            return Color.White;
         }
 
         // Every tree except the common one: trunk tile, and the top vanilla draws with it.

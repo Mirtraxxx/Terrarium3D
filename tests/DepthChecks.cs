@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Microsoft.Xna.Framework;
+using MonoMod.RuntimeDetour;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader.IO;
@@ -308,7 +309,7 @@ public static class DepthChecks
 
         // Editing beside a moved chest leaves it and its niche alone.
         var (mx, my, mz) = moved[0];
-        for (int x = mx - 2; x <= mx + 3; x++)
+        foreach (int x in new[] { mx - 2, mx - 1, mx + 2, mx + 3 }) // a chest's own floor cannot be mined
             World3D.MineBlock(x, my + 2, home);
         World3D.PlaceBlock(mx - 1, my + 1, home, TileID.Stone);
         Checks.Assert(Z(mx, my) == mz && !World3D.IsSolid(mx, my, (int)mz), "editing moved a chest");
@@ -378,9 +379,11 @@ public static class DepthChecks
         chest.item[0].type = ItemID.GoldBar;
         chest.item[0].stack = 7;
         Main.chest[0] = chest;
-        Terraria.GameInput.PlayerInput.Triggers.Initialize(); // OpenChest reads the key states
         var interact = typeof(TerrariumSystem).GetMethod("TryInteractNearbyChestOrDoor",
             BindingFlags.NonPublic | BindingFlags.Instance);
+        // The real OpenChest also drives gamepad UI, which has no state here.
+        using var open = new Hook(typeof(Player).GetMethod("OpenChest"),
+            new Action<Action<Player, int, int, int>, Player, int, int, int>((_, p, _, _, chest) => p.chest = chest));
         // Whichever of the four tiles is aimed at.
         for (int part = 0; part < 4; part++)
         {

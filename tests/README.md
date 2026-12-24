@@ -57,6 +57,7 @@ install: `-p:tML=<folder>\`.
 | mesh-palms | palms are drawn with vanilla's frames, lean and crown, scattered over the depth, and an axe fells them where they are drawn |
 | tree-depth | every tile of a tree, palm, cactus, bamboo, cattail or vine shares one z across the sky row, chunk borders and slopes, and mining its footing redraws all of it |
 | grass-tops | the top of every vanilla grass type, plain and painted, is drawn close to the blade colour of that type's own sheet (read from the installed game), whatever zone the player is in |
+| grass-joins | faces of grass blocks that share an edge match along it, on walls, stairs and overhangs, in both joined styles, with one renderer switched between all three styles as the setting does |
 | daylight-props | far from the 2D viewport, plants, trunks, furniture, sprites and walls in open air get the ground's daylight and Blood Moon tint; indoors and sealed caves stay dim |
 | daylight-water | daylight dims and turns blue with water depth, on the bed, coral and sprites |
 | mesh-trees | no tree type gets untextured geometry near it: crowns and branches come from vanilla's own sheets |

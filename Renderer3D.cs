@@ -179,7 +179,7 @@ namespace Terrarium3D
             public readonly int[] HomeCell = new int[GridWidth * GridHeight]; // vanilla tile type + 1
             public readonly short[] HomeFrameY = new short[GridWidth * GridHeight];
             public Color Daylight;
-            public GrassTop3D.Look GrassLook;
+            public GrassStyle GrassLook;
             // Painted grass of a core column: its paint, top swatch and painted sheet.
             public readonly (byte Color, int Slot, Texture2D Sheet)[] Paint = new (byte, int, Texture2D)[GridWidth * GridHeight];
             public bool HoldingLight;
@@ -277,7 +277,7 @@ namespace Terrarium3D
             public bool Known, NoTexture;
             public Texture2D Texture;
             public int Width, Height;
-            public UVRect Rect;
+            public UVRect Rect, SideRect; // SideRect: the sides of grass drawn as Stripes
             public byte Occ;    // what a neighbour asks of it: hides faces (1), GrassTop3D's bits
             public int TopSlot; // grass: its slot in the GrassTops atlas
         }
@@ -304,6 +304,7 @@ namespace Terrarium3D
         private Texture2D _whiteTexture;
         private Texture2D _glassTexture;
         internal readonly GrassTop3D GrassTops = new();
+        internal Func<GrassStyle> WantedGrass = () => TerrariumConfig.Instance?.GrassStyle ?? GrassStyle.Skin;
         private readonly HashSet<(Chunk Chunk, ushort Type, byte Paint)> _awaitingPaint = new();
         private Texture2D _biomeBg;
         private VertexPositionColorTexture[] _skyDomeVerts;
@@ -1151,6 +1152,15 @@ namespace Terrarium3D
             var clock = Stopwatch.StartNew();
             if (depth != _lastDepth)
                 ClearChunks(); // grids have another size
+            GrassStyle grassStyle = WantedGrass();
+            if (grassStyle != GrassTops.Style)
+            {
+                // Every mesh points into the old pictures.
+                ClearChunks();
+                GrassTops.Dispose();
+                GrassTops.Style = grassStyle;
+                Array.Clear(_cells);
+            }
             int px = view.Px, py = view.Py;
             bool relit = view.Underground != _underground || view.BiomeBg != _biomeBg;
             bool reshaped = depth != _lastDepth || World3D.RoomDepth != _lastRoomDepth;
@@ -1630,9 +1640,13 @@ namespace Terrarium3D
                 learned.Texture = tex;
                 learned.Width = tex.Width;
                 learned.Height = tex.Height;
-                learned.Rect = ComputeTileRect(tex);
+                learned.Rect = learned.SideRect = ComputeTileRect(tex);
                 if ((learned.Flags & CellFlags.Grass) != 0)
+                {
                     learned.TopSlot = GrassTops.Slot(type, tex);
+                    if (tex.Width >= 34 && tex.Height >= 16)
+                        learned.SideRect = FrameUv(tex, new Rectangle(18, 2, 16, 14));
+                }
                 learned.Flags |= platform ? CellFlags.Platform : CellFlags.Cube;
             }
             if (known.Known)
@@ -2774,7 +2788,7 @@ namespace Terrarium3D
 
         private static void EmitVoxelFaces(
             List<VertexPositionColorTexture> bucket, int tx, int ty, int z, in CellInfo info, Color tileLight,
-            List<VertexPositionColorTexture> grassVerts, int slot, GrassTop3D.Look look,
+            List<VertexPositionColorTexture> grassVerts, int slot, GrassStyle look,
             byte[] occ, int i, int stepX, int stepY, bool hideFront, bool hideBack)
         {
             float x0 = tx;
@@ -2801,54 +2815,57 @@ namespace Terrarium3D
             UVRect rect = info.Rect;
             // Every face of grass comes from the grass atlas, its picture chosen by what
             // is round it: n points out of the face, du and dv along its texture's u and v.
-            var faces = grass ? grassVerts : bucket;
-            UVRect Face(int n, int du, int dv)
-                => grass ? GrassTop3D.Face(look, occ, i, n, du, dv, slot, tx, ty, z) : rect;
+            // As Stripes only the top does, and the rest is the tile's own sheet.
+            bool joined = grass && look != GrassStyle.Stripes;
+            var faces = joined ? grassVerts : bucket;
+            UVRect sideRect = info.SideRect;
+            UVRect Face(int n, int du, int dv, in UVRect plain)
+                => joined ? GrassTop3D.Face(look, occ, i, n, du, dv, slot, tx, ty, z) : plain;
 
             // The cell outside each face; its in-plane neighbours give the corner AO.
             // Terraria +ty is DOWN, so stepY leads to yBot.
             int up = i - stepY, down = i + stepY, front = i - 1, back = i + 1, west = i - stepX, east = i + stepX;
             // Top (+Y): E,F,G,H.
             if (occ[up] == 0)
-                EmitQuad(faces, e, f, g, h,
+                EmitQuad(grass ? grassVerts : bucket, e, f, g, h,
                     new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f),
-                    tileLight, grass && look == GrassTop3D.Look.Rim ? GrassTop3D.Uv(slot, tx, ty, z)
-                        : Face(-stepY, stepX, 1), false,
+                    tileLight, grass && look != GrassStyle.Skin ? GrassTop3D.Uv(slot, tx, ty, z)
+                        : Face(-stepY, stepX, 1, rect), false,
                     CornerAo(occ, up, -stepX, -1), CornerAo(occ, up, stepX, -1),
                     CornerAo(occ, up, stepX, 1), CornerAo(occ, up, -stepX, 1));
             // Bottom (-Y): D,C,B,A.
             if (occ[down] == 0)
                 EmitQuad(faces, d, c, b, a,
                     Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY,
-                    bottom, Face(stepY, stepX, -1), false,
+                    bottom, Face(stepY, stepX, -1, rect), false,
                     CornerAo(occ, down, -stepX, 1), CornerAo(occ, down, stepX, 1),
                     CornerAo(occ, down, stepX, -1), CornerAo(occ, down, -stepX, -1));
             // z = z0 (-Z): A,B,F,E.
             if (occ[front] == 0 && !hideFront)
                 EmitQuad(faces, a, b, f, e,
                     Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX,
-                    zSide, Face(-1, -stepX, stepY), occ[front + stepY] != 0,
+                    zSide, Face(-1, -stepX, stepY, sideRect), occ[front + stepY] != 0,
                     CornerAo(occ, front, -stepX, stepY), CornerAo(occ, front, stepX, stepY),
                     CornerAo(occ, front, stepX, -stepY), CornerAo(occ, front, -stepX, -stepY));
             // z = z1 (+Z): D,H,G,C.
             if (occ[back] == 0 && !hideBack)
                 EmitQuad(faces, d, h, g, c,
                     new Vector2(0f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f),
-                    zSide, Face(1, stepX, stepY), occ[back + stepY] != 0,
+                    zSide, Face(1, stepX, stepY, sideRect), occ[back + stepY] != 0,
                     CornerAo(occ, back, -stepX, stepY), CornerAo(occ, back, -stepX, -stepY),
                     CornerAo(occ, back, stepX, -stepY), CornerAo(occ, back, stepX, stepY));
             // West (-X): A,E,H,D.
             if (occ[west] == 0)
                 EmitQuad(faces, a, e, h, d,
                     new Vector2(0f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f),
-                    xSide, Face(-stepX, 1, stepY), occ[west + stepY] != 0,
+                    xSide, Face(-stepX, 1, stepY, sideRect), occ[west + stepY] != 0,
                     CornerAo(occ, west, stepY, -1), CornerAo(occ, west, -stepY, -1),
                     CornerAo(occ, west, -stepY, 1), CornerAo(occ, west, stepY, 1));
             // East (+X): B,C,G,F.
             if (occ[east] == 0)
                 EmitQuad(faces, b, c, g, f,
                     Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX,
-                    xSide, Face(stepX, -1, stepY), occ[east + stepY] != 0,
+                    xSide, Face(stepX, -1, stepY, sideRect), occ[east + stepY] != 0,
                     CornerAo(occ, east, stepY, -1), CornerAo(occ, east, stepY, 1),
                     CornerAo(occ, east, -stepY, 1), CornerAo(occ, east, -stepY, -1));
         }

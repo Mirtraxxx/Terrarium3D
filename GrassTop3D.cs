@@ -15,12 +15,8 @@ namespace Terrarium3D
     /// </summary>
     internal sealed class GrassTop3D : IDisposable
     {
-        // Skin: every face is grass, with a ragged dirt edge against other blocks.
-        // Rim: sides and undersides are dirt, with grass along the edges that meet open
-        // air or grass round a corner, as the 2D game outlines a block.
-        internal enum Look : byte { Skin, Rim }
-        internal const Look DefaultLook = Look.Skin;
-        internal Look Style = DefaultLook; // previews and checks switch it before the first mesh
+        // What the pictures in the atlas are drawn for. Dispose before changing it.
+        internal GrassStyle Style;
 
         // What a neighbour is, beside the occluder bit (1) the mesher keeps per voxel.
         internal const byte Cover = 2, Grassy = 4; // solid and opaque; and grass
@@ -237,7 +233,7 @@ namespace Terrarium3D
                 for (int x = 0; x < 4 * Cell; x++)
                     _pixels[(top + y) * Width + left + x] = Speckle(x, y);
 
-            bool rim = Style == Look.Rim;
+            bool rim = Style == GrassStyle.Rim;
             byte[] reach = rim ? RimReach : SkinReach;
             var grass = new bool[Cell * Cell];
             for (int picture = 0; picture < Pictures.Length; picture++)
@@ -302,15 +298,15 @@ namespace Terrarium3D
         // Whether grass runs along a side, from Cover and Grassy of the block beside the
         // face and of the one out in front of that. Rim: open air there, or grass round the
         // corner. Skin: the grass ends there against a block that is not grass.
-        private static readonly int RimMarks = Marks(Look.Rim), SkinMarks = Marks(Look.Skin);
+        private static readonly int RimMarks = Marks(GrassStyle.Rim), SkinMarks = Marks(GrassStyle.Skin);
 
-        private static int Marks(Look look)
+        private static int Marks(GrassStyle look)
         {
             int marks = 0;
             for (int key = 0; key < 16; key++)
             {
                 int beside = (key & 3) << 1, ahead = key >> 2 << 1;
-                bool marked = look == Look.Rim ? (beside & Cover) == 0 || (ahead & Grassy) != 0
+                bool marked = look == GrassStyle.Rim ? (beside & Cover) == 0 || (ahead & Grassy) != 0
                     : (ahead & Cover) != 0 ? (ahead & Grassy) == 0 : (beside & (Cover | Grassy)) == Cover;
                 if (marked) marks |= 1 << key;
             }
@@ -324,10 +320,10 @@ namespace Terrarium3D
 
         // The picture for one face of the grass voxel at `at`: n is the index step out of
         // the face, du and dv those along its texture's u and v. Reads only `occ`.
-        internal static Renderer3D.UVRect Face(Look look, byte[] occ, int at, int n, int du, int dv,
+        internal static Renderer3D.UVRect Face(GrassStyle look, byte[] occ, int at, int n, int du, int dv,
             int slot, int tx, int ty, int z)
         {
-            bool rim = look == Look.Rim;
+            bool rim = look == GrassStyle.Rim;
             int marks = rim ? RimMarks : SkinMarks;
             int mask = Marked(marks, occ, at, -du, n) * Left | Marked(marks, occ, at, du, n) * Right
                 | Marked(marks, occ, at, -dv, n) * Top | Marked(marks, occ, at, dv, n) * Bottom;

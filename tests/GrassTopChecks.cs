@@ -188,7 +188,8 @@ public static class GrassTopChecks
 
     // Where two faces of grass blocks share an edge - on a wall, a stair and under an
     // overhang - both sides of it are grass or both dirt, texel for texel, and no face
-    // has the sheet's near-black outline.
+    // has the sheet's near-black outline. One renderer goes through the styles, as when
+    // the setting is changed in game, and Stripes brings the sheet's sides back.
     public static void Joins()
     {
         SyntheticWorld.Build();
@@ -226,11 +227,15 @@ public static class GrassTopChecks
         Main.ColorOfTheSkies = Color.White;
         try
         {
-            foreach (var look in new[] { GrassTop3D.Look.Rim, GrassTop3D.Look.Skin })
+            var renderer = Renderer(fakes, sheets, painted);
+            foreach (var look in new[] { GrassStyle.Rim, GrassStyle.Stripes, GrassStyle.Skin })
             {
-                var renderer = Renderer(fakes, sheets, painted);
-                renderer.GrassTops.Style = look;
+                renderer.WantedGrass = () => look;
                 RendererChecks.Settle(renderer, RendererChecks.View(50, 85, false));
+                bool sheetSides = renderer.Chunks.Any(chunk => chunk.Ranges.Any(
+                    range => range.Layer == Layer.Opaque && range.Type == TileID.Grass));
+                Checks.Assert(sheetSides == (look == GrassStyle.Stripes), $"{look}: sides from the tile sheet: {sheetSides}");
+                if (look == GrassStyle.Stripes) continue;
                 Seams(renderer, sheets[fakes[TileID.Grass]], look.ToString());
             }
         }

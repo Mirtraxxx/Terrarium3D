@@ -54,6 +54,9 @@ public class TerrariumConfig : ModConfig
     [DefaultValue(BackgroundStyle.CurvedHorizonMist)]
     public BackgroundStyle BackgroundMode { get; set; } = BackgroundStyle.CurvedHorizonMist;
 
+    [DefaultValue(GrassStyle.Skin)]
+    public GrassStyle GrassStyle { get; set; } = GrassStyle.Skin;
+
     [DefaultValue(WeaponVfxStyle.AstraCreative3D)]
     public WeaponVfxStyle WeaponVfxMode { get; set; } = WeaponVfxStyle.AstraCreative3D;
 

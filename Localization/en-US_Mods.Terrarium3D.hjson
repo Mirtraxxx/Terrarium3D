@@ -166,6 +166,11 @@ Configs: {
 			Label: Weapon Vfx Mode
 			Tooltip: ""
 		}
+
+		GrassStyle: {
+			Label: Grass Blocks
+			Tooltip: How grass blocks look in 3D. Changes right away, no reload.
+		}
 	}
 
 	CameraMode: {
@@ -202,6 +207,25 @@ Configs: {
 
 		ElevatedClassicParallax: {
 			Label: Elevated Classic Parallax
+			Tooltip: ""
+		}
+	}
+
+	GrassStyle: {
+		Tooltip: ""
+
+		Skin: {
+			Label: "A: grass all over"
+			Tooltip: ""
+		}
+
+		Rim: {
+			Label: "B: grass on the edges"
+			Tooltip: ""
+		}
+
+		Stripes: {
+			Label: "Old: stripes on every block"
 			Tooltip: ""
 		}
 	}

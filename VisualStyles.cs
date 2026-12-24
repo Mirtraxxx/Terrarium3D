@@ -12,3 +12,14 @@ public enum WeaponVfxStyle
     TerrariaOriginal3D = 0,
     AstraCreative3D = 1
 }
+
+// Skin: every face is grass, with a ragged dirt edge against other blocks.
+// Rim: sides and undersides are dirt, with grass along the edges that meet open air or
+// grass round a corner, as the 2D game outlines a block.
+// Stripes: the same strip of the tile's sheet on every side.
+public enum GrassStyle : byte
+{
+    Skin = 0,
+    Rim = 1,
+    Stripes = 2
+}

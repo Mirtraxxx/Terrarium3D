@@ -1128,6 +1128,7 @@ namespace Terrarium3D
                 Liquid3D.DrawUnderwaterOverlay(spriteBatch, Player, camEye);
 
                 DrawCrosshairAndStatus(spriteBatch);
+                Danger3D.DrawHud(spriteBatch);
                 DebugCapture.SceneDrawn();
             }
             else if (AutoBoss2D)

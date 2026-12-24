@@ -31,6 +31,15 @@ public class TerrariumConfig : ModConfig
     public float FieldOfView { get; set; } = 75f;
 
     [DefaultValue(true)]
+    public bool DynamicFieldOfView { get; set; } = true;
+
+    [DefaultValue(true)]
+    public bool CameraJolts { get; set; } = true;
+
+    [DefaultValue(true)]
+    public bool DangerArrows { get; set; } = true;
+
+    [DefaultValue(true)]
     public bool ShowControlsHint { get; set; } = true;
 
     [DefaultValue(true)]

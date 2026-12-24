@@ -339,6 +339,10 @@ namespace Terrarium3D
             || Main.instance == null
             || !Main.instance.IsActive;
 
+        // K is Cheat Sheet's ToggleCheatSheetHotbar keybind; J is free.
+        internal static Keys CameraKey()
+            => ModLoader.TryGetMod("CheatSheet", out _) ? Keys.J : Keys.K;
+
         public override void PostUpdateEverything()
         {
             if (Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu)
@@ -489,8 +493,12 @@ namespace Terrarium3D
             bool sprint = keyboard.IsKeyDown(Keys.LeftShift) || keyboard.IsKeyDown(Keys.RightShift);
             bool dropThrough = keyboard.IsKeyDown(Keys.LeftControl) || keyboard.IsKeyDown(Keys.C);
 
-            // [K] Cycle FirstPerson -> ThirdPersonBehind -> Diorama25D -> FirstPerson.
-            if (keyboard.IsKeyDown(Keys.K) && _dioramaCooldown <= 0f)
+            // [K] / [J] Cycle FirstPerson -> ThirdPersonBehind -> Diorama25D -> FirstPerson.
+            // Cheat Sheet's CheatSheetPlayer.ProcessTriggers toggles its hotbar
+            // on its ToggleCheatSheetHotbar keybind, which is also K, so with
+            // Cheat Sheet loaded every K press would flip both. Camera uses J
+            // then, keeping K for the hotbar; without Cheat Sheet, K stays.
+            if (keyboard.IsKeyDown(CameraKey()) && _dioramaCooldown <= 0f)
             {
                 _dioramaCooldown = 0.3f;
                 CurrentCameraMode = CurrentCameraMode switch
@@ -1120,6 +1128,7 @@ namespace Terrarium3D
                 Liquid3D.DrawUnderwaterOverlay(spriteBatch, Player, camEye);
 
                 DrawCrosshairAndStatus(spriteBatch);
+                Danger3D.DrawHud(spriteBatch);
                 DebugCapture.SceneDrawn();
             }
             else if (AutoBoss2D)
@@ -1186,9 +1195,10 @@ namespace Terrarium3D
                     ? (fx >= 0f ? "Leste (->)" : "Oeste (<-)")
                     : (fz < 0f ? "Vidro Frente" : "Vidro Fundo");
             Renderer3D.GetBiomeColors(out _, out _, out string biomeName);
+            string camKey = CameraKey() == Keys.J ? "J" : "K";
             string status = DioramaMode
-                ? $"3D | {cameraLabel} | Z {Player.CurrentLayer}/{World3D.Depth} | {biomeName} | [V] 2D  [K] Camera"
-                : $"3D | {cameraLabel} | Z {Player.CurrentLayer}/{World3D.Depth} | {dirLabel} | {biomeName} | [V] 2D  [K] Camera";
+                ? $"3D | {cameraLabel} | Z {Player.CurrentLayer}/{World3D.Depth} | {biomeName} | [V] 2D  [{camKey}] Camera"
+                : $"3D | {cameraLabel} | Z {Player.CurrentLayer}/{World3D.Depth} | {dirLabel} | {biomeName} | [V] 2D  [{camKey}] Camera";
             Vector2 statusPos = new Vector2(12f, Main.screenHeight - 36f);
             spriteBatch.DrawString(font, status, statusPos + new Vector2(1f, 1f), Color.Black, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
             spriteBatch.DrawString(font, status, statusPos, Color.White, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
@@ -1210,7 +1220,13 @@ namespace Terrarium3D
                     : "[Esq] Minerar/Atacar  [Dir] Colocar  [Ctrl/C] Descer plat.  [G] Meio  [F] Tocha";
                 if (SandboxHooks.SmartCursorActive && !Minecart3D.IsRiding && !Mount3D.IsRiding)
                     hint += "  [Alt] Smart";
-                Vector2 hintPos = new Vector2(12f, statusPos.Y - font.MeasureString("Ag").Y - 2f);
+                // Right-aligned at the bottom-right, above the status line:
+                // the bottom-left (x=12, y=screenHeight-60..140) is where
+                // Terraria's Main.NewText chat messages stack.
+                float hintWidth = font.MeasureString(hint).X;
+                Vector2 hintPos = new Vector2(
+                    Math.Max(12f, Main.screenWidth - hintWidth - 12f),
+                    statusPos.Y - font.MeasureString("Ag").Y - 2f);
                 spriteBatch.DrawString(font, hint, hintPos + new Vector2(1f, 1f), Color.Black, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
                 spriteBatch.DrawString(font, hint, hintPos, new Color(255, 255, 255, 160), 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
             }

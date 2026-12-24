@@ -16,8 +16,14 @@ namespace Terrarium3D
 
         // "hotbar" is the entry point: its buttons open every browser below,
         // so it counts as UI while expanded, not only while a browser is open.
+        // The UIHotbar fields (paintToolsHotbar, quickTeleportHotbar,
+        // quickClearHotbar, npcButchererHotbar, eventManagerHotbar) are
+        // bottom bars like Hotbar, but with a `selected` property whose
+        // setter flips `hidden`; they must count too, or the mouse is
+        // recentered while one is open and its buttons never fire.
         private static readonly string[] WindowFields =
-            { "hotbar", "itemBrowser", "npcBrowser", "recipeBrowser", "extendedCheatMenu", "paintToolsUI" };
+            { "hotbar", "itemBrowser", "npcBrowser", "recipeBrowser", "extendedCheatMenu", "paintToolsUI",
+              "paintToolsHotbar", "quickTeleportHotbar", "quickClearHotbar", "npcButchererHotbar", "eventManagerHotbar" };
 
         internal static bool AnyOpen()
         {
@@ -31,10 +37,24 @@ namespace Terrarium3D
         internal static bool AnyShown(object cheatSheet)
         {
             foreach (string name in WindowFields)
-                if (IsShown(cheatSheet.GetType().GetField(name, Any)?.GetValue(cheatSheet)))
+            {
+                object window = cheatSheet.GetType().GetField(name, Any)?.GetValue(cheatSheet);
+                if (window != null && name == "hotbar" && HotbarOnScreen(window))
                     return true;
+                if (IsShown(window))
+                    return true;
+            }
             return false;
         }
+
+        // Hotbar has no `selected`, and `hidden` flips the moment Hide() is
+        // called while the bar still slides out, so its slide progress (0 =
+        // fully hidden) keeps the mouse free until the bar has left the screen.
+        // Not Position.Y: Cheat Sheet sets it inside a UI-scaled layer, so it
+        // never reaches the unscaled Main.screenHeight above 100% UI scale.
+        private static bool HotbarOnScreen(object window)
+            => window.GetType().GetField("lerpAmount", Any)?.GetValue(window) is float lerp
+                && lerp > 0f;
 
         // A window sliding away is still Visible but already hidden; one
         // sliding in is still hidden but already selected. Either state

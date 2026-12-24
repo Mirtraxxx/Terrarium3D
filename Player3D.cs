@@ -74,9 +74,51 @@ public partial class Player3D
 
     public int CurrentLayer => Math.Clamp((int)MathF.Floor(Position.Z) + 1, 1, World3D.Depth);
 
+    // World bounds in 3D coordinates: Position.Y is up-positive, so the
+    // Terraria tile row is -Position.Y. Keep the feet at least a margin
+    // inside the world (vanilla's top border is tile 41; small test
+    // worlds get a smaller margin) and strictly inside [2, maxTilesX-2]
+    // x [4, maxTilesY-4] tiles, so Player.GetFloorTile can never index
+    // Main.tile out of bounds.
+    internal static (float MinX, float MaxX, float MinY, float MaxY) WorldBounds()
+    {
+        float marginX = Math.Min(42f, Math.Max(2f, Main.maxTilesX / 10f));
+        float marginY = Math.Min(42f, Math.Max(4f, Main.maxTilesY / 10f));
+        float minX = marginX, maxX = Main.maxTilesX - marginX;
+        if (Main.leftWorld < Main.rightWorld)
+        {
+            minX = Math.Max(minX, Main.leftWorld / 16f);
+            maxX = Math.Min(maxX, Main.rightWorld / 16f);
+        }
+        if (maxX < minX)
+        {
+            float mid = (minX + maxX) * 0.5f;
+            minX = maxX = mid;
+        }
+        float minY = -(Main.maxTilesY - marginY); // deepest tile row allowed
+        float maxY = -marginY; // highest tile row allowed (closest to 0)
+        if (maxY < minY)
+        {
+            float mid = (minY + maxY) * 0.5f;
+            minY = maxY = mid;
+        }
+        return (minX, maxX, minY, maxY);
+    }
+
+    public void ClampToWorld()
+    {
+        if (Main.maxTilesX > 0 && Main.maxTilesY > 0)
+        {
+            var b = WorldBounds();
+            Position.X = Math.Clamp(Position.X, b.MinX, b.MaxX);
+            Position.Y = Math.Clamp(Position.Y, b.MinY, b.MaxY);
+        }
+    }
+
     public void SyncFromTerraria(Player player)
     {
         Position = new Vector3(player.Center.X / 16f, -player.Bottom.Y / 16f, World3D.HomeZ + 0.5f);
+        ClampToWorld();
         Velocity = Vector3.Zero;
         Yaw = -MathF.PI * 0.5f;
         FacingYaw = Yaw;
@@ -92,7 +134,17 @@ public partial class Player3D
 
     public void SyncToTerraria(Player player)
     {
+        // Clamp first: mounts, teleports and flight can push Position far
+        // outside the world, and vanilla Player.GetFloorTile indexes
+        // Main.tile[(int)position.X/16, (int)Bottom.Y/16] unguarded.
+        ClampToWorld();
         player.Bottom = new Vector2(Position.X * 16f, -Position.Y * 16f);
+        if (Main.maxTilesX > 0 && Main.maxTilesY > 0)
+        {
+            player.position = new Vector2(
+                Math.Clamp(player.position.X, 32f, Math.Max(32f, (Main.maxTilesX - 3f) * 16f)),
+                Math.Clamp(player.position.Y, 64f, Math.Max(64f, (Main.maxTilesY - 4f) * 16f)));
+        }
         player.velocity = Vector2.Zero;
         player.fallStart = (int)(player.position.Y / 16f);
     }
@@ -143,10 +195,13 @@ public partial class Player3D
 
     private void UpdatePhysics(float dt, Vector3 wish, bool jump, bool sprint, bool dropThrough, Player local, Vector3 dashWish, bool ropeDown, bool ropeUpByLook)
     {
+        if (MoveGrappled(dt, local, wish, jump, dropThrough, ropeUpByLook))
+            return;
         if (Mount3D.UpdateRide(this, local, wish, jump, dropThrough, out Mount3D.Ride ride))
         {
             _prevJump = jump;
             MoveMounted(dt, local, ride);
+            ClampToWorld();
             return;
         }
         bool jumpJustPressed = jump && !_prevJump;
@@ -159,7 +214,7 @@ public partial class Player3D
         _rocketTimeMax = local?.rocketTimeMax ?? 0;
         if (_wingsLogic == 0) _wingTime = 0f;
         if (_rocketBoots == 0) _rocketTime = _rocketDelay = 0;
-        bool hasGear = _wingsLogic > 0 || _rocketBoots > 0;
+        bool hasGear = _wingsLogic > 0 || _rocketBoots > 0 || local != null && (_jumpTicks > 0 || GrappleFling); // vanilla arc after a hook
         if (OnGround || onRope)
             RefreshExtraJumps(local);
 
@@ -265,8 +320,7 @@ public partial class Player3D
         else if (!IsTouchingRope())
             _fallPeakY = MathF.Max(_fallPeakY, Position.Y);
 
-        if (Main.maxTilesX > 0)
-            Position.X = Math.Clamp(Position.X, HalfWidth, Main.maxTilesX - HalfWidth);
+        ClampToWorld();
         Position.Z = Math.Clamp(Position.Z, HalfWidth, World3D.Depth - HalfWidth);
     }
 
@@ -644,7 +698,7 @@ public partial class Player3D
         // Running shoes anywhere, or wings in the air, move the vanilla way. Otherwise: instant walk/sprint.
         bool boots = local != null && local.accRunSpeed > 4f;
         bool winged = _wingsLogic > 0 && !OnGround;
-        if (SandboxHooks.FlyMode || !(boots || winged))
+        if (SandboxHooks.FlyMode || !(boots || winged || GrappleFling && local != null))
         {
             float speed = 18f;
             if (!SandboxHooks.FlyMode)

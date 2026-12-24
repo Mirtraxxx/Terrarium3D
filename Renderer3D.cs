@@ -297,6 +297,7 @@ namespace Terrarium3D
         private VertexPositionColorTexture[] _skyDomeVerts;
         private Color _skyTint;
         private bool _skyDay;
+        private Color _skyHorizon;
         private VertexPositionColorTexture[] _starVerts;
 
         private int _lastVersion = -1;
@@ -361,9 +362,17 @@ namespace Terrarium3D
                 _effect.World = Matrix.Identity;
                 float fov = thirdPerson ? 66f : diorama ? 56f
                     : Math.Clamp(TerrariumConfig.Instance?.FieldOfView ?? 75f, 60f, 100f);
+                bool firstPerson = !thirdPerson && !diorama;
+                FirstPerson3D.Frame(player, eye);
+                if (firstPerson)
+                    fov = FirstPerson3D.FieldOfView(fov);
+                Danger3D.SetCamera(eye, forward, fov, gd.Viewport.AspectRatio, player.Velocity, firstPerson);
                 _effect.Projection = Matrix.CreatePerspectiveFieldOfView(
                     MathHelper.ToRadians(fov), gd.Viewport.AspectRatio, 0.1f, _underground ? 720f : 1200f);
-                _effect.View = Matrix.CreateLookAt(eye, eye + forward, Vector3.Up);
+                _effect.View = firstPerson
+                    ? FirstPerson3D.View(eye, forward, target is { } aimed
+                        ? Vector3.Distance(eye, new Vector3(aimed.Tx + 0.5f, -aimed.Ty - 0.5f, aimed.Z + 0.5f)) : 8f)
+                    : Matrix.CreateLookAt(eye, eye + forward, Vector3.Up);
 
                 // TerrariumSystem already drew the static real biome
                 // background; clear only depth so it stays behind the glass.
@@ -380,6 +389,7 @@ namespace Terrarium3D
                 float fogEnd = inHell ? 125f : (_underground ? 74f : Horizon.FogEnd);
                 float fogStart = inHell ? 52f : (_underground ? 38f : fogEnd * (550f / 850f));
                 Vector3 fogVec = (_underground && !inHell) ? Vector3.Zero : fogColor.ToVector3();
+                FirstPerson3D.LiquidFog(ref fogStart, ref fogEnd, ref fogVec, _underground);
 
                 _visibleChunks.Clear();
                 _frustum.Matrix = _effect.View * _effect.Projection;
@@ -451,10 +461,12 @@ namespace Terrarium3D
                 MobilityVfx3D.Draw(gd, _effect.View, _effect.Projection, player);
                 Mount3D.Draw(gd, _effect.View, _effect.Projection, player, !thirdPerson && !diorama, diorama,
                     _effect.FogStart, _effect.FogEnd, _effect.FogColor);
+                Grapple3D.Draw(gd, _effect.View, _effect.Projection, player, PropFloor, fogStart, fogEnd, fogVec);
 
                 // Crystal-clear 3D water, lava, honey, and shimmer volumes.
                 if (_underground || inHell) Liquid3D.Prepare(player, diorama, _underground);
                 Liquid3D.DrawPrepared(gd, _effect.View, _effect.Projection, player, diorama, _underground, fogStart, fogEnd, fogVec);
+                Weather3D.Draw(gd, _effect, eye, firstPerson ? eye : player.Position + Vector3.Up * 2f, _underground);
 
                 // Glass walls at z = 0 and z = Depth.
                 if (TerrariumConfig.Instance?.ShowGlassWalls == true)
@@ -498,10 +510,14 @@ namespace Terrarium3D
             if (_effect == null || _whiteTexture == null)
                 return;
             bool day = Main.dayTime;
-            if (_skyDomeVerts == null || _skyTint != Main.ColorOfTheSkies || _skyDay != day)
+            Color sky = Weather3D.ViewSky(Main.ColorOfTheSkies);
+            // Keyed by both ends of the gradient: weather and events change the horizon alone too.
+            Color horizon = SkyHorizon(sky);
+            if (_skyDomeVerts == null || _skyTint != sky || _skyHorizon != horizon || _skyDay != day)
             {
-                _skyDomeVerts = BuildSkyDome(Main.ColorOfTheSkies);
-                _skyTint = Main.ColorOfTheSkies;
+                _skyDomeVerts = BuildSkyDome(sky, _skyDomeVerts);
+                _skyTint = sky;
+                _skyHorizon = horizon;
                 _skyDay = day;
             }
             if (_starVerts == null)
@@ -509,27 +525,45 @@ namespace Terrarium3D
             gd.BlendState = BlendState.Opaque;
             gd.DepthStencilState = DepthStencilState.None;
             gd.RasterizerState = RasterizerState.CullNone;
-            _effect.FogEnabled = false;
+            // Under a liquid the dome fades into its colour. BasicEffect fogs by view depth, so a range far
+            // longer than the dome keeps the veil the same in the middle of the screen and at its edges.
+            const float veilRange = 100000f;
+            float veil = FirstPerson3D.SkyVeil;
+            _effect.FogEnabled = veil > 0f;
+            if (veil > 0f)
+            {
+                _effect.FogColor = FirstPerson3D.LiquidSight(false).Color;
+                _effect.FogStart = -veil * veilRange;
+                _effect.FogEnd = _effect.FogStart + veilRange;
+            }
             _effect.Texture = _whiteTexture;
             _effect.World = Matrix.CreateTranslation(eye);
             DrawBoxes(gd, _skyDomeVerts, _skyDomeVerts.Length);
-            if (!day)
+            _effect.FogEnabled = false;
+            bool clearView = veil <= 0.5f; // sun, clouds and mountains do not show through a liquid
+            if (clearView && !day && Weather3D.Cloud < 0.35f)
                 DrawBoxes(gd, _starVerts, _starVerts.Length);
             gd.BlendState = BlendState.AlphaBlend;
             gd.SamplerStates[0] = SamplerState.PointClamp;
-            DrawSunMoon(gd, day);
+            if (clearView)
+            {
+                DrawSunMoon(gd, day);
+                Weather3D.DrawOvercast(gd, _effect, sky);
+            }
             _effect.World = Matrix.Identity;
-            DrawSurfaceSky(gd, eye, playerX, diorama);
+            if (clearView)
+                DrawSurfaceSky(gd, eye, playerX, diorama);
             gd.BlendState = BlendState.Opaque;
             gd.DepthStencilState = DepthStencilState.Default;
             gd.RasterizerState = RasterizerState.CullCounterClockwise;
             gd.SamplerStates[0] = SamplerState.PointClamp;
         }
+        // The blue haze of a clear day gives way to vanilla's sky colour in rain and eclipse.
         private static Color SkyHorizon(Color sky) => Main.dayTime
-            ? Color.Lerp(sky, new Color(185, 224, 252), 0.78f)
-            : Color.Lerp(sky, new Color(42, 56, 86), 0.35f);
+            ? Color.Lerp(sky, new Color(185, 224, 252), 0.78f * Weather3D.Clearness)
+            : Color.Lerp(sky, Weather3D.BloodNight ? new Color(104, 30, 28) : new Color(42, 56, 86), 0.35f);
 
-        private static VertexPositionColorTexture[] BuildSkyDome(Color zenith)
+        private static VertexPositionColorTexture[] BuildSkyDome(Color zenith, VertexPositionColorTexture[] into)
         {
             const int longitudeSegments = 24;
             const int latitudeBands = 10;
@@ -538,7 +572,8 @@ namespace Terrarium3D
             if (Main.dayTime)
                 zenith = Color.Lerp(zenith, new Color(74, 156, 238), 0.65f * Math.Min(zenith.R, zenith.G) / 255f);
             const float phiMax = MathHelper.Pi;
-            var verts = new List<VertexPositionColorTexture>(longitudeSegments * latitudeBands * 6);
+            var verts = into ?? new VertexPositionColorTexture[longitudeSegments * latitudeBands * 6];
+            int count = 0;
             Vector3 Point(float phi, float theta)
             {
                 float sinPhi = MathF.Sin(phi);
@@ -562,15 +597,15 @@ namespace Terrarium3D
                     Vector3 p01 = Point(phi0, theta1);
                     Vector3 p10 = Point(phi1, theta0);
                     Vector3 p11 = Point(phi1, theta1);
-                    verts.Add(new VertexPositionColorTexture(p00, color0, Vector2.Zero));
-                    verts.Add(new VertexPositionColorTexture(p01, color0, Vector2.Zero));
-                    verts.Add(new VertexPositionColorTexture(p11, color1, Vector2.Zero));
-                    verts.Add(new VertexPositionColorTexture(p00, color0, Vector2.Zero));
-                    verts.Add(new VertexPositionColorTexture(p11, color1, Vector2.Zero));
-                    verts.Add(new VertexPositionColorTexture(p10, color1, Vector2.Zero));
+                    verts[count++] = new VertexPositionColorTexture(p00, color0, Vector2.Zero);
+                    verts[count++] = new VertexPositionColorTexture(p01, color0, Vector2.Zero);
+                    verts[count++] = new VertexPositionColorTexture(p11, color1, Vector2.Zero);
+                    verts[count++] = new VertexPositionColorTexture(p00, color0, Vector2.Zero);
+                    verts[count++] = new VertexPositionColorTexture(p11, color1, Vector2.Zero);
+                    verts[count++] = new VertexPositionColorTexture(p10, color1, Vector2.Zero);
                 }
             }
-            return verts.ToArray();
+            return verts;
         }
 
         private static VertexPositionColorTexture[] BuildStars()
@@ -654,19 +689,26 @@ namespace Terrarium3D
         {
             if (!day && TextureAssets.Moon is not { Length: > 0 })
                 return;
-            var asset = day ? TextureAssets.Sun :
-                TextureAssets.Moon[Math.Clamp(Main.moonType, 0, TextureAssets.Moon.Length - 1)];
+            // Vanilla's choice of disc: the eclipse sun, the pumpkin and frost moons.
+            var asset = day ? (Main.eclipse ? TextureAssets.Sun3 : TextureAssets.Sun)
+                : Main.pumpkinMoon ? TextureAssets.PumpkinMoon : Main.snowMoon ? TextureAssets.SnowMoon
+                : TextureAssets.Moon[Math.Clamp(Main.moonType, 0, TextureAssets.Moon.Length - 1)];
             if (asset?.IsLoaded != true || asset.Value is not { IsDisposed: false } tex)
                 return;
             int frameH = day ? tex.Height : tex.Height / 8;
             Rectangle frame = new(0, day ? 0 : Main.moonPhase * frameH, tex.Width, frameH);
+            // Clouds cover both, as in Main.DrawSunAndMoon.
+            float clear = Math.Clamp(1f - Weather3D.Cloud * 1.5f, 0f, 1f);
+            if (clear <= 0f)
+                return;
+            Color disc = (day ? (Main.eclipse ? new Color(255, 127, 67) : Color.White) : Weather3D.MoonColor()) * clear;
             float angle = (float)(Main.time / (day ? 54000.0 : 32400.0) * Math.PI);
             Vector3 center = new(-MathF.Cos(angle) * 500f, MathF.Sin(angle) * 420f + 35f, 190f);
             if (!TryBillboardBasis(Vector3.Normalize(center), out Vector3 right, out Vector3 down))
                 return;
             float halfHeight = day ? 42f : 25f;
             DrawSkyQuad(gd, tex, center, right * (halfHeight * tex.Width / frameH),
-                -down * halfHeight, Color.White, frame.Top / (float)tex.Height, frame.Bottom / (float)tex.Height);
+                -down * halfHeight, disc, frame.Top / (float)tex.Height, frame.Bottom / (float)tex.Height);
         }
 
         // DrawSurfaceBG keeps mountain pairs separate from the foreground sets.
@@ -702,14 +744,14 @@ namespace Terrarium3D
 
         private void DrawSurfaceSky(GraphicsDevice gd, Vector3 eye, float playerX, bool diorama)
         {
-            Color sky = Main.ColorOfTheSkies;
+            Color sky = Weather3D.ViewSky(Main.ColorOfTheSkies);
             Color tint = new(Math.Max(34, (int)sky.R), Math.Max(34, (int)sky.G), Math.Max(48, (int)sky.B));
             BackgroundStyle mode = TerrariumConfig.Instance?.BackgroundMode ?? BackgroundStyle.CloseDiorama;
             bool curved = mode == BackgroundStyle.CurvedHorizonMist;
             bool classic = mode == BackgroundStyle.ElevatedClassicParallax;
             bool oneSide = curved || (diorama && !classic);
             Color haze = SkyHorizon(sky);
-            Color mountainTint = Main.dayTime ? Color.Lerp(tint, Color.White, 0.68f) : tint;
+            Color mountainTint = Main.dayTime ? Color.Lerp(tint, Color.White, 0.68f * Weather3D.Clearness) : tint;
             var layers = SurfaceLayers();
             for (int side = 1; side >= (oneSide ? 1 : -1); side -= 2)
             {
@@ -912,7 +954,7 @@ namespace Terrarium3D
             }
             else
             {
-                topColor = Main.ColorOfTheSkies;
+                topColor = Weather3D.ViewSky(Main.ColorOfTheSkies);
                 if (!Main.dayTime)
                     topColor *= 0.65f;
                 fogColor = topColor;
@@ -920,6 +962,13 @@ namespace Terrarium3D
             }
             if (underground)
                 fogColor = Color.Lerp(Color.Black, fogColor, 0.45f);
+            // The fixed biome colours follow the weather; the sky colours already do.
+            else if (!player.ZoneUnderworldHeight && (player.ZoneGlowshroom || player.ZoneCorrupt || player.ZoneCrimson
+                || player.ZoneJungle || player.ZoneSnow || player.ZoneDesert || player.ZoneHallow))
+            {
+                topColor = Weather3D.Tinted(topColor);
+                fogColor = Weather3D.Tinted(fogColor);
+            }
         }
 
         public void Dispose()
@@ -1109,7 +1158,9 @@ namespace Terrarium3D
             bool relit = view.Underground != _underground || view.Crown != _crown || view.BiomeBg != _biomeBg;
             bool reshaped = depth != _lastDepth || World3D.RoomDepth != _lastRoomDepth;
             Color daylight = SurfaceDaylight();
-            bool sunChanged = !view.Underground && Math.Abs(daylight.R - _lastDaylight.R) >= 12;
+            // Any channel: an eclipse or a Blood Moon changes the hue more than the red.
+            bool sunChanged = !view.Underground && Math.Max(Math.Abs(daylight.R - _lastDaylight.R),
+                Math.Max(Math.Abs(daylight.G - _lastDaylight.G), Math.Abs(daylight.B - _lastDaylight.B))) >= 12;
             if (sunChanged) _lastDaylight = daylight;
             bool edited = World3D.Version != _lastVersion;
             // Terraria propagates light several ticks after a torch edit.
@@ -1584,8 +1635,8 @@ namespace Terrarium3D
         {
             Color sky = Main.ColorOfTheSkies;
             float brightness = Math.Max(sky.R, Math.Max(sky.G, sky.B)) / 255f;
-            return Color.Lerp(new Color(44, 51, 76), Color.White,
-                Main.dayTime ? Math.Max(.85f, brightness) : Math.Min(.32f, brightness));
+            return Weather3D.Tinted(Color.Lerp(new Color(44, 51, 76), Color.White,
+                Main.dayTime ? Math.Max(.85f, brightness) : Math.Min(.32f, brightness)));
         }
 
         // 0 for the air that vanilla treats as a source of sunlight whatever is above
@@ -1625,7 +1676,9 @@ namespace Terrarium3D
         {
             if (steps > SunReach) return local;
             float exposure = 1f - Math.Max(0, steps - 1) / (float)SunReach;
-            return new Color(Vector3.Max(local.ToVector3(), daylight.ToVector3() * exposure));
+            // Weather tints the tile's own light too, or its grey floor would hide a red moon.
+            Vector3 tinted = local.ToVector3() * Vector3.Lerp(Vector3.One, Weather3D.LightTint(), exposure);
+            return new Color(Vector3.Max(tinted, daylight.ToVector3() * exposure));
         }
 
         // Main-thread half of a build: copies what the worker reads and emits
@@ -3438,6 +3491,8 @@ namespace Terrarium3D
                 Projectile proj = Main.projectile[i];
                 if (proj == null || !proj.active || proj.type < ProjectileID.None || proj.type >= TextureAssets.Projectile.Length)
                     continue;
+                if (proj.aiStyle == ProjAIStyleID.Hook)
+                    continue; // Grapple3D draws hooks, at their own depth
 
                 float ix = proj.Center.X / 16f;
                 float iy = -proj.Center.Y / 16f;
@@ -3456,7 +3511,23 @@ namespace Terrarium3D
                 Rectangle frame = StripFrame(tex, count, proj.frame);
                 float scale = 1.2f / Math.Max(frame.Width, frame.Height);
                 Color shade = World3D.GetTileLight((int)ix, (int)-iy, PropFloor);
-                DrawSprite(gd, tex, frame, right, ix, iy - frame.Height * scale * 0.5f, scale, shade);
+                Projectile3D.GetSpritePose(proj, right, out float angle, out bool flip);
+                (float sin, float cos) = MathF.SinCos(angle);
+                Vector3 across = (right * cos - Vector3.Up * sin) * (frame.Width * scale * 0.5f);
+                Vector3 up = (right * sin + Vector3.Up * cos) * (frame.Height * scale * 0.5f);
+                Vector3 center = new(ix, iy, Projectile3D.GetZ(proj));
+                UVRect uv = FrameUv(tex, frame);
+                float left = flip ? uv.U1 : uv.U0, rightU = flip ? uv.U0 : uv.U1;
+                _sprite[0] = _sprite[3] = new(center - across - up, shade, new Vector2(left, uv.V1));
+                _sprite[1] = new(center + across - up, shade, new Vector2(rightU, uv.V1));
+                _sprite[2] = _sprite[4] = new(center + across + up, shade, new Vector2(rightU, uv.V0));
+                _sprite[5] = new(center - across + up, shade, new Vector2(left, uv.V0));
+                _propEffect.Texture = tex;
+                foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
+                {
+                    pass.Apply();
+                    gd.DrawUserPrimitives(PrimitiveType.TriangleList, _sprite, 0, 2);
+                }
             }
         }
 

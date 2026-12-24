@@ -70,10 +70,19 @@ public static class Checks
         ("king-slime", KingSlimeChecks.Run),
         ("open-door", OpenDoor),
         ("mod-windows", WindowChecks.CheatSheet),
+        ("projectile-depth", ProjectileChecks.Run),
+        ("ranged-mobs", RangedChecks.Run),
+        ("shot-homing", RangedChecks.ShotHoming),
+        ("shot-following", RangedChecks.ShotFollowing),
+        ("walker-doors", DoorChecks.Steered),
+        ("ranged-doors", DoorChecks.Ranged),
+        ("anchored-attacks", RangedChecks.Anchored),
         ("hell", Hell),
         ("dungeon-entrance", DungeonEntranceChecks.Run),
         ("sky-islands", SkyIslandChecks.Run),
         ("ocean", OceanChecks.Run),
+        ("first-person", FirstPersonChecks.Run),
+        ("grapple", GrappleChecks.Run),
     };
 
     // Opening a door must only clear the doorway: the walls beside it in depth

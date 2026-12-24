@@ -14,7 +14,7 @@ namespace Terrarium3D;
 // heading through X and Z, and syncs npc.Bottom / npc.velocity back so
 // Terraria's FindFrame animation (slime squish, zombie walk, eye rotation,
 // bird flap) stays alive. Allocation-free per tick: one struct array.
-public static class Enemy3D
+public static partial class Enemy3D
 {
     private const float Gravity = 28f;
     // Same float32 ULP issue as Player3D: ULP at X in [8192, 16384) is
@@ -46,6 +46,14 @@ public static class Enemy3D
         public Vector3 DashDir; // locked charge vector (Eye) / horizontal heading of the last leap (King Slime)
         public float TeleportZ; // depth of King Slime's teleport; vanilla keeps x and y in localAI
         public bool Summoned; // released by King Slime: fights from the start
+        // Mobs running vanilla's ranged AI (Enemy3D.Ranged.cs).
+        public float HeadingX, HeadingZ; // last way to the player in X/Z
+        public bool CollideX, CollideY;
+        public Vector3 OldVel; // before the voxels stopped it
+        public Vector3 Spot; // where a caster teleports
+        // Doors (Enemy3D.Doors.cs).
+        public int DoorTimer, DoorHits, DoorX, DoorY;
+        public bool ShutDoor; // a townsperson opened the one at DoorX, DoorY
     }
 
     private static readonly MobState[] States = new MobState[Main.maxNPCs];
@@ -193,6 +201,8 @@ public static class Enemy3D
                 }
                 halfW = npc.width / 32f;
             }
+            else if (IsRanged(npc))
+                MoveRanged(ref s, npc, dt, halfW, height, wasOnGround);
             else if (IsFlyer(npc))
             {
                 SteerFlyer(ref s, npc, player, dt);
@@ -222,6 +232,7 @@ public static class Enemy3D
                 MoveAxis(ref s, ref s.Vel.Y, dt, axis: 1, halfW, height, wasOnGround, allowStep: false);
                 if (s.Vel.Y <= 0f)
                     TryLandOnPlatform(ref s, prevY, halfW);
+                UseDoors(ref s, npc);
             }
 
             if (Main.maxTilesX > 4)
@@ -234,11 +245,12 @@ public static class Enemy3D
     private static void Initialize(ref MobState s, NPC npc, int i)
     {
         float homeZ = World3D.HomeZ + 0.5f;
-        float z = IsPassive(npc)
+        bool rooted = IsAnchored(npc); // to a tile of the 2D map
+        float z = rooted ? homeZ : IsPassive(npc)
             ? Math.Clamp(homeZ + (Hash01(i, 7) * 12f - 6f), MinZ, World3D.Depth - MinZ)
             : Math.Clamp(homeZ + (Hash01(i, 9) * 8f - 4f), MinZ, World3D.Depth - MinZ);
         bool isServant = npc.type == NPCID.ServantofCthulhu;
-        if (!isServant && !npc.townNPC && !npc.boss && !IsPassive(npc))
+        if (!rooted && !isServant && !npc.townNPC && !npc.boss && !IsPassive(npc))
         {
             // Hostile mobs spawn around the player's Z band, not HomeZ, so
             // they engage across the 96-block valley instead of sitting
@@ -259,7 +271,7 @@ public static class Enemy3D
         }
         s.Active = true;
         s.Pos = new Vector3(npc.Center.X / 16f, -npc.Bottom.Y / 16f, z);
-        if (!isServant && !npc.townNPC && !npc.boss && !IsPassive(npc))
+        if (!rooted && !isServant && !npc.townNPC && !npc.boss && !IsPassive(npc))
         {
             // Clamp the player's-band Z into the walkable band for this depth.
             if (-s.Pos.Y < Main.worldSurface + 2 && World3D.Depth >= 60)
@@ -288,6 +300,16 @@ public static class Enemy3D
         s.HomeX = s.Pos.X;
         s.BossPhase = 0; s.BossCounter = 0; s.BossTimer = 0f; s.DashDir = Vector3.Zero;
         s.TeleportZ = 0f; s.Summoned = false;
+        ClearExtras(ref s);
+    }
+
+    private static void ClearExtras(ref MobState s)
+    {
+        s.HeadingX = s.HeadingZ = 0f;
+        s.CollideX = s.CollideY = false;
+        s.OldVel = s.Spot = Vector3.Zero;
+        s.DoorTimer = s.DoorHits = 0;
+        s.ShutDoor = false;
     }
 
     // PreAI replaces the vanilla AI, and with it the rule that puts a town NPC back
@@ -456,7 +478,7 @@ public static class Enemy3D
             float flank = distH <= 4f ? 0f : s.FlankAngle * Math.Clamp((distH - 4f) / 4f, 0f, 1f);
             float target = YawFromVector(dx, dz) + flank;
             if (s.OnGround && s.ActionTimer <= 0f &&
-                (PlayerHigher(player, s) || TallWallAhead(ref s)))
+                (PlayerHigher(player, s) || (TallWallAhead(ref s) && !DoorAhead(s, npc, DoorProbe, out _, out _))))
             {
                 s.Vel.Y = 10.5f;
                 s.OnGround = false;
@@ -481,7 +503,7 @@ public static class Enemy3D
         else
             s.ActionTimer -= dt;
         s.WanderYaw += s.TurnSpeed * dt;
-        if (ProbeBlocked(ref s))
+        if (ProbeBlocked(ref s) && !DoorAhead(s, npc, DoorProbe, out _, out _))
             s.WanderYaw += MathF.Sign(s.TurnSpeed == 0f ? 1f : s.TurnSpeed) * 2.4f * dt;
         return (s.WanderYaw, 1.8f + Hash01(npc.whoAmI, 7) * 0.8f, 2.0f, true);
     }
@@ -508,7 +530,7 @@ public static class Enemy3D
             s.ActionTimer -= dt;
 
         // Turn on the spot at a wall or ledge: walking on while turning went over it.
-        if (ProbeBlocked(ref s))
+        if (ProbeBlocked(ref s) && !DoorAhead(s, npc, DoorProbe, out _, out _))
         {
             s.WanderYaw = s.Yaw + (s.TurnSpeed < 0f ? -0.6f : 0.6f);
             return (s.WanderYaw, 0f, 2.4f, false);
@@ -690,6 +712,7 @@ public static class Enemy3D
             States[idx].BossPhase = 0; States[idx].BossCounter = 0;
             States[idx].BossTimer = 0f; States[idx].DashDir = Vector3.Zero;
             States[idx].TeleportZ = 0f; States[idx].Summoned = false;
+            ClearExtras(ref States[idx]);
             return idx;
         }
         catch { return -1; }
@@ -1277,9 +1300,8 @@ public class Enemy3DGlobalNPC : GlobalNPC
     {
         // Stop vanilla 2D straight-line AI; our 3D physics drives the mob.
         // FindFrame still runs from synced npc.velocity / direction.
-        if (TerrariumSystem.Active3D && Enemy3D.IsControlling(npc))
-            return false;
-        return true;
+        // Ranged mobs keep vanilla's AI, translated in Enemy3D.Ranged.cs.
+        return !TerrariumSystem.Active3D || !Enemy3D.IsControlling(npc) || Enemy3D.RunsVanillaAI(npc);
     }
 
     public override bool CanHitPlayer(NPC npc, Player target, ref int cooldownSlot)

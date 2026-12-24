@@ -53,9 +53,18 @@ install: `-p:tML=<folder>\`.
 | living-cost | `FillVoxels` under a wide crown costs about the same as under a narrow one |
 | living-edits | an edit changes living voxels only within the `Influence` constants |
 | living-tree | LivingWood/LivingMahogany trunk and LeafBlock/LivingMahoganyLeaves canopy are rounded (thin edges, thick centre), the hollow is not a full-depth slab, HomeZ±4 shaft preserved; nothing sprouts off a crown and the entrance platform ends at the trunk |
+| grapple | every vanilla hook item against the game's own 2D code (range, speeds, pull, hooks attached), then in 3D: aiming off HomeZ, pull without entering blocks, jump release, mined anchor, platforms and rails, mount and cart, death / teleport / 2D switch, key clash |
 | liquid-flow | gravity liquid flow off HomeZ: bottom and side breaks, platforms, sky-lake drain, settled = 0 work, save/load |
 | liquid-range | water at dx 120 / dy 80, 8-tile walk cached == full, pools 128 apart do not alias, cache tables are powers of two with headroom |
+| ranged-mobs | real `NPC.UpdateNPC`: a Skeleton Archer, Necromancer, Hornet and Spiked Slime off HomeZ fire vanilla's projectile and hurt the player at vanilla damage (the archer at vanilla arrow speed, standing still), none hurts through a wall across the depth, a Goblin Sorcerer casts and teleports, a Zombie keeps 3D steering and 2D is vanilla |
+| shot-homing | at a player 20 layers deeper, the shots of a Nebula Soldier, Brain and Beast, a Stardust Jellyfish and a Ragged Caster home or launch into depth and hurt |
+| shot-following | a Desert Djinn's curse and a dandelion seed drift after a player 6 layers deeper as they do after one 6 tiles to the side |
+| walker-doors | a zombie opens a closed door during a blood moon and only knocks otherwise, and opens a tall gate the same way; a Guide opens it at night and shuts it behind them |
+| ranged-doors | a Nailhead on vanilla's AI opens a door and a tall gate ahead of it; one 10 layers away, held at the same X, leaves it shut |
+| anchored-attacks | a Clinger and a Giant Fungi Bulb on their anchor and both expert wall spiders attack and hurt a player 6 layers away without leaving their form, none through a wall across the depth (the plants’ player beyond their leash, since vanilla’s plants pass through tiles) |
 | breath-3d | breath/wet follow 3D position: HomeZ water does not drain breath at HomeZ + 20, off-HomeZ bowl water does |
+| first-person | danger arrows point the right way (also for a shot moving only in depth, and the hit from it), stay off the HUD and the control hints and obey their switch; field-of-view and jolt limits, aim kept; the liquid at the 3D eye without surface flicker; rain blocked by a roof; event light, a readable daytime storm and eclipse sky; storm cost and allocations |
+| projectile-depth | real `Projectile.Update`: an NPC's aimed shot reaches a player 20 layers from HomeZ at vanilla speed, a shot on another layer does no damage, a wall that exists only off HomeZ blocks in Z and in X, a reused slot inherits nothing, no per-tick allocation in open air, sprite angle from front and back, 2D mode unchanged |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 

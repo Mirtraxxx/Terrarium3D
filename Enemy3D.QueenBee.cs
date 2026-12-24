@@ -163,6 +163,10 @@ public static partial class Enemy3D
         Rectangle frame, Vector3 right, Color shade)
     {
         Vector3 eye = Matrix.Invert(effect.View).Translation;
+        // Charging she is seen from the side, hovering from the front.
+        bool side = npc.type == NPCID.QueenBee && frame.Y < frame.Height * 4;
+        if (side)
+            frame.Y = 0; // the others have the wings before the body
         int count = HiveQuad(npc, right, npc.type == NPCID.QueenBee ? LevelWith(eye, npc) : eye, frame, tex.Width, tex.Height, shade, Quads);
         if (npc.type != NPCID.QueenBee)
         {
@@ -170,9 +174,22 @@ public static partial class Enemy3D
             return;
         }
         Lift(count);
-        // Charging she is seen from the side, hovering from the front.
-        Vector3 shown = frame.Y >= frame.Height * 4 ? Outward(Quads, eye) : LooksRight[npc.whoAmI] ? right : -right;
+        Vector3 shown = !side ? Outward(Quads, eye) : LooksRight[npc.whoAmI] ? right : -right;
         TurnQuads(Quads, count, GetWorldCenter(npc), shown, Ahead(npc));
-        DrawSolid(gd, effect, tex, count, frame.Y >= frame.Height * 4 ? BeeFront : BeeSide);
+        if (!side || ModelOf(gd, tex, frame, BeeSide) is not { Length: 3 } bee)
+        {
+            DrawSolid(gd, effect, tex, count, side ? BeeSide : BeeFront);
+            return;
+        }
+        Matrix world = Matrix.CreateScale(Texel, -Texel, Texel) * SolidWorld(Quads.AsSpan(0, 6), tex.Width, tex.Height, out _);
+        float beat = 0.6f + 0.6f * MathF.Sin(Main.GlobalTimeWrappedHourly * MathHelper.TwoPi * 5f); // from upright to level
+        Span<Matrix> at = stackalloc Matrix[3];
+        at[0] = world;
+        for (int i = 1; i < 3; i++)
+        {
+            Vector3 joint = bee[i].Joint;
+            at[i] = Matrix.CreateRotationX(i == 1 ? -beat : beat) * Matrix.CreateTranslation(joint.X, -joint.Y, joint.Z) * world;
+        }
+        DrawModel(gd, effect, tex, bee, at, DistanceTo(Quads.AsSpan(0, 6), eye), shade);
     }
 }

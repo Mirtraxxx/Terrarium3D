@@ -26,10 +26,10 @@ public static partial class Enemy3D
         Segment = Shape(d => Round(d, d.Width / 2f, 0.95f, 2.2f, 0.8f)),
         Brain = Shape(d => BuildBrain(d, false)),
         BrainOpen = Shape(d => BuildBrain(d, true)),
-        BeeSide = Shape(d => Beast(d, 4f, 1f, 0.2f, null, (x, y) => Wing(d[x, y]))),
+        BeeSide = BuildBeeSide,
         BeeFront = Shape(BuildBeeFront),
         Deer = Shape(BuildDeer),
-        Fish = Shape(d => Beast(d, 5f, 1f, 0.45f, (x, y) => x < d.Width / 4 && y > d.Height / 4 ? 0 : 2, (x, y) => d[x, y].B > d[x, y].G)),
+        Fish = Shape(BuildFish),
         Shark = Shape(d => Beast(d, 4f, 1f, 0.4f, (x, _) => x > d.Width * 3 / 4 ? 0 : 2)),
         Serpent = Shape(d => Beast(d, 5f, 1f, 0.15f)),
         Robed = Shape(d => Round(d, d.Width / 2f, 0.75f, 2f, 0.8f)),
@@ -79,24 +79,78 @@ public static partial class Enemy3D
 
     private static bool Wing(Color c) => c.G > c.R + 8 && c.B > c.R + 24 && c.G > 90;
 
+    // A dragon's wings and a pig's face. Of his far eye the picture shows the white, at the front, where
+    // it would be a bar across his brow.
+    private static Blocks BuildFish(Dots d)
+    {
+        Blocks b = Beast(d, 5f, 1.5f, 1.1f, (x, y) => x < d.Width / 4 && y > d.Height / 4 ? 0 : 2,
+            (x, y) => d[x, y].B > Math.Max(d[x, y].R, d[x, y].G) + 20);
+        bool White(int x, int y) => d[x, y] is { R: > 150, B: > 150 };
+        for (int z = b.Depth / 2 - 7; z < b.Depth / 2 + 7; z++)
+            for (int y = 0; y < d.Height; y++)
+                for (int x = d.Width / 2; x < d.Width; x++)
+                {
+                    Cell cell = b[x, y, z];
+                    if (!cell.Full || !White(cell.X, cell.Y))
+                        continue;
+                    int brow = cell.Y;
+                    while (brow < d.Height && (d[cell.X, brow].G < 120 || White(cell.X, brow)))
+                        brow++; // the skin below it
+                    if (brow < d.Height)
+                        b[x, y, z] = Dots.At(cell.X, brow);
+                }
+        return b;
+    }
+
+    // The shine in her eyes has the color of the wings, but the wings are all of it.
+    private static bool InWing(Dots d, int x, int y)
+    {
+        int wing = 0, full = 0;
+        for (int j = y - 5; j <= y + 5; j++)
+            for (int i = x - 5; i <= x + 5; i++)
+                if (d.Full(i, j))
+                {
+                    full++;
+                    wing += Wing(d[i, j]) ? 1 : 0;
+                }
+        return wing * 5 > full * 3;
+    }
+
+    // Her body, and the wings of each side on joints of their own. Without wings she is one part.
+    private static Part[] BuildBeeSide(Dots d)
+    {
+        Blocks b = Beast(d, 4f, 1.4f, 0.1f, null, (x, y) => InWing(d, x, y));
+        var middle = new Vector3(0f, 0f, b.Depth / 2f);
+        Blocks[] sides = [new(b.Width, b.Height, b.Depth), new(b.Width, b.Height, b.Depth)];
+        var root = new Vector3[2]; // the lowest of a wing
+        for (int y = 0; y < b.Height; y++)
+            for (int x = 0; x < b.Width; x++)
+                for (int z = 0; z < b.Depth; z++)
+                {
+                    Cell cell = b[x, y, z];
+                    if (!cell.Full || !InWing(d, cell.X, cell.Y))
+                        continue;
+                    int side = z * 2 >= b.Depth ? 1 : 0;
+                    sides[side][x, y, z] = cell;
+                    b[x, y, z] = default;
+                    root[side] = new Vector3(x + 0.5f, y, z + 0.5f);
+                }
+        Part body = Build(b, d, middle), left = Build(sides[0], d, root[0]), right = Build(sides[1], d, root[1]);
+        if (body == null)
+            return [];
+        if (left == null || right == null)
+            return [body];
+        // From the frame's corner, as the body is.
+        left.Joint -= middle;
+        right.Joint -= middle;
+        return [body, left, right];
+    }
+
     // Hovering she is drawn from the front: no eyes on the back of her head.
     private static Blocks BuildBeeFront(Dots d)
     {
-        Cell[] yellow = d.Tones(300);
-        // The shine in her eyes has the color of the wings, but the wings are all of it.
-        bool InWing(int x, int y)
-        {
-            int wing = 0, full = 0;
-            for (int j = y - 3; j <= y + 3; j++)
-                for (int i = x - 3; i <= x + 3; i++)
-                    if (d.Full(i, j))
-                    {
-                        full++;
-                        wing += Wing(d[i, j]) ? 1 : 0;
-                    }
-            return wing * 2 > full;
-        }
-        bool Eyes(int x, int y) => y < d.Height / 2 && d[x, y].B > d[x, y].G && Run(d, x, y) is var (from, end) && end - from > 10 && !InWing(x, y);
+        Cell[] yellow = d.Tones(300).Where(c => d[c.X, c.Y].R > d[c.X, c.Y].B + 60).DefaultIfEmpty(Dots.At(0, 0)).ToArray();
+        bool Eyes(int x, int y) => y < d.Height / 2 && d[x, y].B > Math.Min(d[x, y].R, d[x, y].G) && Run(d, x, y) is var (from, end) && end - from > 10 && !InWing(d, x, y);
         return Swollen(d, 1.25f, (x, y) => Eyes(x, y)
             ? Tone(yellow, 0.35f + 0.15f * Grain(x, y, 0)) : d.Inner(x, y, x + 0.5f));
     }

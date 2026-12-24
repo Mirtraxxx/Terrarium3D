@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria;
@@ -192,44 +193,73 @@ public static partial class Enemy3D
     }
 
     private static readonly Dictionary<(Texture2D, Rectangle, Delegate), Part[]> Models = new();
+    private static readonly Dictionary<(Texture2D, Rectangle, Delegate), Task<Part[]>> Making = new();
+    private static readonly Dictionary<(Texture2D, Delegate), Part[]> Latest = new();
+    private static ulong _modelTick;
 
     internal static void DisposeModels()
     {
         foreach (Part[] model in Models.Values)
             foreach (Part part in model ?? [])
             {
-                part.VertexBuffer?.Dispose();
-                part.IndexBuffer?.Dispose();
+                part?.VertexBuffer?.Dispose();
+                part?.IndexBuffer?.Dispose();
             }
         Models.Clear();
+        Making.Clear();
+        Latest.Clear();
     }
 
-    // Made once for each frame, from the texture in use (resource packs too). Null when it is not laid
-    // out as `build` expects or is not there.
+    // Made once for each frame, from the texture in use (resource packs too). That takes longer than the
+    // game has for a frame, so it is done beside it: until then the last pose stands in, or null, as when
+    // it is not laid out as `build` expects or is not there.
     private static Part[] ModelOf(GraphicsDevice gd, Texture2D texture, Rectangle frame, Func<Dots, Part[]> build, int step = Texel)
     {
-        if (Models.TryGetValue((texture, frame, build), out Part[] model))
+        var key = (texture, frame, (Delegate)build);
+        if (Models.TryGetValue(key, out Part[] model))
+        {
+            if (model != null)
+                Latest[(texture, build)] = model;
             return model;
+        }
         if (Models.Count > 300) // textures were reloaded over and over
             DisposeModels();
-        try
+        // One a tick is read or sent to the graphics card: a boss of many parts would stop the game.
+        bool begun = Making.TryGetValue(key, out Task<Part[]> making);
+        if (_modelTick == Main.GameUpdateCount || begun && !making.IsCompleted)
+            return Latest.GetValueOrDefault((texture, build));
+        _modelTick = Main.GameUpdateCount;
+        if (!begun)
         {
-            var pixels = new Color[frame.Width * frame.Height];
-            texture.GetData(0, frame, pixels, 0, pixels.Length);
+            Color[] pixels;
+            try
+            {
+                pixels = new Color[frame.Width * frame.Height];
+                texture.GetData(0, frame, pixels, 0, pixels.Length);
+            }
+            catch { return Models[key] = null; }
             while (frame.Width / step * (frame.Height / step) > 26000) // the largest are built of larger blocks
                 step += Texel;
-            model = build(new Dots(pixels, frame, texture.Width, texture.Height, step));
-            foreach (Part part in model ?? [])
-            {
-                part.VertexBuffer = new VertexBuffer(gd, VertexPositionColorTexture.VertexDeclaration, part.Vertices.Length, BufferUsage.WriteOnly);
-                part.VertexBuffer.SetData(part.Vertices);
-                part.IndexBuffer = new IndexBuffer(gd, IndexElementSize.ThirtyTwoBits, part.Indices.Length, BufferUsage.WriteOnly);
-                part.IndexBuffer.SetData(part.Indices);
-                part.Vertices = null;
-            }
+            var dots = new Dots(pixels, frame, texture.Width, texture.Height, step);
+            Making[key] = Task.Run(() => build(dots));
+            return Latest.GetValueOrDefault((texture, build));
         }
-        catch { model = null; }
-        return Models[(texture, frame, build)] = model;
+        Making.Remove(key);
+        model = making.IsCompletedSuccessfully ? making.Result : null;
+        _ = making.Exception; // looked at
+        foreach (Part part in model ?? [])
+        {
+            if (part == null)
+                continue;
+            part.VertexBuffer = new VertexBuffer(gd, VertexPositionColorTexture.VertexDeclaration, part.Vertices.Length, BufferUsage.WriteOnly);
+            part.VertexBuffer.SetData(part.Vertices);
+            part.IndexBuffer = new IndexBuffer(gd, IndexElementSize.ThirtyTwoBits, part.Indices.Length, BufferUsage.WriteOnly);
+            part.IndexBuffer.SetData(part.Indices);
+            part.Vertices = null;
+        }
+        if (model != null)
+            Latest[(texture, build)] = model;
+        return Models[key] = model;
     }
 
     private static readonly BlendState Unseen = new() { ColorWriteChannels = ColorWriteChannels.None };

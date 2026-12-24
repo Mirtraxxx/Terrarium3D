@@ -139,7 +139,7 @@ public static partial class Enemy3D
                 (most, largest) = (size, pieces);
         }
         float[] deep = Depths(d, (x, y) => piece[y * w + x] == largest, out _), root = new float[w * h];
-        var away = new int[w * h];
+        int[] away = new int[w * h], from = new int[w * h], origin = new int[w * h];
         float widest = 1f;
         for (int i = 0; i < away.Length; i++)
             if (piece[i] == largest && most > 0)
@@ -147,6 +147,7 @@ public static partial class Enemy3D
                 deep[i] *= squash;
                 widest = MathF.Max(widest, root[i] = deep[i]);
                 away[i] = 1;
+                origin[i] = i;
                 queue.Enqueue(i);
             }
         while (queue.TryDequeue(out int at))
@@ -154,30 +155,61 @@ public static partial class Enemy3D
                 if (away[next] == 0 && d.Full(next % w, next / w))
                 {
                     away[next] = away[at] + 1;
+                    from[next] = at;
+                    origin[next] = origin[at];
                     // It starts inside the trunk, whose edge is thin.
                     root[next] = piece[at] == largest ? MathF.Max(root[at], 0.45f * squash * girth[at]) : root[at];
                     queue.Enqueue(next);
                 }
         var b = new Blocks(w, h, (int)MathF.Ceiling(widest + 2f + spread * (w + h) / 3f) * 2);
-        for (int i = 0; i < away.Length; i++)
+        // A wing drawn over the trunk hides some of it: there is trunk above and below.
+        bool Covers(int x, int y)
+        {
+            bool above = false, below = false;
+            for (int j = 0; j < h; j++)
+                if (piece[j * w + x] == largest)
+                    (above, below) = (above || j < y, below || j > y);
+            return above && below;
+        }
+        // How far out each dot is, and half as deep as it is there.
+        (int Side, float At, float Half, bool Body) Place(int i)
         {
             int x = i % w, y = i / w;
-            if (!d.Full(x, y))
-                continue;
             bool rim = piece[i] != largest && away[i] <= 3 && limb?.Invoke(x, y) != true; // the trunk's thin edge
             bool body = piece[i] == largest || away[i] == 0 || rim;
             float half = rim ? 1.5f : body ? MathF.Max(0.51f, deep[i]) : Math.Clamp(girth[i] * 0.6f, 0.51f, 2f);
             int side = body ? 0 : one?.Invoke(x, y) ?? 2;
             // What the picture grows out of the thin edge spreads from there.
             float at = side == 0 ? 0f : (limb?.Invoke(x, y) == true ? root[i] : MathF.Min(root[i], 1.2f * (away[i] - 3))) + spread * (away[i] - 1);
-            (int from, int end) = Run(d, x, y);
+            return (side, at, half, body);
+        }
+        for (int i = 0; i < away.Length; i++)
+        {
+            int x = i % w, y = i / w;
+            if (!d.Full(x, y) || away[i] == 0 && most > 0) // specks beside it would hang in the air
+                continue;
+            (int side, float at, float half, bool body) = Place(i);
+            float low = at - half, high = at + half, inner = low, filled = 0f;
+            if (side != 0) // as far in as what it grows from, or a steep limb would fall apart
+            {
+                (_, float root0, float half0, _) = Place(from[i]);
+                low = MathF.Min(low, root0 + half0 - 1f);
+                high = MathF.Max(high, root0 - half0 + 1f);
+                if (limb?.Invoke(x, y) == true && Covers(x, y))
+                    filled = MathF.Max(0.45f * squash * girth[origin[i]], deep[origin[i]]);
+            }
+            (int left, int right) = Run(d, x, y);
             for (int z = 0; z < b.Depth; z++)
             {
                 float off = z + 0.5f - b.Depth / 2f;
                 if (side is 0 or 2)
                     off = MathF.Abs(off);
-                if (MathF.Abs(off - at * (side == -1 ? -1f : 1f)) <= half)
-                    b[x, y, z] = body ? d.Inner(Slide(x, from, end, half - off - 1f), y, (from + end) / 2f) : Dots.At(x, y);
+                else if (side == -1)
+                    off = -off;
+                if (side != 0 && (off < inner && off >= low && from[i] == origin[i] || MathF.Abs(off) <= MathF.Min(filled, inner)))
+                    b[x, y, z] = Dots.At(origin[i] % w, origin[i] / w); // the trunk's own
+                else if (off >= low && off <= high)
+                    b[x, y, z] = body ? d.Inner(Slide(x, left, right, half - off - 1f), y, (left + right) / 2f) : Dots.At(x, y);
             }
         }
         return b;

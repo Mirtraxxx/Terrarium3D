@@ -35,6 +35,7 @@ public static class SolidChecks
     // Every shape made of a disc, and of one with a mouth cut into its lower end.
     public static void Bodies()
     {
+        Headless.Init();
         var frame = new Rectangle(0, 80, 80, 80);
         Color[] disc = Disc(80, 36f), jaws = Disc(80, 36f);
         for (int y = 52; y < 80; y++)

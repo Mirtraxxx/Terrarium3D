@@ -10,6 +10,8 @@
     <tML Condition="'$(tML)' == ''">D:\SteamLibrary\steamapps\common\tModLoader\</tML>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Where grass-tops reads vanilla textures from. -->
+    <AssemblyMetadata Include="tML" Value="$(tML)" />
     <Compile Include="**/*.cs" Exclude="bin/**;obj/**" />
     <!-- The mod's own sources, compiled into the test program. -->
     <Compile Include="../**/*.cs" Exclude="../tests/**;../bin/**;../obj/**" LinkBase="mod" />

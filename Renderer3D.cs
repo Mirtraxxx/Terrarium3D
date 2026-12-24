@@ -480,6 +480,7 @@ namespace Terrarium3D
                 // Crystal-clear 3D water, lava, honey, and shimmer volumes.
                 if (_underground || inHell) Liquid3D.Prepare(player, diorama, _underground);
                 Liquid3D.DrawPrepared(gd, _effect.View, _effect.Projection, player, diorama, _underground, fogStart, fogEnd, fogVec);
+                Waterfall3D.Draw(gd, _effect.View, _effect.Projection, player.Position, _underground, fogStart, fogEnd, fogVec);
                 Weather3D.Draw(gd, _effect, eye, firstPerson ? eye : player.Position + Vector3.Up * 2f, _underground);
 
                 // Glass walls at z = 0 and z = Depth.
@@ -1002,6 +1003,7 @@ namespace Terrarium3D
         {
             Horizon.Dispose();
             PlayerBillboard3D.Dispose();
+            Waterfall3D.Dispose();
             foreach (var crack in _cracks) crack?.Dispose();
             Array.Clear(_cracks);
             _lidAngles.Clear();

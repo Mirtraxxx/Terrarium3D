@@ -86,6 +86,9 @@ install: `-p:tML=<folder>\`.
 | grapple | every vanilla hook item against the game's own 2D code (range, speeds, pull, hooks attached), then in 3D: aiming off HomeZ, pull without entering blocks, jump release, mined anchor, platforms and rails, mount and cart, death / teleport / 2D switch, key clash |
 | liquid-flow | gravity liquid flow off HomeZ: bottom and side breaks, platforms, sky-lake drain, settled = 0 work, save/load |
 | liquid-range | water at dx 120 / dy 80, 8-tile walk cached == full, pools 128 apart do not alias, cache tables are powers of two with headroom |
+| waterfall | the middle layer's falls against vanilla's `WaterfallManager`, draw for draw, on a ledge and 60 random layouts; in depth a narrow body three layers deep with sides, landing on the floor or the pool's surface; no tile or liquid changes; follows placed, mined and drained blocks; a settled frame rebuilds and allocates nothing |
+| rain-curtain | rain under rain clouds and snow under snow clouds on every layer they occupy, vanilla's length and fade, stopping at blocks and water and following both as they change; no tile changes |
+| bench-waterfall | frame cost with nothing to draw and with two clouds and four waterfalls: first build, settled frames, an edit, allocations |
 | ranged-mobs | real `NPC.UpdateNPC`: a Skeleton Archer, Necromancer, Hornet and Spiked Slime off HomeZ fire vanilla's projectile and hurt the player at vanilla damage (the archer at vanilla arrow speed, standing still), none hurts through a wall across the depth, a Goblin Sorcerer casts and teleports, a Zombie keeps 3D steering and 2D is vanilla |
 | shot-homing | at a player 20 layers deeper, the shots of a Nebula Soldier, Brain and Beast, a Stardust Jellyfish and a Ragged Caster home or launch into depth and hurt |
 | shot-following | a Desert Djinn's curse and a dandelion seed drift after a player 6 layers deeper as they do after one 6 tiles to the side |

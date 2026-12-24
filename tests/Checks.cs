@@ -110,6 +110,8 @@ public static class Checks
         ("depth-rules", DepthChecks.Rules),
         ("depth-edits", DepthChecks.Edits),
         ("cabin-walls", DepthChecks.CabinWalls),
+        ("high-hill", DepthChecks.HighHill),
+        ("cloud-walls", RendererChecks.CloudWalls),
         ("surface-ore", DepthChecks.SurfaceOre),
         ("depth-chests", DepthChecks.Chests),
         ("depth-wide", DepthWideChecks.Run),

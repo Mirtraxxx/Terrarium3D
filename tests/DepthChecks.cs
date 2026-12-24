@@ -309,6 +309,29 @@ public static class DepthChecks
         Checks.Assert(ore <= 24, $"ore on {ore} of {World3D.Depth} layers");
     }
 
+    // Ground that reaches as high as the sky islands is still ground.
+    public static void HighHill()
+    {
+        SyntheticWorld.Build();
+        const int middle = 120, peak = 18;
+        for (int x = middle - 70; x <= middle + 70; x++)
+        {
+            int top = peak + Math.Abs(x - middle) * 5 / 4;
+            for (int y = 0; y < 118; y++)
+            {
+                SyntheticWorld.Clear(x, y);
+                SyntheticWorld.Wall(x, y, 0);
+            }
+            SyntheticWorld.Fill(x, top, x, 118, TileID.Mud);
+            SyntheticWorld.Set(x, top, TileID.JungleGrass);
+        }
+        World3D.Reset();
+        foreach (int y in new[] { peak, 24, 32, 40, 44, 50 })
+            for (int z = 0; z < World3D.Depth; z++)
+                Checks.Assert(World3D.IsSolid(middle, y, z), $"the hill has no ground at row {y}, layer {z}");
+        Checks.Assert(!World3D.IsSolid(middle, 2, World3D.HomeZ + 20), "the sky above it is not open");
+    }
+
     public static void CabinWalls()
     {
         SyntheticWorld.Build();

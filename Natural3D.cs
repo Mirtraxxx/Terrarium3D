@@ -80,6 +80,65 @@ public static class Natural3D
         return _tiles[x * _height + y];
     }
 
+    private sealed record GroundTops(int Version, int Surface, int[] Top);
+    private static volatile GroundTops _ground;
+
+    // Is this row as high as the sky islands, and also well above the ground of its column? The
+    // ground is everything that hangs together with the land at the surface line: a tall hill is
+    // not an island, however high it reaches.
+    internal static bool AboveGround(int x, int y)
+    {
+        if (y >= Math.Max(40, Main.spawnTileY - 55))
+            return false;
+        return y < GroundTop(x) - 24; // room for its trees and the hills at the glass
+    }
+
+    // The highest row of that ground in a column.
+    internal static int GroundTop(int x)
+    {
+        if (x < 0 || x >= Main.maxTilesX)
+            return int.MaxValue;
+        At(0, 0);
+        int surface = Math.Clamp((int)Main.worldSurface, 1, Main.maxTilesY) - 1;
+        GroundTops ground = _ground;
+        if (ground == null || ground.Version != Version || ground.Surface != surface || ground.Top.Length != Main.maxTilesX)
+            _ground = ground = new GroundTops(Version, surface, FindGround(surface));
+        return ground.Top[x];
+    }
+
+    // Climbing from the surface line.
+    private static int[] FindGround(int surface)
+    {
+        int width = _width, height = _height, rows = surface + 1;
+        NaturalTile[] tiles = _tiles;
+        var top = new int[width];
+        Array.Fill(top, rows);
+        var seen = new bool[width * rows];
+        var next = new Stack<int>();
+        void Visit(int x, int y)
+        {
+            if (x < 0 || x >= width || y < 0 || y >= rows || seen[x * rows + y])
+                return;
+            seen[x * rows + y] = true;
+            NaturalTile t = tiles[x * height + y];
+            if (!t.HasTile || t.TileType >= Main.tileSolid.Length || t.TileType >= Main.tileSolidTop.Length
+                || !Main.tileSolid[t.TileType] || Main.tileSolidTop[t.TileType] || World3D.IsSkyMaterial(t.TileType))
+                return;
+            top[x] = Math.Min(top[x], y);
+            next.Push(x * rows + y);
+        }
+        for (int x = 0; x < width; x++)
+            Visit(x, surface);
+        while (next.Count > 0)
+        {
+            int at = next.Pop(), x = at / rows, y = at % rows;
+            for (int dx = -1; dx <= 1; dx++)
+                for (int dy = -1; dy <= 1; dy++)
+                    Visit(x + dx, y + dy);
+        }
+        return top;
+    }
+
     // True while the live block is still the original one.
     internal static bool Unchanged(int x, int y) => NaturalTile.From(Main.tile[x, y]).SameTile(At(x, y));
 

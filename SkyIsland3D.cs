@@ -632,6 +632,8 @@ public static class SkyIsland3D
         foreach (var isl in _islands)
             if (tx >= isl.X0 && tx < isl.X0 + isl.W && ty >= isl.Y0 - 16 && ty < isl.Y0 + isl.H + 16)
             {
+                if (ty >= Natural3D.GroundTop(tx))
+                    break; // a hill reaching up under the island
                 island = isl;
                 return true;
             }

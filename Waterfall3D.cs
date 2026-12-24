@@ -38,6 +38,7 @@ public static class Waterfall3D
         public bool Flip;
         public float Alpha;
         public int Style;
+        public int Flow; // the way the water leaves this tile sideways, 0: down
     }
 
     internal struct Step
@@ -263,6 +264,7 @@ public static class Waterfall3D
                         {
                             Tx = path.Steps[^1].X, Ty = path.Steps[^1].Y, X = atX, Y = atY,
                             Source = new Rectangle(sx, sy, width, height), Flip = flip, Alpha = alpha, Style = sheet,
+                            Flow = num32,
                         });
                 }
             }
@@ -700,14 +702,57 @@ public static class Waterfall3D
         }
         // The layers share the middle one's path, so the same index is the same piece of water.
         for (int layer = 0; layer < 3; layer++)
-        for (int i = 0; i < _layers[layer].Count; i++)
         {
-            Sprite sprite = _layers[layer][i];
-            bool back = layer == 0 || i >= _layers[layer - 1].Count;
-            bool front = layer == 2 || i >= _layers[layer + 1].Count;
-            Prism(quads, sprite, home + layer - 1, layer, back, front);
+            int z = home + layer - 1;
+            // The stream along the ground last drawn: blocks are whole cubes here, so it runs over
+            // their tops and down their faces, where vanilla's follows slopes and half bricks.
+            bool running = false;
+            int level = 0, runX = 0, runY = 0, flow = 0;
+            for (int i = 0; i < _layers[layer].Count; i++)
+            {
+                Sprite sprite = _layers[layer][i];
+                bool back = layer == 0 || i >= _layers[layer - 1].Count;
+                bool front = layer == 2 || i >= _layers[layer + 1].Count;
+                bool sliver = sprite.Source.Width == 2, elsewhere = sprite.Tx != runX || sprite.Ty != runY;
+                if (sliver || sprite.Source.X == 16)
+                {
+                    if (sliver && sprite.X != sprite.Tx * 16)
+                        continue; // the other pieces of a slope
+                    int top = sprite.Ty * 16 + (World3D.IsSolid(sprite.Tx, sprite.Ty, z) ? 0 : 16) - StreamDepth;
+                    if (running && elsewhere && top > level + StreamDepth)
+                    {
+                        Sprite face = sprite;
+                        face.X = sprite.Tx * 16;
+                        face.Y = level;
+                        face.Source = new Rectangle(0, 0, 16, top - level);
+                        face.Flip = flow == 1;
+                        face.Flow = 0;
+                        Prism(quads, face, z, layer, back, front, true);
+                    }
+                    sprite.X = sprite.Tx * 16;
+                    sprite.Y = top;
+                    sprite.Source = new Rectangle(16, 0, 16, StreamDepth);
+                    Prism(quads, sprite, z, layer, back, front, true);
+                    (running, level, runX, runY) = (true, top, sprite.Tx, sprite.Ty);
+                    if (sprite.Flow != 0)
+                        flow = sprite.Flow;
+                    continue;
+                }
+                bool lip = running && elsewhere && sprite.Y > level && sprite.Y - level <= 32;
+                if (lip) // over the edge: it starts at the stream
+                {
+                    sprite.Source.Height += (int)sprite.Y - level;
+                    sprite.Y = level;
+                }
+                if (sprite.Source is { Y: 24, Height: 8 }) // it lands in this tile
+                    sprite.Source.Height = 16;
+                Prism(quads, sprite, z, layer, back, front, lip);
+                running &= !elsewhere;
+            }
         }
     }
+
+    private const int StreamDepth = 3; // px of water running over a block
 
     // The same water on a layer beside the middle one: as far as that layer lets it, then straight down.
     private static void Follow(int x, int y, int z, List<Sprite> into)
@@ -761,7 +806,7 @@ public static class Waterfall3D
     }
 
     // One sprite given depth: the stream's own width across, a layer deep, rounded at both ends.
-    private static void Prism(List<Quad> quads, in Sprite sprite, int z, int layer, bool back, bool front)
+    private static void Prism(List<Quad> quads, in Sprite sprite, int z, int layer, bool back, bool front, bool cap)
     {
         var (from, to) = Body(sprite);
         float x0 = (sprite.X + from) / 16f, x1 = (sprite.X + to) / 16f;
@@ -792,6 +837,7 @@ public static class Waterfall3D
         float left = sprite.Source.X + (sprite.Flip ? sprite.Source.Width - from : from);
         float right = sprite.Source.X + (sprite.Flip ? sprite.Source.Width - to : to);
         float v0 = sprite.Source.Y, v1 = sprite.Source.Y + height;
+        bool leftward = sprite.Flow == -1;
         var quad = new Quad
         {
             V0 = v0, V1 = v1, TopAlpha = sprite.Alpha, BottomAlpha = sprite.Alpha,
@@ -816,15 +862,24 @@ public static class Waterfall3D
             Face(new(x1 - frontInset, y0, z1), new(x1 - backInset, y0, z0),
                 new(x1 - backInset, y1, z0), new(x1 - frontInset, y1, z1), SheetFrame, AtlasWidth);
         }
-        else // a stream along the ground is seen from above
+        if (cap) // what runs along the ground is seen from above
         {
             quad.V0 = 0;
             quad.V1 = 16;
-            Face(new(x0, y0, z0), new(x1, y0, z0), new(x1, y0, z1), new(x0, y0, z1), SheetFrame, AtlasWidth);
+            Face(new(x0, y0, z1), new(x0, y0, z0), new(x1, y0, z0), new(x1, y0, z1), SheetFrame, AtlasWidth);
         }
 
         void Face(Vector3 a, Vector3 b, Vector3 c, Vector3 d, float u0, float u1)
         {
+            if (Flowing(quad.Material))
+            {
+                // Our own art, fixed to the world in tiles: one sheet of water over all the pieces.
+                bool side = a.X != b.X || a.Y != c.Y;
+                u0 = a.X + a.Z;
+                u1 = b.X + b.Z;
+                quad.V0 = side ? -a.Y : leftward ? -a.X : a.X;
+                quad.V1 = side ? -c.Y : leftward ? -c.X : c.X;
+            }
             quad.A = a;
             quad.B = b;
             quad.C = c;
@@ -853,7 +908,17 @@ public static class Waterfall3D
     private static Color Stylize(Color light, int style, float alpha)
     {
         float r = light.R, g = light.G, b = light.B;
-        if (style == 1)
+        if (Flowing(style)) // the colour the pools have
+        {
+            Color tint = Liquid3D.Tint(style switch { 1 => LiquidID.Lava, 14 => LiquidID.Honey, 25 => LiquidID.Shimmer, _ => LiquidID.Water },
+                Liquid3D.WaterColor(Main.LocalPlayer));
+            if (style == 1)
+                r = g = b = 255f;
+            else // the art brings part of the colour, so that its foam can be pale
+                tint = Color.Lerp(tint, Color.White, 0.5f);
+            (r, g, b) = (r * tint.R / 255f, g * tint.G / 255f, b * tint.B / 255f);
+        }
+        else if (style == 1)
         {
             r = Math.Max(r, 190f);
             g = Math.Max(g, 190f);
@@ -901,7 +966,9 @@ public static class Waterfall3D
                 Color bottom = quad.TopAlpha == quad.BottomAlpha ? top : Stylize(light, quad.Material, quad.BottomAlpha);
                 // Rain wraps its own texture; waterfall coordinates are atlas pixels.
                 float u = 1f, v = 1f;
-                if (quad.Material >= 0)
+                if (Flowing(quad.Material))
+                    (u, v) = (16f / FlowWidth, 16f / FlowHeight);
+                else if (quad.Material >= 0)
                 {
                     u = 1f / AtlasWidth;
                     v = 1f / SheetHeight(quad.Material);
@@ -997,11 +1064,45 @@ public static class Waterfall3D
     private static Vector4 Texel((Color[] Pixels, int Width) sheet, int frame, int x, int y)
         => sheet.Pixels[y * sheet.Width + Math.Min(sheet.Width - 1, frame * 18 + x)].ToVector4();
 
+    // Water, lava, honey and shimmer flow in the same art as the 3D pools. What has a look of its
+    // own (rainbow, gemspark, modded falls) keeps the game's sheet.
+    internal static bool Flowing(int style) => style is 0 or 1 or >= 3 and <= 10 or 13 or 14 or 23 or 24 or 25;
+
+    private const int FlowWidth = 32, FlowHeight = 64;
+
+    // Soft streaks of different lengths over a clear body, with a few threads of foam. Tiles both
+    // ways; every frame it falls by a pixel or two.
+    internal static Color[] BuildFlow(int frame, int frames, bool lava)
+    {
+        var texture = new Color[FlowWidth * FlowHeight];
+        for (int y = 0; y < FlowHeight; y++)
+        for (int x = 0; x < FlowWidth; x++)
+        {
+            float v = (y - frame * FlowHeight / (float)frames) * MathF.Tau / FlowHeight, u = x * MathF.Tau / FlowWidth;
+            float sway = 0.35f * MathF.Sin(v + 2f * u);
+            float streak = MathF.Sin(5f * u + sway + 1.3f) + 0.7f * MathF.Sin(9f * u - sway + 2f * MathF.Sin(v))
+                + 0.6f * MathF.Sin(2f * v + 3f * u) + 0.4f * MathF.Sin(3f * v - 7f * u);
+            texture[y * FlowWidth + x] = lava
+                ? Color.FromNonPremultiplied(streak > 1.5f ? new Vector4(1f, 1f, 0.9f, 1f) : streak > 0.3f ? new Vector4(1f, 0.8f, 0.55f, 1f)
+                    : new Vector4(0.9f, 0.5f, 0.4f, 1f))
+                : Color.FromNonPremultiplied(streak > 1.65f ? new Vector4(1f, 1f, 1f, 0.92f) : streak > 1.05f ? new Vector4(0.8f, 0.92f, 1f, 0.82f)
+                    : streak > 0.1f ? new Vector4(0.55f, 0.8f, 1f, 0.74f) : streak > -0.9f ? new Vector4(0.42f, 0.7f, 0.97f, 0.7f)
+                    : new Vector4(0.33f, 0.6f, 0.92f, 0.7f));
+        }
+        return texture;
+    }
+
     private static Texture2D[] Textures(GraphicsDevice gd, int material)
     {
         if (_textures.TryGetValue(material, out Texture2D[] frames) && !frames[0].IsDisposed && frames[0].GraphicsDevice == gd)
             return frames;
-        if (material == Rain)
+        if (Flowing(material))
+        {
+            frames = new Texture2D[32];
+            for (int i = 0; i < frames.Length; i++)
+                (frames[i] = new Texture2D(gd, FlowWidth, FlowHeight)).SetData(BuildFlow(i, frames.Length, material == 1));
+        }
+        else if (material == Rain)
         {
             var front = ReadSheet(11);
             var back = ReadSheet(12);
@@ -1071,10 +1172,13 @@ public static class Waterfall3D
             // Waterfalls first, writing depth: the rain behind one stays behind it.
             gd.DepthStencilState = DepthStencilState.Default;
             gd.RasterizerState = RasterizerState.CullCounterClockwise;
-            gd.SamplerStates[0] = SamplerState.PointClamp;
             foreach (var (material, mesh) in _meshes)
                 if (material >= 0)
-                    DrawMesh(gd, mesh, material, tick / (material is 1 or 14 or 25 ? 7 : 3));
+                {
+                    bool thick = material is 1 or 14 or 25, flowing = Flowing(material);
+                    gd.SamplerStates[0] = flowing ? SamplerState.PointWrap : SamplerState.PointClamp;
+                    DrawMesh(gd, mesh, material, flowing ? thick ? tick / 6 : tick : tick / (thick ? 7 : 3));
+                }
             gd.DepthStencilState = DepthStencilState.DepthRead;
             gd.RasterizerState = RasterizerState.CullNone;
             gd.SamplerStates[0] = SamplerState.PointWrap;

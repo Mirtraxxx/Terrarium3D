@@ -143,14 +143,14 @@ public static class World3D
         => w is WallID.ObsidianBrick or WallID.ObsidianBrickUnsafe
             or WallID.HellstoneBrick or WallID.HellstoneBrickUnsafe;
     // Sky zone: well above the ground surface (floating islands / sky clouds).
-    // Depth >= 60 + high altitude, or a sky-island material well above
-    // the surface. Allocation-free, O(1).
-    private static bool IsSkyMaterial(ushort type)
+    // Depth >= 60 + high altitude over open air, or a sky-island material well
+    // above the surface. Allocation-free, O(1).
+    internal static bool IsSkyMaterial(ushort type)
         => type is TileID.Cloud or TileID.RainCloud or TileID.SnowCloud or TileID.Sunplate;
 
     private static bool IsSkyZone(int depth, int tx, int ty)
     {
-        if (depth >= 60 && ty < Math.Max(40, Main.spawnTileY - 55))
+        if (depth >= 60 && Natural3D.AboveGround(tx, ty))
             return true;
         if (tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
             && ty < (int)Main.worldSurface - 25 && Natural3D.At(tx, ty).HasTile

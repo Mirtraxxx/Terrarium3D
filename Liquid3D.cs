@@ -255,7 +255,7 @@ public static class Liquid3D
             speed = Math.Min(6.8f, speed + 65f * dt);
     }
 
-    private static Color WaterColor(Player player)
+    internal static Color WaterColor(Player player)
     {
         if (player.ZoneBeach) return new Color(37, 232, 226);
         if (player.ZoneSnow) return new Color(145, 224, 255);
@@ -265,7 +265,7 @@ public static class Liquid3D
         return new Color(58, 181, 255);
     }
 
-    private static Color Tint(int type, Color water) => type switch
+    internal static Color Tint(int type, Color water) => type switch
     {
         LiquidID.Lava => new Color(255, 155, 40),
         LiquidID.Honey => new Color(255, 188, 53),
@@ -508,7 +508,7 @@ public static class Liquid3D
             c.Hi = hi;
             c.Epoch = _epoch;
             Tile t = Main.tile[x, y];
-            bool sky = (depth >= 60 && y < Math.Max(40, Main.spawnTileY - 55)) ||
+            bool sky = (depth >= 60 && Natural3D.AboveGround(x, y)) ||
                 (y < (int)Main.worldSurface - 25 && t.HasTile &&
                     t.TileType is TileID.Cloud or TileID.RainCloud or TileID.SnowCloud or TileID.Sunplate);
             if (sky != c.Sky)

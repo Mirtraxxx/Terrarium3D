@@ -170,6 +170,27 @@ public static class RendererChecks
         Checks.Assert(beside.SequenceEqual(away), "the torch is out when the chunk is built from afar");
     }
 
+    // The walls inside a sky island's cloud are not hung on the glass, away from the round
+    // island; a cloud wall somebody put up is drawn.
+    public static void CloudWalls()
+    {
+        Fresh();
+        for (int x = 224; x < 232; x++)
+            for (int y = 64; y < 70; y++)
+                SyntheticWorld.Wall(x, y, WallID.Cloud);
+        World3D.Reset();
+        Natural3D.Ensure();
+        SyntheticWorld.Wall(240, 66, WallID.Cloud);
+        var renderer = NewRenderer();
+        Settle(renderer, View(232, 66, false));
+        int Walls(int x0, int x1) => renderer.Chunks.SelectMany(c => c.Ranges
+                .Where(r => r.Layer is Renderer3D.Layer.WallBack or Renderer3D.Layer.WallFront)
+                .SelectMany(r => c.CpuVertices.Skip(r.Start).Take(r.Count)))
+            .Count(v => v.Position.X >= x0 && v.Position.X <= x1 && v.Position.Y < -60 && v.Position.Y > -74);
+        Checks.Assert(Walls(224, 232) == 0, $"{Walls(224, 232)} wall vertices hang behind the island");
+        Checks.Assert(Walls(240, 241) > 0, "a cloud wall put up by hand is not drawn");
+    }
+
     // A block hit by a pickaxe swells for 10 ticks as in vanilla: closed all round, with the
     // pictures its chunk draws, buried or not.
     public static void MiningSwell()

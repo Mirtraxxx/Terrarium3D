@@ -1925,6 +1925,9 @@ namespace Terrarium3D
                 bool skyRibbon = ty < (int)Main.worldSurface
                     && t.WallType is WallID.LivingLeaf or WallID.LivingWood or WallID.LivingWoodUnsafe
                     && CountSolidLivingNeighbors(tx, ty) < 2;
+                // Nor the walls inside a sky island's cloud: the island is round, far from the glass.
+                skyRibbon |= t.WallType == WallID.Cloud && ty < (int)Main.worldSurface
+                    && Natural3D.At(tx, ty).WallType == WallID.Cloud;
                 Texture2D wall = skyRibbon ? null : LoadWallTexture(t.WallType);
                 if (wall != null)
                 {

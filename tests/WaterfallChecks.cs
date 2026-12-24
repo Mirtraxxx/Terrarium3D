@@ -34,6 +34,7 @@ internal static class WaterfallChecks
         _styles ??= new Hook(typeof(Terraria.ModLoader.TileLoader).GetMethod("ChangeWaterfallStyle", Any),
             new ChangeStyleHook((ChangeStyle _, int _, ref int _) => { }));
         Main.gfxQuality = 1f;
+        Main.player[Main.myPlayer] ??= new Player();
         Main.waterStyle = 0;
         for (int x = Left; x <= Right; x++)
         for (int y = Top; y <= Bottom; y++)

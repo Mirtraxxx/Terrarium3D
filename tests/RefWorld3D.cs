@@ -164,7 +164,7 @@ public static class RefWorld3D
 
     private static bool IsSkyZone(int tx, int ty)
     {
-        if (Depth >= 60 && ty < Math.Max(40, Main.spawnTileY - 55))
+        if (Depth >= 60 && Natural3D.AboveGround(tx, ty))
             return true;
         if (tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
             && ty < (int)Main.worldSurface - 25 && Natural3D.At(tx, ty).HasTile

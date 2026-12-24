@@ -7,7 +7,9 @@ using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria;
 using Terraria.GameContent;
+using Terraria.GameContent.Drawing;
 using Terraria.ID;
+using Terraria.ModLoader;
 
 namespace Terrarium3D
 {
@@ -54,7 +56,7 @@ namespace Terrarium3D
 
         internal readonly record struct DrawRange(Layer Layer, ushort Type, Texture2D Texture, int Start, int Count);
 
-        private enum PartKind { Lid, Trunk, Leaves, Crown }
+        private enum PartKind { Lid, Trunk, Crown }
         internal sealed class MovingPart
         {
             public Layer Layer;
@@ -139,6 +141,8 @@ namespace Terrarium3D
             public Rectangle Urgent;
             public bool NeedsMesh = true, HasMesh, Evicted;
             public bool RelightAfterEdit;
+            // The layer each tree, plant and object of the core was last drawn on.
+            public readonly List<(int Tx, int Ty, ushort Type, float Z)> Props = new();
             public ChunkMesh Job;
 
             // On screen. Kept until the replacement is uploaded.
@@ -151,7 +155,7 @@ namespace Terrarium3D
             public readonly VertexPositionColorTexture[][] Rest = new VertexPositionColorTexture[(int)Layer.Count][];
             public readonly VertexPositionColorTexture[][] Live = new VertexPositionColorTexture[(int)Layer.Count][];
             public BoundingBox Bounds;
-            public Texture2D Crown, BiomeBg; // the UVs were computed for these
+            public Texture2D BiomeBg; // the UVs were computed for this
         }
 
         // Everything one mesh build reads and writes. The main thread fills it (tiles,
@@ -162,7 +166,7 @@ namespace Terrarium3D
             public int Serial;
             public Task Task;
             public bool IsDistant;
-            public Texture2D Crown, BiomeBg;
+            public Texture2D BiomeBg;
 
             public Rectangle Core, Padded;
             public int Depth;
@@ -188,12 +192,14 @@ namespace Terrarium3D
             public readonly List<DrawRange> Ranges = new();
             public BoundingBox Bounds;
 
-            private readonly SortedDictionary<int, (Texture2D Texture, List<VertexPositionColorTexture> Faces)> _buckets = new();
+            private readonly SortedDictionary<long, (Texture2D Texture, List<VertexPositionColorTexture> Faces)> _buckets = new();
             private readonly Stack<List<VertexPositionColorTexture>> _spare = new();
 
-            public List<VertexPositionColorTexture> Bucket(Layer layer, ushort type = 0, Texture2D texture = null, byte paint = 0)
+            // `sheet` separates textures that share a tile type (tree crowns and
+            // branches, painted grass).
+            public List<VertexPositionColorTexture> Bucket(Layer layer, ushort type = 0, Texture2D texture = null, int sheet = 0)
             {
-                int key = (int)layer << 24 | paint << 16 | type;
+                long key = (long)layer << 32 | (long)sheet << 16 | type;
                 if (!_buckets.TryGetValue(key, out var bucket))
                     _buckets[key] = bucket = (texture, _spare.Count > 0 ? _spare.Pop() : new());
                 return bucket.Faces;
@@ -216,7 +222,7 @@ namespace Terrarium3D
                 VertexCount = 0;
                 Owner = null;
                 Task = null;
-                Crown = BiomeBg = null;
+                BiomeBg = null;
             }
 
             // Lays every bucket out in one array, ordered by layer.
@@ -232,8 +238,8 @@ namespace Terrarium3D
                     int count = bucket.Faces.Count;
                     if (count == 0)
                         continue;
-                    if (layer != key >> 24)
-                        (layer, layerStart) = (key >> 24, start);
+                    if (layer != (int)(key >> 32))
+                        (layer, layerStart) = ((int)(key >> 32), start);
                     foreach (var part in Parts)
                         if (part.Bucket == bucket.Faces)
                         {
@@ -241,7 +247,7 @@ namespace Terrarium3D
                             part.Bucket = null;
                         }
                     bucket.Faces.CopyTo(Vertices, start);
-                    Ranges.Add(new DrawRange((Layer)(key >> 24), (ushort)key, bucket.Texture, start, count));
+                    Ranges.Add(new DrawRange((Layer)(key >> 32), (ushort)key, bucket.Texture, start, count));
                     start += count;
                 }
                 Vector3 min = new(float.MaxValue), max = new(float.MinValue);
@@ -288,7 +294,6 @@ namespace Terrarium3D
         private readonly BoundingFrustum _frustum = new(Matrix.Identity);
         private readonly Dictionary<ushort, Texture2D> _tileTextures = new Dictionary<ushort, Texture2D>();
 
-        private Texture2D _crown;
         private bool _holdingLight;
         private Vector3 _lightOrigin;
         private readonly List<Vector3> _placedTorchLights = new();
@@ -994,7 +999,6 @@ namespace Terrarium3D
             _glassTexture = null;
             GrassTops.Dispose();
             ClearChunks();
-            _crown = null;
             _tileTextures.Clear();
             _cells = Array.Empty<CellInfo>();
         }
@@ -1073,14 +1077,14 @@ namespace Terrarium3D
 
         // The part of the frame the chunk cache depends on.
         internal readonly record struct ChunkView(int Px, int Py, Vector3 LightOrigin, bool HoldingLight,
-            bool Underground, Texture2D Crown, Texture2D BiomeBg);
+            bool Underground, Texture2D BiomeBg);
 
         private void RebuildIfNeeded(GraphicsDevice gd, Player3D player)
         {
             UpdateChunks(gd, new ChunkView(
                 (int)MathF.Floor(player.Position.X), (int)MathF.Floor(-player.Position.Y),
                 player.Position + Vector3.Up * Player3D.EyeHeight, TerrariumSystem.IsHoldingLightSource(),
-                IsUnderground(Main.LocalPlayer), GetCrown(),
+                IsUnderground(Main.LocalPlayer),
                 TerrariumSystem.GetUndergroundBiomeTexture(Main.LocalPlayer)));
         }
 
@@ -1130,7 +1134,7 @@ namespace Terrarium3D
             if (depth != _lastDepth)
                 ClearChunks(); // grids have another size
             int px = view.Px, py = view.Py;
-            bool relit = view.Underground != _underground || view.Crown != _crown || view.BiomeBg != _biomeBg;
+            bool relit = view.Underground != _underground || view.BiomeBg != _biomeBg;
             bool reshaped = depth != _lastDepth || World3D.RoomDepth != _lastRoomDepth;
             Color daylight = SurfaceDaylight();
             // Any channel: an eclipse or a Blood Moon changes the hue more than the red.
@@ -1153,7 +1157,6 @@ namespace Terrarium3D
             }
 
             _underground = view.Underground;
-            _crown = view.Crown;
             _biomeBg = view.BiomeBg;
             _holdingLight = view.HoldingLight;
             _lightOrigin = view.LightOrigin;
@@ -1281,6 +1284,21 @@ namespace Terrarium3D
             return sky.Top < skyRows ? Join(near, sky) : near;
         }
 
+        // A tree or plant stands where its foot allows, however far below (or, for
+        // a vine, above) the rows that draw it: an edit there can move all of it.
+        private static bool PropMoved(Chunk chunk, Rectangle footing)
+        {
+            const int Arms = 2; // branches and cactus arms beside the root column
+            if (chunk.Core.Left >= footing.Right + Arms || chunk.Core.Right <= footing.Left - Arms)
+                return false;
+            foreach (var (tx, ty, type, z) in chunk.Props)
+                if (tx >= footing.Left - Arms && tx < footing.Right + Arms
+                    && (!Main.tile[tx, ty].HasTile || Main.tile[tx, ty].TileType != type
+                        || World3D.GetPropZ(tx, ty, type) != z))
+                    return true;
+            return false;
+        }
+
         private void MarkEdited(World3D.EditRegion region, bool urgent)
         {
             Rectangle near = Inflate(region, World3D.InfluenceX, World3D.InfluenceUp, World3D.InfluenceDown);
@@ -1289,9 +1307,15 @@ namespace Terrarium3D
             // Opening or closing a tile also changes the daylight this far around it.
             Rectangle sunlit = !_underground && region.MinTy <= Main.worldSurface + 2 * SunReach
                 ? Inflate(region, SunReach, SunReach, SunReach) : Rectangle.Empty;
+            // Sky islands answer to edits much farther away.
+            Rectangle footing = region.MinTy < Math.Max(40, Main.spawnTileY - 55) ? all : near;
             foreach (var chunk in _chunks.Values)
             {
-                if (chunk.Core.IsEmpty || !chunk.Padded.Intersects(all))
+                if (chunk.Core.IsEmpty)
+                    continue;
+                if (!chunk.NeedsMesh && PropMoved(chunk, footing))
+                    chunk.NeedsMesh = chunk.RelightAfterEdit = true;
+                if (!chunk.Padded.Intersects(all))
                     continue;
                 chunk.Stale = Join(chunk.Stale, Rectangle.Intersect(chunk.Padded, all));
                 if (urgent)
@@ -1528,7 +1552,6 @@ namespace Terrarium3D
                 chunk.Ranges = mesh.Ranges.ToArray();
                 chunk.Parts = mesh.Parts.ToArray();
                 chunk.Bounds = mesh.Bounds;
-                chunk.Crown = mesh.Crown;
                 chunk.BiomeBg = mesh.BiomeBg;
                 Array.Clear(chunk.Live);
                 Array.Clear(chunk.Rest);
@@ -1743,15 +1766,15 @@ namespace Terrarium3D
         {
             ChunkMesh mesh = _idleMeshes.Count > 0 ? _idleMeshes.Pop() : new ChunkMesh();
             chunk.NeedsMesh = false;
+            chunk.Props.Clear();
             int depth = World3D.Depth;
             int fromX = chunk.ChunkX * ChunkWidth + ChunkWidth / 2 - px, fromY = chunk.YBand * ChunkHeight + ChunkHeight / 2 - py;
             bool distant = fromX * fromX + fromY * fromY > 104 * 104;
             bool underground = _underground;
-            Texture2D crown = _crown, biomeBg = _biomeBg;
+            Texture2D biomeBg = _biomeBg;
             mesh.Owner = chunk;
             mesh.Serial = ++_meshSerial;
             mesh.IsDistant = distant;
-            mesh.Crown = crown;
             mesh.BiomeBg = biomeBg;
             mesh.Core = chunk.Core;
             mesh.Padded = chunk.Padded;
@@ -1787,12 +1810,12 @@ namespace Terrarium3D
 
             for (int ty = chunk.Core.Top; ty < chunk.Core.Bottom; ty++)
                 for (int tx = chunk.Core.Left; tx < chunk.Core.Right; tx++)
-                    EmitColumn(mesh, tx, ty, distant, underground, crown, biomeBg);
+                    EmitColumn(mesh, tx, ty, distant, underground, biomeBg);
             return mesh;
         }
 
         // Everything in one tile column except its voxels.
-        private void EmitColumn(ChunkMesh chunk, int tx, int ty, bool distant, bool underground, Texture2D crown, Texture2D biomeBg)
+        private void EmitColumn(ChunkMesh chunk, int tx, int ty, bool distant, bool underground, Texture2D biomeBg)
         {
             int depth = chunk.Depth;
             int tile = (ty - chunk.Padded.Y) * GridWidth + tx - chunk.Padded.X;
@@ -2000,6 +2023,7 @@ namespace Terrarium3D
                 return;
 
             float zCenter = World3D.GetPropZ(tx, ty, t.TileType, out int facingSign);
+            chunk.Owner.Props.Add((tx, ty, t.TileType, zCenter));
             if (EmitModelAt(chunk, models, t.TileType, t.TileFrameX, t.TileFrameY, tx, ty, zCenter, facingSign))
                 return;
 
@@ -2034,24 +2058,8 @@ namespace Terrarium3D
                         Capture(chunk, propBucket, start, PartKind.Trunk, tx, ty);
                 }
 
-                // Real treetop canopy above the topmost trunk tile.
-                if (t.TileType == TileID.Trees
-                    && ty > 0 && (!Main.tile[tx, ty - 1].HasTile || Main.tile[tx, ty - 1].TileType != TileID.Trees)
-                    && ty + 1 < Main.maxTilesY && Main.tile[tx, ty + 1].HasTile && Main.tile[tx, ty + 1].TileType == TileID.Trees)
-                {
-                    // Chunky voxel canopy always; the real treetop
-                    // sprite only when its asset is loaded.
-                    int start = models.Count;
-                    EmitTreeCanopy(models, tx, ty, propLight, zCenter);
-                    Capture(chunk, models, start, PartKind.Leaves, tx, ty);
-                    if (crown != null)
-                    {
-                        var treeTops = chunk.Bucket(Layer.TreeTop);
-                        start = treeTops.Count;
-                        EmitTreeTop(treeTops, tx, ty, crown, propLight, zCenter);
-                        Capture(chunk, treeTops, start, PartKind.Crown, tx, ty);
-                    }
-                }
+                if (t.TileType == TileID.Trees)
+                    EmitFoliage(chunk, t, tx, ty, propLight);
             }
         }
 
@@ -2208,7 +2216,7 @@ namespace Terrarium3D
                 case Layer.Models: return _whiteTexture;
                 case Layer.BiomeBack or Layer.BiomeFront: return chunk.BiomeBg;
                 case Layer.WallBack or Layer.WallFront: return range.Texture;
-                case Layer.TreeTop: return range.Texture ?? chunk.Crown;
+                case Layer.TreeTop: return range.Texture;
                 default: // painted grass brings its own sheet
                     if (range.Texture is { IsDisposed: false } painted)
                         return painted;
@@ -2982,11 +2990,24 @@ namespace Terrarium3D
             else if (tile.TileType == TileID.Torches
                 || (World3D.IsTree(tile.TileType) && tile.TileType is not (TileID.MushroomTrees or TileID.Cactus)))
                 frame.Width = frame.Height = 20;
+            if (tile.TileType == TileID.Trees)
+                frame.X += TrunkSheet(tx, ty);
             rect = default;
             if (!Fits(tex, frame))
                 return false;
             rect = FrameUv(tex, frame);
             return true;
+        }
+
+        // Vanilla keeps each biome's trunk beside the forest one in Tiles_5, 176 pixels
+        // apart, chosen by the ground under the tree (TileDrawing.GetTreeBiome).
+        private static int TrunkSheet(int tx, int ty)
+        {
+            int x = World3D.TreeColumn(tx, ty);
+            while (ty < Main.maxTilesY - 1 && Main.tile[x, ty].HasTile && Main.tile[x, ty].TileType == TileID.Trees)
+                ty++;
+            int biome = TileDrawing.GetTreeVariant(x, ty);
+            return biome < 7 ? 176 * (biome + 1) : 0;
         }
 
         private static void EmitCrossedProp(
@@ -3030,59 +3051,194 @@ namespace Terrarium3D
             return FrameUv(tex, crop);
         }
 
-        // Every tree except the common one: trunk tile, and the top vanilla draws with it.
+        // Every tree except the common one: trunk tile, then the leaves vanilla draws with it.
         private static void EmitTree(ChunkMesh chunk, List<VertexPositionColorTexture> trunk, Tile t,
             int tx, int ty, float z, UVRect rect, Color light)
         {
-            int frameX = t.TileFrameX, frameY = t.TileFrameY;
             bool palm = t.TileType == TileID.PalmTree;
-            bool palmTop = palm && frameX is >= 88 and <= 132;
-            float x = tx + 0.5f + World3D.TreeLean(tx, ty);
-            if (!palmTop) // the palm crown brings its own piece of trunk
+            if (!(palm && t.TileFrameX is >= 88 and <= 132)) // the palm crown brings its own piece of trunk
             {
+                float x = tx + 0.5f + World3D.TreeLean(tx, ty);
                 int start = trunk.Count;
                 float overlap = palm || t.TileType is TileID.MushroomTrees or TileID.Cactus ? 0f : 2f / 16f;
                 EmitCrossedSprite(trunk, x, -ty - 1 - overlap, z, palm ? 20f / 16f : 1f, 1f + 2f * overlap,
                     2, t.TileType == TileID.Cactus ? 0f : MathHelper.PiOver4, rect, light);
                 Capture(chunk, trunk, start, PartKind.Trunk, tx, ty);
             }
+            EmitFoliage(chunk, t, tx, ty, light);
+        }
 
-            int variant = (frameY - 198) / 22, top, width = 116, height = 96, sourceY = 0;
-            float bottom = -ty - 1;
-            var tops = TextureAssets.TreeTop;
-            if (palmTop)
+        // The crown or branch vanilla draws over this tile (TileDrawing.DrawTrees), if any.
+        // Only vanilla's pixels: without the sheet there are no leaves.
+        private static void EmitFoliage(ChunkMesh chunk, Tile t, int tx, int ty, Color light)
+        {
+            int frameX = t.TileFrameX, frameY = t.TileFrameY;
+            // A branch belongs to the trunk next to it: it takes that trunk's depth and shake.
+            int trunk = tx, style, frame, width, height;
+            float bottom = -ty - 1, x = tx + 0.5f, leaves = 0.8f; // share of the sprite above its trunk stub
+            bool branch = false;
+            Texture2D tex;
+            if (t.TileType == TileID.PalmTree)
             {
-                int style = PalmStyle(tx, ty);
-                bool oasis = style >= 4;
-                (top, width, height, variant) = (oasis ? 21 : 15, oasis ? 114 : 80, oasis ? 98 : 80, (frameX - 88) / 22);
-                sourceY = oasis ? (style - 4) * height : style * 82;
+                if (frameX is < 88 or > 132)
+                    return;
+                int palm = PalmStyle(tx, ty);
+                bool oasis = palm >= 4;
+                (style, width, height, frame) = (oasis ? 21 : 15, oasis ? 114 : 80, oasis ? 98 : 80, (frameX - 88) / 22);
+                tex = FoliageTexture(style, false);
+                (x, leaves) = (x + World3D.TreeLean(tx, ty), 0.7f);
                 bottom -= oasis ? 2f / 16f : 0f;
+                EmitCrown(chunk, tex, new Rectangle(frame * (width + 2), oasis ? (palm - 4) * height : palm * 82, width, height),
+                    style, t.TileType, x, bottom, World3D.GetPropZ(tx, ty, t.TileType), leaves, trunk, ty, light);
+                return;
             }
-            else if (t.TileType == TileID.MushroomTrees && frameX >= 36)
+            if (t.TileType == TileID.MushroomTrees)
             {
-                (top, width, height, variant) = (0, 60, 42, frameY / 18);
-                tops = new[] { TextureAssets.ShroomCap };
-                bottom = -ty - 1;
+                if (frameX < 36 || TextureAssets.ShroomCap is not { IsLoaded: true, Value: { IsDisposed: false } cap })
+                    return;
+                frame = frameY / 18 * 62;
+                EmitCrown(chunk, cap, new Rectangle(frame, 0, 60, 42), 0, t.TileType, x, bottom,
+                    World3D.GetPropZ(tx, ty, t.TileType), 0.7f, trunk, ty, light, new Rectangle(frame, 28, 60, 14));
+                return;
             }
-            else if (frameX == 22 && frameY is >= 198 and <= 242 && t.TileType is not (TileID.PalmTree or TileID.Cactus))
+            if (frameY is < 198 or > 242 || frameX is not (22 or 44 or 66))
+                return;
+            branch = frameX != 22;
+            trunk += frameX == 44 ? 1 : frameX == 66 ? -1 : 0;
+            (style, frame, width, height) = (0, WorldGen.GetTreeFrame(t), 0, 0);
+            bool grows = t.TileType switch
             {
-                top = t.TileType switch
-                {
-                    TileID.VanityTreeSakura => 29, TileID.VanityTreeYellowWillow => 30, TileID.TreeAsh => 31,
-                    _ => 22 + t.TileType - TileID.TreeTopaz
-                };
-                width = top is 29 or 30 ? 118 : 116;
+                TileID.Trees => WorldGen.GetCommonTreeFoliageData(tx, ty, trunk - tx, ref frame, ref style, out _, out width, out height),
+                >= TileID.TreeTopaz and <= TileID.TreeAmber =>
+                    WorldGen.GetGemTreeFoliageData(tx, ty, trunk - tx, ref frame, ref style, out _, out width, out height),
+                TileID.VanityTreeSakura or TileID.VanityTreeYellowWillow =>
+                    WorldGen.GetVanityTreeFoliageData(tx, ty, trunk - tx, ref frame, ref style, out _, out width, out height),
+                TileID.TreeAsh => WorldGen.GetAshTreeFoliageData(tx, ty, trunk - tx, ref frame, ref style, out _, out width, out height),
+                _ => false
+            };
+            if (!grows || (tex = FoliageTexture(style, branch)) == null)
+                return;
+            float z = World3D.GetPropZ(trunk, ty, t.TileType);
+            if (branch)
+                EmitBranch(chunk, tex, frame, frameX == 44, style, t.TileType, tx, ty, z, trunk, light);
+            else
+            {
+                leaves = style is 2 or 11 or 13 ? 0.65f : style == 29 ? 0.75f : leaves; // jungle and sakura bare more wood
+                int left = frame * (width + 2);
+                EmitCrown(chunk, tex, new Rectangle(left, 0, width, height), style, t.TileType, x, bottom, z, leaves,
+                    trunk, ty, light, style == 14 ? new Rectangle(left, 56, width, 21) : null); // mushroom gills
+            }
+        }
+
+        private static Texture2D FoliageTexture(int style, bool branch)
+        {
+            var sheets = branch ? TextureAssets.TreeBranch : TextureAssets.TreeTop;
+            var asset = style >= 100 // a mod's tree brings its own sheets
+                ? PlantLoader.Get<ModTree>(TileID.Trees, style - 100) is { } tree
+                    ? branch ? tree.GetBranchTextures() : tree.GetTopTextures() : null
+                : style >= 0 && style < sheets.Length ? sheets[style] : null;
+            return asset?.IsLoaded == true && asset.Value is { IsDisposed: false } tex ? tex : null;
+        }
+
+        // A crown sprite as a volume: upright copies for the sides, and the top of the
+        // crown laid nearly level, a third of a turn apart, for the views from above and
+        // below. A mushroom cap is domed instead, with its `underside` flat across the rim.
+        private static void EmitCrown(ChunkMesh chunk, Texture2D tex, Rectangle source, int sheet, ushort type,
+            float x, float bottom, float z, float leaves, int trunkX, int ty, Color light, Rectangle? underside = null)
+        {
+            if (tex == null || !Fits(tex, source))
+                return;
+            var bucket = chunk.Bucket(Layer.TreeTop, type, tex, sheet);
+            int start = bucket.Count;
+            float width = source.Width / 16f, height = source.Height / 16f;
+            UVRect whole = FrameUv(tex, source);
+            EmitCrossedSprite(bucket, x, bottom, z, width, height, 3, 0f, whole, light);
+            float room = Math.Min(z, World3D.Depth - z) - 0.1f;
+            float span = height * leaves, low = bottom + height - span;
+            if (underside is { } gills)
+            {
+                EmitFoldedLayer(bucket, x, bottom + height * 0.25f, z, width * 0.46f, room, 0f, 1f, 0f,
+                    FrameUv(tex, gills), new Color(light.ToVector3() * 0.75f));
+                EmitFoldedLayer(bucket, x, bottom + height * 0.45f, z, width * 0.46f, room, height * 0.45f, 0f, 0.8f,
+                    FrameUv(tex, new Rectangle(source.X, source.Y, source.Width, (int)(source.Height * leaves))), light);
             }
             else
+            {
+                float fold = leaves * 0.6f; // about the crown's widest row
+                for (int i = 0; i < 3; i++) // kept inside the crown, narrowest on top
+                {
+                    float radius = width * (i == 2 ? 0.28f : 0.4f);
+                    EmitLevelLeaves(bucket, new(x, low + span * (0.18f + 0.21f * i), z), radius,
+                        radius * 2f * fold * height / width, room, 0.5f + i * MathHelper.TwoPi / 3, fold, whole, light);
+                }
+            }
+            Capture(chunk, bucket, start, PartKind.Crown, trunkX, ty);
+        }
+
+        // The sprite's rows down to `fold`, mirrored about that row and lying almost flat:
+        // a round head of leaves bordered by its own ragged outline, without the wood below.
+        // Turned `turn` about the vertical and tipped a little, so it keeps some height
+        // when seen from the side.
+        private static void EmitLevelLeaves(List<VertexPositionColorTexture> bucket, Vector3 centre, float radius,
+            float depth, float room, float turn, float fold, UVRect rect, Color shade)
+        {
+            (float sin, float cos) = MathF.SinCos(turn);
+            Vector3 across = new Vector3(cos, 0f, sin) * radius;
+            Vector3 along = new Vector3(-sin, 0.22f, cos) * depth;
+            Vector3 Point(int i, int j)
+            {
+                Vector3 p = centre + across * i + along * j;
+                p.Z = Math.Clamp(p.Z, centre.Z - room, centre.Z + room);
+                return p;
+            }
+            EmitQuad(bucket, Point(-1, -1), Point(1, -1), Point(1, 0), Point(-1, 0),
+                Vector2.Zero, Vector2.UnitX, new(1f, fold), new(0f, fold), shade, rect);
+            EmitQuad(bucket, Point(-1, 0), Point(1, 0), Point(1, 1), Point(-1, 1),
+                new(0f, fold), new(1f, fold), Vector2.UnitX, Vector2.Zero, shade, rect);
+        }
+
+        // A level sheet folded along its middle line, its centre `bulge` above its corners.
+        // Both halves run from the sprite's `rim` row at the edge to its `fold` row in the
+        // middle (shares of `rect`), which rounds a mushroom cap and its gills.
+        private static void EmitFoldedLayer(List<VertexPositionColorTexture> bucket, float x, float y, float z,
+            float radius, float room, float bulge, float rim, float fold, UVRect rect, Color shade)
+        {
+            Vector3 Point(int i, int j) =>
+                new(x + i * radius, y + bulge * (1f - (i * i + j * j) * 0.5f), z + Math.Clamp(j * radius, -room, room));
+            Vector2 Map(int i, int j) => new((i + 1) * 0.5f, j == 0 ? fold : rim);
+            for (int i = -1; i < 1; i++)
+                for (int j = -1; j < 1; j++)
+                    EmitQuad(bucket, Point(i, j), Point(i + 1, j), Point(i + 1, j + 1), Point(i, j + 1),
+                        Map(i, j), Map(i + 1, j), Map(i + 1, j + 1), Map(i, j + 1), shade, rect);
+        }
+
+        // Vanilla's 40x40 branch, where vanilla puts it, also turned about its own wood;
+        // its leaf end is crossed so it keeps a body when seen along the branch.
+        private static void EmitBranch(ChunkMesh chunk, Texture2D tex, int frame, bool left, int style, ushort type,
+            int tx, int ty, float z, int trunkX, Color light)
+        {
+            const float Size = 40f / 16f, Leaves = 24f / 16f;
+            var source = new Rectangle(left ? 0 : 42, frame * 42, 40, 40);
+            if (!Fits(tex, source))
                 return;
-            var source = new Rectangle(variant * (width + 2), sourceY, width, height);
-            if (tops == null || top >= tops.Length || tops[top]?.IsLoaded != true
-                || tops[top].Value is not { IsDisposed: false } tex || !Fits(tex, source))
-                return;
-            var crowns = chunk.Bucket(Layer.TreeTop, t.TileType, tex);
-            int first = crowns.Count;
-            EmitCrossedSprite(crowns, x, bottom, z, width / 16f, height / 16f, 3, 0f, FrameUv(tex, source), light);
-            Capture(chunk, crowns, first, PartKind.Crown, tx, ty);
+            var bucket = chunk.Bucket(Layer.TreeTop, type, tex, 1000 + style);
+            int start = bucket.Count;
+            float x0 = left ? tx + 1 - Size : tx, x1 = x0 + Size;
+            float top = -ty + 12f / 16f, bottom = top - Size, wood = top - 27f / 16f;
+            UVRect rect = FrameUv(tex, source);
+            for (int plane = -1; plane <= 1; plane++)
+            {
+                (float sin, float cos) = MathF.SinCos(plane * MathHelper.Pi / 3);
+                Vector3 Point(float x, float y) => new(x, wood + (y - wood) * cos, z + (y - wood) * sin);
+                EmitQuad(bucket, Point(x0, bottom), Point(x1, bottom), Point(x1, top), Point(x0, top),
+                    Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, light, rect);
+            }
+            float end = left ? x0 + Leaves / 2 : x1 - Leaves / 2;
+            EmitQuad(bucket, new(end, bottom, z - Leaves / 2), new(end, bottom, z + Leaves / 2),
+                new(end, top, z + Leaves / 2), new(end, top, z - Leaves / 2),
+                Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, light,
+                FrameUv(tex, new Rectangle(left ? 0 : source.Right - 24, source.Y, 24, 40)));
+            Capture(chunk, bucket, start, PartKind.Crown, trunkX, ty);
         }
 
         // Upright copies of one sprite turned evenly about the vertical axis through (x, z).
@@ -3098,50 +3254,6 @@ namespace Terrarium3D
                     new(x + dx, bottom + height, z + dz), new(x - dx, bottom + height, z - dz),
                     Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, rect);
             }
-        }
-
-        // Chunky stepped voxel crown flush on the trunk top, plus a small leaf
-        // tuft partway down tall trunks so forests stay leafy without assets.
-        private static void EmitTreeCanopy(List<VertexPositionColorTexture> mesh, int tx, int ty, Color propLight, float zCenter)
-        {
-            Vector3 root = new(tx + 0.5f, -ty, zCenter);
-            Vector3 light = propLight.ToVector3();
-            void Part(float x, float y, float z, float w, float h, float d, Color color) =>
-                Box(mesh, root, x, y, z, w, h, d, new Color(color.ToVector3() * light));
-            var (dark, emerald, leaf, sunlit) = CanopyPalette(tx, ty);
-            Part(0f, 0f, 0f, 2.5f, 0.75f, 1.5f, dark);
-            Part(0f, 0.68f, 0f, 2.9f, 0.85f, 1.7f, emerald);
-            Part(-0.62f, 1.35f, 0.22f, 1.5f, 0.7f, 1.2f, leaf);
-            Part(0.6f, 1.3f, -0.24f, 1.45f, 0.72f, 1.25f, dark);
-            Part(0f, 1.85f, 0f, 1.8f, 0.85f, 1.35f, sunlit);
-            int height = 1;
-            while (height < 6 && ty + height < Main.maxTilesY && Main.tile[tx, ty + height].HasTile
-                && Main.tile[tx, ty + height].TileType == TileID.Trees)
-                height++;
-            if (height >= 6)
-            {
-                Vector3 tuft = new(tx + 0.5f, -(ty + 4), zCenter);
-                Box(mesh, tuft, -0.55f, 0f, 0.12f, 0.95f, 0.5f, 1.05f, new Color(leaf.ToVector3() * light));
-                Box(mesh, tuft, 0.52f, 0f, -0.14f, 0.85f, 0.46f, 1f, new Color(sunlit.ToVector3() * light));
-            }
-        }
-
-        // Biome-aware canopy palette from the floor tile below the tree.
-        private static (Color Dark, Color Mid, Color Leaf, Color Sunlit) CanopyPalette(int tx, int ty)
-        {
-            ushort floor = 0;
-            if (ty + 1 < Main.maxTilesY && Main.tile[tx, ty + 1].HasTile)
-                floor = Main.tile[tx, ty + 1].TileType;
-            return floor switch
-            {
-                TileID.SnowBlock or TileID.IceBlock => (new Color(38, 90, 88), new Color(70, 140, 135), new Color(105, 175, 168), new Color(200, 230, 225)),
-                TileID.JungleGrass => (new Color(18, 90, 30), new Color(38, 145, 50), new Color(60, 185, 70), new Color(110, 215, 90)),
-                TileID.CorruptGrass => (new Color(52, 30, 78), new Color(92, 55, 130), new Color(128, 82, 170), new Color(165, 120, 200)),
-                TileID.CrimsonGrass => (new Color(90, 22, 30), new Color(140, 38, 48), new Color(185, 62, 62), new Color(220, 110, 95)),
-                TileID.HallowedGrass => (new Color(40, 70, 90), new Color(70, 130, 150), new Color(105, 180, 190), new Color(200, 170, 215)),
-                TileID.Sand or TileID.HardenedSand => (new Color(90, 85, 40), new Color(125, 120, 60), new Color(155, 150, 80), new Color(190, 185, 110)),
-                _ => (new Color(34, 84, 40), new Color(52, 126, 56), new Color(70, 156, 66), new Color(96, 184, 78)),
-            };
         }
 
         // See-through slatted platform: two parallel wooden slats with a clear
@@ -3193,66 +3305,6 @@ namespace Terrarium3D
             EmitQuad(bucket, a, e, h, d, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, Vector2.One, side, rect);
             // East (+X): B,C,G,F
             EmitQuad(bucket, b, c, g, f, Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, side, rect);
-        }
-
-        private static Texture2D GetCrown()
-        {
-            var tops = TextureAssets.TreeTop;
-            if (tops == null || tops.Length == 0)
-                return null;
-            Player p = Main.LocalPlayer;
-            // Use only three-column layouts here. Hallow has extra color columns.
-            int id = p.ZoneCorrupt ? 1 : p.ZoneJungle ? 2 : p.ZoneSnow ? 4 : p.ZoneCrimson ? 5 : 0;
-            if (id >= tops.Length || tops[id]?.IsLoaded != true || tops[id].Value is not { IsDisposed: false })
-                id = 0;
-            return tops[id]?.IsLoaded == true && tops[id].Value is { IsDisposed: false } tex ? tex : null;
-        }
-
-        private static void EmitTreeTop(List<VertexPositionColorTexture> bucket, int tx, int ty, Texture2D tex, Color propLight, float zCenter)
-        {
-            // Forest sheet has three 80x80 variants with two pixels of padding.
-            int stride = tex.Width / 3;
-            int width = stride - 2;
-            int size = tex.Height - 2;
-            if (size <= 0 || width <= 0)
-                return;
-            UVRect uv = FrameUv(tex, new Rectangle(tx % 3 * stride, 0, width, size));
-            float cx = tx + 0.5f;
-            float bottom = -ty - 0.75f;
-            float top = bottom + size / 16f;
-            float radius = width / 32f;
-            float dz = MathF.Min(radius * 0.707107f, Math.Min(zCenter, World3D.Depth - zCenter) - 0.1f);
-            float half = MathF.Sqrt(radius * radius - dz * dz);
-            float z0 = zCenter - dz;
-            float z1 = zCenter + dz;
-
-            Vector2 uv0 = new Vector2(0f, 1f);
-            Vector2 uv1 = new Vector2(1f, 1f);
-            Vector2 uv2 = new Vector2(1f, 0f);
-            Vector2 uv3 = new Vector2(0f, 0f);
-
-            EmitQuad(bucket,
-                new Vector3(cx - half, bottom, z0), new Vector3(cx + half, bottom, z1),
-                new Vector3(cx + half, top, z1), new Vector3(cx - half, top, z0),
-                uv0, uv1, uv2, uv3, propLight, uv);
-            EmitQuad(bucket,
-                new Vector3(cx + half, bottom, z0), new Vector3(cx - half, bottom, z1),
-                new Vector3(cx - half, top, z1), new Vector3(cx + half, top, z0),
-                uv0, uv1, uv2, uv3, propLight, uv);
-
-            // Stagger smaller crowns to either side of the crossed center.
-            for (int side = -1; side <= 1; side += 2)
-            {
-                float x = cx + side * radius * 0.42f;
-                float z = zCenter + side * dz * 0.78f;
-                float y = bottom + (top - bottom) * (side < 0 ? 0.08f : 0.24f);
-                float r = radius * 0.72f;
-                float high = y + (top - bottom) * 0.74f;
-                UVRect variant = FrameUv(tex, new Rectangle((tx + side + 3) % 3 * stride, 0, width, size));
-                EmitQuad(bucket, new(x - r, y, z), new(x + r, y, z),
-                    new(x + r, high, z), new(x - r, high, z), uv0, uv1, uv2, uv3,
-                    new Color(propLight.ToVector3() * (side < 0 ? 0.88f : 0.96f)), variant);
-            }
         }
 
         internal static Rectangle ItemFrame(int type, Texture2D tex)

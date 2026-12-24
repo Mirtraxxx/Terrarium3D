@@ -413,12 +413,12 @@ public static class Liquid3D
             }
             // Liquid appearing or leaving only reaches its neighbours, except on
             // a sky island, whose shape depends on holding any liquid at all.
-            // Ocean columns see water up to +/-4 rows (evidence) and dip
-            // water up to 3 rows above, so use that reach for every
-            // liquid change (a poured tile just above y=40 still feeds
-            // dip columns below it).
-            for (int dy = -4; dy <= 4; dy++)
-            for (int dx = -1; dx <= 1; dx++)
+            // Rim hills bank against water, so it shapes voxels up to InfluenceX
+            // tiles aside and InfluenceUp rows above. Ocean columns see water 4 rows below (evidence)
+            // and dip water up to 3 rows above (a poured tile just above y=40
+            // still feeds dip columns below it).
+            for (int dy = -World3D.InfluenceUp; dy <= 4; dy++)
+            for (int dx = -World3D.InfluenceX; dx <= World3D.InfluenceX; dx++)
                 Invalidate(x + dx, y + dy, false);
             InvalidateSky(x, y, x, y);
         }

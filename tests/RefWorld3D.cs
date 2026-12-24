@@ -643,6 +643,393 @@ public static class RefWorld3D
     public static float GetPropZ(int tx, int ty, ushort tileType)
         => GetPropZ(tx, ty, tileType, out _);
 
+    public static bool IsTree(ushort type) => type is TileID.PalmTree or TileID.Cactus
+        || (type < TileID.Sets.IsATreeTrunk.Length && TileID.Sets.IsATreeTrunk[type]);
+
+    // The trunk column a tree tile belongs to: branches and roots stand beside it,
+    // and vanilla's frame says on which side.
+    private static int TreeColumn(int tx, int ty)
+    {
+        int frameX = Main.tile[tx, ty].TileFrameX, frameY = Main.tile[tx, ty].TileFrameY;
+        if ((frameX == 66 && frameY <= 45) || (frameX == 44 && frameY >= 132))
+            return tx + 1;
+        if ((frameX == 88 && frameY is >= 66 and <= 110) || (frameX == 66 && frameY >= 198)
+            || (frameX == 22 && frameY is >= 132 and < 198))
+            return tx - 1;
+        return tx;
+    }
+
+    private static float GetTreeZ(int tx, int ty, ushort tileType)
+    {
+        bool Trunk(int x, int y) => InBounds(x, y, HomeZ) && Main.tile[x, y].HasTile && Main.tile[x, y].TileType == tileType;
+        int rootTx = tx;
+        if (tileType == TileID.Cactus)
+        {
+            int y = ty;
+            while (Trunk(tx, y + 1)) y++;
+            if (!IsSolidPlane(tx, y + 1))
+                for (int up = y; Trunk(tx, up) && rootTx == tx; up--)
+                    rootTx = Trunk(tx - 1, up) ? tx - 1 : Trunk(tx + 1, up) ? tx + 1 : tx;
+        }
+        else if (tileType != TileID.PalmTree)
+            rootTx = TreeColumn(tx, ty);
+        int groundY = ty;
+        while (groundY < Main.maxTilesY && !IsSolidPlane(rootTx, groundY))
+            groundY++;
+        if (groundY >= Main.maxTilesY)
+            return HomeZ + 0.5f;
+        uint h = unchecked((uint)((rootTx * 73856093) ^ (Main.worldID * 19349663)));
+        h ^= h >> 13;
+        h *= 0x5bd1e995u;
+        h ^= h >> 15;
+        bool Valid(int z) => IsSolid(rootTx, groundY, z) && !IsSolid(rootTx, groundY - 1, z) && !IsSolid(rootTx, groundY - 4, z);
+        int lo, hi;
+        if (IsSkyZone(rootTx, groundY))
+        {
+            lo = Math.Max(0, HomeZ - 10);
+            hi = Math.Min(Depth - 1, HomeZ + 10);
+        }
+        else
+        {
+            int margin = PropMargin();
+            lo = margin;
+            hi = Depth - 1 - margin;
+        }
+        if (hi < lo) return HomeZ + 0.5f;
+        int first = PropCandidate(h, 0, lo, hi);
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            int z = PropCandidate(h, attempt, lo, hi);
+            if (Valid(z)) return z + 0.5f;
+        }
+        for (int z = first; z != HomeZ; z += Math.Sign(HomeZ - z))
+            if (Valid(z)) return z + 0.5f;
+        return HomeZ + 0.5f;
+    }
+
+    private static int PropMargin() => Depth >= 60 ? 12 : 3;
+
+    private static uint MixHash(uint h)
+    {
+        h ^= h >> 13;
+        h *= 0x5bd1e995u;
+        h ^= h >> 15;
+        return h;
+    }
+
+    private static int PropCandidate(uint h, int attempt, int lo, int hi)
+    {
+        uint hh = h;
+        for (int i = 0; i <= attempt; i++) hh = MixHash(hh);
+        return lo + (int)(hh % (uint)(hi - lo + 1));
+    }
+
+    // Passive decorations: (tile frames) -> the object's rectangle and what it
+    // is attached to. One object, one z.
+    private static bool TryDecoration(int tx, int ty, ushort type, out int left, out int top,
+        out int width, out int height, out string attach)
+    {
+        int l = tx, tp = ty, w = 1, h = 1;
+        string at = "floor";
+        left = top = width = height = 0;
+        attach = at;
+        Tile t = Main.tile[tx, ty];
+        if (!t.HasTile || t.TileType != type)
+            return false;
+        int col = t.TileFrameX / 18, row = t.TileFrameY / 18;
+        void Object(int ow, int oh, int c, int r) => (w, h, l, tp) = (ow, oh, tx - c, ty - r);
+        bool Same(int y) => y >= 0 && y < Main.maxTilesY && Main.tile[tx, y].HasTile && Main.tile[tx, y].TileType == type;
+        void Run()
+        {
+            while (Same(tp - 1)) tp--;
+            int last = ty;
+            while (Same(last + 1)) last++;
+            h = last - tp + 1;
+        }
+        switch (type)
+        {
+            case TileID.Sunflower: Object(2, 4, col % 2, row % 4); break;
+            case TileID.LargePiles or TileID.LargePiles2 or TileID.LargePilesEcho or TileID.LargePiles2Echo
+                or TileID.OasisPlants or TileID.FallenLog or TileID.PlantDetritus3x2Echo:
+                Object(3, 2, col % 3, row % 2); break;
+            case TileID.PlantDetritus:
+                if (row < 2) Object(3, 2, col % 3, row);
+                else Object(2, 2, col % 2, row % 2);
+                break;
+            case TileID.Pumpkins or TileID.PlantDetritus2x2Echo: Object(2, 2, col % 2, row % 2); break;
+            case TileID.SmallPiles:
+                if (row > 0) Object(2, 1, col % 2, 0);
+                break;
+            case TileID.SmallPiles2x1Echo: Object(2, 1, col % 2, 0); break;
+            case TileID.Saplings or TileID.GemSaplings or TileID.VanityTreeSakuraSaplings
+                or TileID.VanityTreeWillowSaplings:
+                Object(1, 2, 0, row % 2); break;
+            case TileID.Stalactite:
+                if (row is 2 or 3) Object(1, 2, 0, row - 2);
+                else if (row < 2) Object(1, 2, 0, row);
+                at = row is 0 or 1 or 4 ? "ceiling" : "floor";
+                break;
+            case TileID.Vines or TileID.CrimsonVines or TileID.HallowedVines or TileID.JungleVines
+                or TileID.MushroomVines or TileID.AshVines or TileID.CorruptVines or TileID.VineFlowers:
+                at = "ceiling"; Run(); break;
+            case TileID.Cattail or TileID.Bamboo or TileID.Seaweed: Run(); break;
+            case TileID.DyePlants:
+                if (t.TileFrameX / 34 == 7) at = "ceiling";
+                break;
+            case TileID.LilyPad: at = "water"; break;
+            case TileID.LongMoss: at = "any"; break;
+            case TileID.Plants or TileID.Plants2 or TileID.JunglePlants or TileID.JunglePlants2
+                or TileID.CorruptPlants or TileID.CrimsonPlants or TileID.HallowedPlants
+                or TileID.HallowedPlants2 or TileID.MushroomPlants or TileID.AshPlants
+                or TileID.ImmatureHerbs or TileID.MatureHerbs or TileID.BloomingHerbs
+                or TileID.Coral or TileID.SeaOats or TileID.BeachPiles or TileID.GlowTulip
+                or TileID.AbigailsFlower or TileID.SmallPiles1x1Echo:
+                break;
+            default:
+                return false;
+        }
+        (left, top, width, height, attach) = (l, tp, w, h, at);
+        return l >= 0 && tp >= 0 && l + w <= Main.maxTilesX && tp + h <= Main.maxTilesY;
+    }
+
+    private static bool Fits(int left, int top, int width, int height, string attach, int z)
+    {
+        int bottom = top + height - 1, right = left + width - 1;
+        if (attach is "floor" or "ceiling")
+            for (int x = left; x <= right; x++)
+                if (!IsSolid(x, attach == "floor" ? bottom + 1 : top - 1, z))
+                    return false;
+        for (int y = top; y <= bottom; y++)
+        {
+            if (height > 4 && y != top && y != bottom)
+                continue;
+            for (int x = left; x <= right; x++)
+                if (IsSolid(x, y, z))
+                    return false;
+        }
+        if (attach == "water")
+            return !IsSolid(left, bottom + 1, z);
+        if (attach == "any")
+            return IsSolid(left, bottom + 1, z) || IsSolid(left, top - 1, z)
+                || IsSolid(left - 1, top, z) || IsSolid(right + 1, top, z);
+        return true;
+    }
+
+    private static bool ProbeProp(uint h, int lo, int hi, Func<int, bool> valid, out int found)
+    {
+        found = HomeZ;
+        if (hi < lo) return false;
+        int first = PropCandidate(h, 0, lo, hi);
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            int z = PropCandidate(h, attempt, lo, hi);
+            if (valid(z)) { found = z; return true; }
+        }
+        for (int z = first; z != HomeZ; z += Math.Sign(HomeZ - z))
+            if (valid(z)) { found = z; return true; }
+        return false;
+    }
+
+    // Living Trees: a rounded shape worked out from the tiles within
+    // InfluenceX / InfluenceUp / InfluenceDown of the column.
+    private static bool IsLivingTrunk(ushort type) => type is TileID.LivingWood or TileID.LivingMahogany;
+    private static bool IsLivingLeaves(ushort type) => type is TileID.LeafBlock or TileID.LivingMahoganyLeaves;
+
+    private static bool IsTreeCell(int x, int y)
+    {
+        if (x < 0 || x >= Main.maxTilesX || y < 0 || y >= Main.maxTilesY)
+            return true;
+        NaturalTile t = Natural3D.At(x, y);
+        if (t.HasTile && (IsLivingTrunk(t.TileType) || IsLivingLeaves(t.TileType)
+            || t.TileType is TileID.ClosedDoor or TileID.OpenDoor))
+            return true;
+        return t.WallType == WallID.LivingWoodUnsafe && !IsSolidPlane(x, y);
+    }
+
+    private static bool IsOpenAir(int x, int y) => !IsTreeCell(x, y) && !IsSolidPlane(x, y);
+
+    private static bool IsTreeHollow(int x, int y)
+        => x >= 0 && x < Main.maxTilesX && y >= 0 && y < Main.maxTilesY
+            && Natural3D.At(x, y).WallType == WallID.LivingWoodUnsafe && !IsSolidPlane(x, y) && IsTreeCell(x, y);
+
+    private static float LivingShape(int tx, int ty)
+    {
+        float nearest = 5f;
+        for (int dy = -4; dy <= 4; dy++)
+            for (int dx = -4; dx <= 4; dx++)
+                if (IsOpenAir(tx + dx, ty + dy))
+                    nearest = Math.Min(nearest, MathF.Sqrt(dx * dx + dy * dy));
+        return MathF.Sqrt(Math.Clamp(nearest - 1f, 0f, 4f) / 4f);
+    }
+
+    private static bool OutsideTrunk(int tx, int ty, int z)
+    {
+        int half = Math.Max(HomeZ - RoomZMin, RoomZMax - HomeZ);
+        NaturalTile t = Natural3D.At(tx, ty);
+        bool leaf = t.HasTile && IsLivingLeaves(t.TileType);
+        int shell = leaf ? 0 : IsTreeHollow(tx, ty) ? half + 2
+            : IsTreeHollow(tx - 1, ty) || IsTreeHollow(tx + 1, ty) ? half + 1 : 0;
+        int radius = 7 + (int)MathF.Floor(SmoothNoise(tx * 0.12f, ty * 0.08f, z * 0.12f) * 2f);
+        radius = Math.Max(shell, Math.Max(1, (int)MathF.Round(radius * LivingShape(tx, ty))));
+        return Math.Abs(z - HomeZ) > radius;
+    }
+
+    // The ground a trunk or root room is buried in, or -1 above ground.
+    private static int BuriedIn(int tx, int ty)
+    {
+        int ground = -1;
+        for (int side = -1; side <= 1; side += 2)
+            for (int d = 1; d <= World3D.InfluenceX; d++)
+            {
+                int x = tx + side * d;
+                if (IsTreeCell(x, ty))
+                    continue;
+                if (IsOpenAir(x, ty))
+                    return -1;
+                ground = Natural3D.At(x, ty).TileType;
+                break;
+            }
+        for (int step = 1; step >= -1 && ground < 0; step -= 2)
+        {
+            int reach = step > 0 ? World3D.InfluenceUp : World3D.InfluenceDown;
+            for (int k = 1; k <= reach; k++)
+            {
+                int y = ty + step * k;
+                if (IsTreeCell(tx, y))
+                    continue;
+                if (!IsOpenAir(tx, y))
+                    ground = Natural3D.At(tx, y).TileType;
+                break;
+            }
+        }
+        return ground;
+    }
+
+    private static bool Buried(int tx, int ty, int z, out ushort tileType)
+    {
+        tileType = 0;
+        int fill = BuriedIn(tx, ty);
+        if (fill < 0)
+            return false;
+        tileType = (ushort)fill;
+        if (tileType is TileID.Grass or TileID.JungleGrass && ty < (int)Main.worldSurface + 2
+            && GetValleyRimRaise(tx, z) > 0)
+            tileType = tileType == TileID.JungleGrass ? TileID.Mud : TileID.Dirt;
+        return true;
+    }
+
+    private static bool BanksLiquid(int tx, int ty)
+        => InLiquid(tx, ty) || InLiquid(tx - 1, ty) || InLiquid(tx + 1, ty) || InLiquid(tx, ty - 1);
+
+    // Rows a rim hill may stand above the ground on row `ground`: two more for
+    // every tile away from water or a cave mouth.
+    private static int BankRise(int tx, int ground)
+    {
+        var caps = new System.Collections.Generic.List<int> { int.MaxValue };
+        for (int d = 0; d <= World3D.InfluenceX; d++)
+            foreach (int x in new[] { tx - d, tx + d })
+            {
+                if (ground >= (int)Main.worldSurface - 45 && ground <= (int)Main.worldSurface + 16)
+                    for (int y = ground - 1; y >= ground - 3; y--)
+                        if (HasNaturalCaveWall(x, y) && !Natural3D.At(x, y).HasTile
+                            && (IsSolidPlane(x, y - 1) || IsSolidPlane(x, y - 2)))
+                            caps.Add(2 * d - 2);
+                if (d == 0)
+                    continue;
+                for (int y = Math.Max(1, ground - 4); y <= ground + 2; y++)
+                    if (InLiquid(x, y) && !IsSolidPlane(x, y) && !IsSolidPlane(x, y - 1))
+                    {
+                        caps.Add(2 * d + ground - y);
+                        break;
+                    }
+            }
+        int rise = int.MaxValue;
+        foreach (int cap in caps)
+            rise = Math.Min(rise, cap);
+        return Math.Max(0, rise);
+    }
+
+    // A rim hill stops at water; the two end layers close inland pools off with
+    // their own water rows and one lip row.
+    private static bool TryRimHill(int tx, int ty, int z, int raise, out ushort tileType)
+    {
+        tileType = 0;
+        bool ocean = IsOceanColumn(tx, ty);
+        if (ocean && HasLiquidNeighbor(tx, ty))
+            return false;
+        bool closes = !ocean && (z == 0 || z == Depth - 1);
+        if (!closes && InLiquid(tx, ty))
+            return false;
+
+        int dy = 0, waterDy = 0;
+        ushort ground = 0;
+        for (int d = 1; d <= raise && ty + d < Main.maxTilesY; d++)
+        {
+            NaturalTile below = Natural3D.At(tx, ty + d);
+            if (below.LiquidAmount > 0 && !IsSolidPlane(tx, ty + d))
+            {
+                waterDy = d;
+                break;
+            }
+            if (!below.HasTile)
+                continue;
+            ushort type = below.TileType;
+            if (type >= Main.tileSolid.Length || type >= Main.tileSolidTop.Length
+                || !Main.tileSolid[type] || Main.tileSolidTop[type]
+                || IsSkyMaterial(type) || IsStructuralTile(type)
+                || IsLivingTrunk(type) || IsLivingLeaves(type))
+                continue;
+            dy = d;
+            ground = type;
+            break;
+        }
+
+        bool onWater = false;
+        if (dy == 0)
+        {
+            bool self = InLiquid(tx, ty);
+            dy = self ? 0 : waterDy;
+            if (!closes || !self && dy != 1 || !TryPoolBed(tx, ty, out ground))
+                return false;
+            onWater = true;
+        }
+
+        if (!onWater && dy > BankRise(tx, ty + dy))
+            return false;
+        if (dy == (onWater ? 1 : raise))
+            tileType = !onWater ? ground
+                : ground == TileID.Mud ? TileID.JungleGrass
+                : ground == TileID.Dirt ? TileID.Grass : ground;
+        else if (ground == TileID.JungleGrass)
+            tileType = TileID.Mud;
+        else if (ground is TileID.Grass or TileID.CorruptGrass or TileID.CrimsonGrass or TileID.HallowedGrass)
+            tileType = TileID.Dirt;
+        else
+            tileType = ground;
+        return true;
+    }
+
+    private static bool TryPoolBed(int tx, int ty, out ushort bed)
+    {
+        bed = 0;
+        bool water = false;
+        for (int d = 0; d <= World3D.InfluenceUp && ty + d < Main.maxTilesY; d++)
+        {
+            if (IsSolidPlane(tx, ty + d))
+            {
+                bed = Natural3D.At(tx, ty + d).TileType;
+                return true;
+            }
+            if (InLiquid(tx, ty + d))
+                water = true;
+            else if (water)
+                return false;
+        }
+        if (!TryBiomeCaveRock(tx, ty, out bed))
+            bed = TileID.Stone;
+        return true;
+    }
+
     // Deterministic 3D Z for a non-solid prop so furniture in natural
     // underground rooms hugs the room walls instead of lining up on HomeZ.
     // facingSign: -1 back wall, +1 front wall, 0 centred/scattered.
@@ -656,80 +1043,42 @@ public static class RefWorld3D
             return HomeZ + 0.5f;
         if (!InBounds(tx, ty, HomeZ))
             return HomeZ + 0.5f;
-        if (tileType == TileID.Trees)
+        if (IsTree(tileType))
+            return GetTreeZ(tx, ty, tileType);
+
+        if (TryDecoration(tx, ty, tileType, out int left, out int top, out int width, out int height,
+            out string attach))
         {
-            int rootTx = tx;
-            if (tx - 1 >= 0 && ty - 1 >= 0
-                && Main.tile[tx - 1, ty].HasTile && Main.tile[tx - 1, ty].TileType == TileID.Trees
-                && Main.tile[tx - 1, ty - 1].HasTile && Main.tile[tx - 1, ty - 1].TileType == TileID.Trees)
-                rootTx = tx - 1;
-            else if (tx + 1 < Main.maxTilesX && ty - 1 >= 0
-                && Main.tile[tx + 1, ty].HasTile && Main.tile[tx + 1, ty].TileType == TileID.Trees
-                && Main.tile[tx + 1, ty - 1].HasTile && Main.tile[tx + 1, ty - 1].TileType == TileID.Trees)
-                rootTx = tx + 1;
-            uint th = unchecked((uint)((rootTx * 73856093) ^ (Main.worldID * 19349663)));
-            th ^= th >> 13;
-            th *= 0x5bd1e995u;
-            th ^= th >> 15;
-            int margin = Depth >= 60 ? 11 : 3;
-            int targetZ = margin + (int)(th % (uint)Math.Max(1, Depth - 2 * margin));
-            int groundY = -1;
-            for (int y = ty; y < Main.maxTilesY; y++)
-            {
-                if (IsSolidPlane(rootTx, y))
-                {
-                    groundY = y;
-                    break;
-                }
-            }
-            // Floating-sky-island trees: scatter only within HomeZ ± 10
-            // (the round island's depth), still requiring solid ground.
-            if (IsSkyZone(tx, ty))
-            {
-                int skyZ = HomeZ + (int)(th % 21u) - 10;
-                if (groundY >= 0 && skyZ >= 0 && skyZ < Depth && IsSolid(rootTx, groundY, skyZ))
-                    return skyZ + 0.5f;
-                return HomeZ + 0.5f;
-            }
-            if (groundY >= 0 && targetZ >= 0 && targetZ < Depth && IsSolid(rootTx, groundY, targetZ))
-                return targetZ + 0.5f;
-            return HomeZ + 0.5f;
+            // A strange plant growing on a cactus stands with the cactus.
+            if (tileType == TileID.DyePlants && Main.tile[tx, ty].TileFrameX / 34 == 6
+                && ty + 1 < Main.maxTilesY && Main.tile[tx, ty + 1].HasTile
+                && Main.tile[tx, ty + 1].TileType == TileID.Cactus)
+                return GetTreeZ(tx, ty + 1, TileID.Cactus);
+            int anchorY = attach == "ceiling" ? top : top + height - 1;
+            int dlo = IsSkyZone(left, anchorY) ? Math.Max(0, HomeZ - 10) : PropMargin();
+            int dhi = IsSkyZone(left, anchorY) ? Math.Min(Depth - 1, HomeZ + 10) : Depth - 1 - PropMargin();
+            uint dh = unchecked((uint)(left * 73856093 ^ anchorY * 19349663 ^ Main.worldID * 83492791));
+            return ProbeProp(dh, dlo, dhi, z => Fits(left, top, width, height, attach, z), out int dz)
+                ? dz + 0.5f : HomeZ + 0.5f;
         }
 
         // Stable bottom-left anchor: every tile of a multi-tile prop
         // (2x2 chest, 3x2 table, ...) computes the same (ax, ay).
         int ax = tx;
         int ay = ty;
-        if (tileType == TileID.Sunflower)
+        for (int i = 0; i < 4 && ax > 0; i++)
         {
-            // Sunflowers are 2x4: derive the anchor from this tile's own
-            // frame, never by walking left across neighbours (adjacent
-            // sunflowers would split the halves across different anchors).
-            Tile st = Main.tile[tx, ty];
-            if (st.HasTile)
-            {
-                int col = (st.TileFrameX % 36) >= 18 ? 1 : 0;
-                int row = Math.Clamp(st.TileFrameY / 18, 0, 3);
-                ax = tx - col;
-                ay = ty + (3 - row);
-            }
+            Tile leftTile = Main.tile[ax - 1, ty];
+            if (!leftTile.HasTile || leftTile.TileType != tileType)
+                break;
+            ax--;
         }
-        else
+        for (int i = 0; i < 4 && ay < Main.maxTilesY - 1; i++)
         {
-            for (int i = 0; i < 4 && ax > 0; i++)
-            {
-                Tile left = Main.tile[ax - 1, ty];
-                if (!left.HasTile || left.TileType != tileType)
-                    break;
-                ax--;
-            }
-            for (int i = 0; i < 4 && ay < Main.maxTilesY - 1; i++)
-            {
-                Tile below = Main.tile[ax, ay + 1];
-                if (!below.HasTile || below.TileType != tileType)
-                    break;
-                ay++;
-            }
+            Tile below = Main.tile[ax, ay + 1];
+            if (!below.HasTile || below.TileType != tileType)
+                break;
+            ay++;
         }
 
         // Chairs sit beside their table: reuse the table's exact Z.
@@ -770,32 +1119,6 @@ public static class RefWorld3D
             && (!Main.wallHouse[Main.tile[tx, ty].WallType] || ty >= (int)Main.worldSurface);
 
         uint h = (uint)(ax * 73856093 ^ ay * 19349663 ^ Main.worldID * 83492791);
-
-        // Surface foliage: scatter Sunflowers (2x4, shared bottom-left
-        // anchor ax/ay) and tall grass/flowers/mushrooms/herbs across
-        // [2 .. Depth-3] wherever the layer below is grounded and the
-        // plant's own layer is open, instead of a single HomeZ strip.
-        if (tileType is TileID.Sunflower or TileID.Plants or TileID.Plants2
-            or TileID.JunglePlants or TileID.JunglePlants2 or TileID.CorruptPlants
-            or TileID.CrimsonPlants or TileID.HallowedPlants or TileID.HallowedPlants2
-            or TileID.MushroomPlants or TileID.DyePlants or TileID.BloomingHerbs
-            or TileID.MatureHerbs or TileID.ImmatureHerbs)
-        {
-            int tz;
-            if (IsSkyZone(tx, ty))
-                tz = HomeZ + (int)(h % 21u) - 10;
-            else
-            {
-                int margin = Depth >= 60 ? 11 : 3;
-                tz = margin + (int)(h % (uint)Math.Max(1, Depth - 2 * margin));
-            }
-            if (ay + 1 < Main.maxTilesY && tz >= 0 && tz < Depth
-                && IsSolid(ax, ay + 1, tz) && !IsSolid(ax, ay, tz)
-                && (tileType != TileID.Sunflower || ax + 1 >= Main.maxTilesX
-                    || (IsSolid(ax + 1, ay + 1, tz) && !IsSolid(ax + 1, ay, tz))))
-                return tz + 0.5f;
-            return HomeZ + 0.5f;
-        }
 
         // Cave pots outside walled rooms sit on real cave floor at a
         // deterministic offset, only when that layer is grounded.
@@ -1028,6 +1351,10 @@ public static class RefWorld3D
                 }
                 else
                 {
+                    if ((z < RoomZMin || z > RoomZMax) && Depth >= 60 && ty < (int)Main.worldSurface
+                        && t.WallType == WallID.LivingWoodUnsafe && !HasLiquidNeighbor(tx, ty)
+                        && OutsideTrunk(tx, ty, z))
+                        return Buried(tx, ty, z, out tileType);
                     if (z < RoomZMin || z > RoomZMax)
                     {
                         if (TryRoomFlankType(tx, ty, out ushort flank))
@@ -1114,44 +1441,9 @@ public static class RefWorld3D
             if (ty < (int)Main.worldSurface + 2 && !IsSkyZone(tx, ty))
             {
                 int raise = GetValleyRimRaise(tx, z);
-                if (raise > 0 && !HasLiquidNeighbor(tx, ty) && !IsRoomWallTile(tx, ty) && !IsNearCaveOpening(tx, ty))
-                {
-                    for (int dy = 1; dy <= raise && ty + dy < Main.maxTilesY; dy++)
-                    {
-                        NaturalTile groundTile = Natural3D.At(tx, ty + dy);
-                        if (!groundTile.HasTile)
-                            continue;
-                        ushort groundType = groundTile.TileType;
-                        if (groundType >= Main.tileSolid.Length || groundType >= Main.tileSolidTop.Length
-                            || !Main.tileSolid[groundType] || Main.tileSolidTop[groundType]
-                            || IsSkyMaterial(groundType)
-                            || IsStructuralTile(groundType)
-                            || groundType is TileID.LivingWood or TileID.LivingMahogany
-                            or TileID.LeafBlock or TileID.LivingMahoganyLeaves)
-                            continue;
-                        if (dy == raise)
-                        {
-                            tileType = groundType;
-                        }
-                        else if (groundType == TileID.Grass)
-                        {
-                            tileType = TileID.Dirt;
-                        }
-                        else if (groundType == TileID.JungleGrass)
-                        {
-                            tileType = TileID.Mud;
-                        }
-                        else if (groundType is TileID.CorruptGrass or TileID.CrimsonGrass or TileID.HallowedGrass)
-                        {
-                            tileType = TileID.Dirt;
-                        }
-                        else
-                        {
-                            tileType = groundType;
-                        }
-                        return true;
-                    }
-                }
+                if (raise > 0 && !IsRoomWallTile(tx, ty)
+                    && TryRimHill(tx, ty, z, raise, out tileType))
+                    return true;
             }
             if (t.HasTile && inRimHill)
                 return false; // rim hill only: don't trigger mounds / organic fill over Sunflowers/Trees
@@ -1165,7 +1457,8 @@ public static class RefWorld3D
                 if (below.HasTile && below.TileType < Main.tileSolid.Length
                     && below.TileType < Main.tileSolidTop.Length
                     && Main.tileSolid[below.TileType] && !Main.tileSolidTop[below.TileType]
-                    && !IsSkyMaterial(below.TileType) && !IsStructuralTile(below.TileType))
+                    && !IsSkyMaterial(below.TileType) && !IsStructuralTile(below.TileType)
+                        && !IsLivingLeaves(below.TileType) && !IsLivingTrunk(below.TileType))
                 {
                     float mound = SmoothNoise(tx * 0.05f, 0f, z * 0.05f);
                     if (mound > 0.70f)
@@ -1237,22 +1530,18 @@ public static class RefWorld3D
 
         bool isTrunk = type == TileID.LivingWood || type == TileID.LivingMahogany;
         bool isCanopy = type == TileID.LeafBlock || type == TileID.LivingMahoganyLeaves;
-        if (isTrunk && Depth >= 60 && ty < (int)Main.worldSurface)
+        if (isTrunk && Depth >= 60 && ty < (int)Main.worldSurface && Math.Abs(z - HomeZ) > 1
+            && !BanksLiquid(tx, ty) && OutsideTrunk(tx, ty, z))
+            return Buried(tx, ty, z, out tileType);
+        if (Depth >= 60 && ty < (int)Main.worldSurface && type < TileID.Sets.Platforms.Length
+            && TileID.Sets.Platforms[type] && IsTreeHollow(tx, ty) && OutsideTrunk(tx, ty, z))
+            return Buried(tx, ty, z, out tileType);
+        if (isCanopy && Math.Abs(z - HomeZ) > 0 && !BanksLiquid(tx, ty))
         {
-            // Majestic rounded 3D trunk centered on HomeZ (~10-block radius);
-            // underground (ty >= worldSurface) trunks stay sealed by rooms.
-            int radius = 10 + (int)MathF.Floor(SmoothNoise(tx * 0.12f, ty * 0.08f, z * 0.12f) * 3f);
-            if (Math.Abs(z - HomeZ) > radius)
-                return false;
-        }
-        if (isCanopy)
-        {
-            // Rounded 3D leaf dome centered on HomeZ: 12-block allowance at
-            // Depth >= 60 (was 6), tapering with low-frequency noise at tips.
-            int allowance = Depth >= 60
+            int baseAllowance = Depth >= 60
                 ? 12 - (int)MathF.Floor(SmoothNoise(tx * 0.08f, ty * 0.08f, z * 0.08f) * 4f)
                 : 6 - (int)MathF.Floor(SmoothNoise(tx * 0.09f, ty * 0.09f, z * 0.09f) * 3f);
-            if (Math.Abs(z - HomeZ) > allowance)
+            if (Math.Abs(z - HomeZ) > (int)MathF.Round(baseAllowance * LivingShape(tx, ty)))
                 return false;
             if (Math.Abs(z - HomeZ) >= 4 && ReliefNoise(tx, ty, z) > 0.72f)
                 return false;
@@ -1364,7 +1653,8 @@ public static class RefWorld3D
         // subsurface instead of a green stripe inside the hillside.
         if ((type is TileID.Grass or TileID.JungleGrass or TileID.CorruptGrass
             or TileID.CrimsonGrass or TileID.HallowedGrass)
-            && !IsSkyZone(tx, ty) && ty < (int)Main.worldSurface + 2 && GetValleyRimRaise(tx, z) > 0)
+            && !IsSkyZone(tx, ty) && ty < (int)Main.worldSurface + 2 && GetValleyRimRaise(tx, z) > 0
+            && ty > 0 && !IsRoomWallTile(tx, ty - 1) && !InLiquid(tx, ty - 1) && BankRise(tx, ty) >= 1)
         {
             tileType = type == TileID.JungleGrass ? TileID.Mud : TileID.Dirt;
             return true;
@@ -1469,7 +1759,7 @@ public static class RefWorld3D
             return false;
         if (HasNonHouseWallAround(tx, ty))
             return false;
-        if (!TryEdgeSolidNeighbor(tx, ty, out ushort neighborType))
+        if (!TryEdgeSolidNeighbor(tx, ty, out ushort neighborType) || IsLivingLeaves(neighborType) || IsLivingTrunk(neighborType))
             return false;
         float strength = Math.Clamp((Math.Abs(z - HomeZ) - 2f) / 6f, 0f, 1f);
         if (ReliefNoise(tx, ty, z) > 0.12f + 0.10f * strength)
@@ -1626,6 +1916,10 @@ public static class RefWorld3D
         if (ty >= UnderworldY && tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
             && IsHellRuinedWall(Natural3D.At(tx, ty).WallType)
             && (z < HellRoomZMin || z > HellRoomZMax))
+            return false;
+        if (!Overrides.ContainsKey(Key(tx, ty, z)) && Depth >= 60 && ty < (int)Main.worldSurface
+            && type < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[type]
+            && IsTreeHollow(tx, ty) && OutsideTrunk(tx, ty, z))
             return false;
         if (type < Main.tileSolidTop.Length && Main.tileSolidTop[type])
         {

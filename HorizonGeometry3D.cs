@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria;
+using Terraria.GameContent;
 using Terraria.ID;
 
 namespace Terrarium3D;
@@ -18,18 +19,64 @@ internal static class HorizonGeometry3D
     internal enum Layer { Ground, Water, Island, Lake }
     internal readonly record struct Strip(int Left, int Right, int Top, int Bottom, Layer Kind, int Start, int Count);
     internal readonly record struct Column(int Ground, ushort Material, float Water, bool Ocean,
-        int Roof, int Deck, int Edge, int Lip, ushort Brick);
-    internal readonly record struct Sky(int X, int Z, int Top, int Bottom, float Water, ushort Type, int House);
+        int Roof, int Deck, int Edge, int Lip, ushort Brick, Color Colour);
+    internal readonly record struct Sky(int X, int Z, int Top, int Bottom, float Water, Color Colour, int House);
 
+    // Grass takes the mean of its own near top, so the two cannot disagree; the rest
+    // comes from Palette. Reads the game: main thread only.
+    internal sealed class Colours
+    {
+        internal readonly GrassTop3D Grass = new();
+        internal Func<ushort, Texture2D> Sheet = LoadSheet; // replaced where there is no GraphicsDevice
+        private readonly Dictionary<(ushort Type, byte Paint), Color> known = new();
+        private Color? unloaded;
+        // Painted sheets asked for and not rendered yet.
+        private readonly HashSet<(ushort Type, byte Paint)> awaited = new();
+
+        internal Color Of(ushort type, byte paint = 0)
+        {
+            if (!GrassTop3D.IsGrass(type)) return Palette(type);
+            if (known.TryGetValue((type, paint), out Color colour)) return colour;
+            Texture2D sheet = Sheet(type), painted = null;
+            // Not loaded: forest grass, the same mean for every type, and ask again next time.
+            if (sheet == null) return unloaded ??= Grass.Mean(type, null);
+            if (paint != 0 && (painted = Grass.PaintedSheet(type, paint)) == null)
+            {
+                awaited.Add((type, paint));
+                return Of(type);
+            }
+            return known[(type, paint)] = Grass.Mean(type, sheet, paint, painted);
+        }
+
+        // Whether a painted sheet that was missing has arrived.
+        internal bool Arrived() => awaited.Count > 0
+            && awaited.RemoveWhere(wait => Grass.PaintedSheet(wait.Type, wait.Paint) != null) > 0;
+
+        private static Texture2D LoadSheet(ushort type)
+        {
+            try
+            {
+                if (TextureAssets.Tile[type] == null)
+                    return null;
+                if (!TextureAssets.Tile[type].IsLoaded)
+                    Main.instance?.LoadTiles(type);
+                return TextureAssets.Tile[type].IsLoaded ? TextureAssets.Tile[type].Value : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
+    // Everything but grass.
     internal static Color Palette(ushort type) => type switch
     {
-        TileID.Grass => new(96, 159, 65),
-        TileID.JungleGrass => new(47, 130, 47),
         TileID.SnowBlock or TileID.IceBlock => new(207, 230, 244),
         TileID.Sand or TileID.Sandstone => new(224, 200, 142),
-        TileID.CorruptGrass or TileID.Ebonstone or TileID.Ebonsand => new(102, 79, 140),
-        TileID.CrimsonGrass or TileID.Crimstone or TileID.Crimsand => new(155, 62, 64),
-        TileID.HallowedGrass or TileID.Pearlstone or TileID.Pearlsand => new(199, 160, 209),
+        TileID.Ebonstone or TileID.Ebonsand => new(102, 79, 140),
+        TileID.Crimstone or TileID.Crimsand => new(155, 62, 64),
+        TileID.Pearlstone or TileID.Pearlsand => new(199, 160, 209),
         TileID.Stone or TileID.GrayBrick => new(119, 119, 126),
         TileID.BlueDungeonBrick => new(69, 83, 139),
         TileID.PinkDungeonBrick => new(157, 91, 119),
@@ -41,8 +88,9 @@ internal static class HorizonGeometry3D
 
     // Only this snapshot stage reads Terraria state. The extra endpoint belongs
     // to the next page and gives both meshes identical boundary vertices.
-    internal sealed class Snapshot(int left, int right, int depth, int step) : IDisposable
+    internal sealed class Snapshot(int left, int right, int depth, int step, Colours colours = null) : IDisposable
     {
+        private readonly Colours colours = colours ?? new();
         internal readonly int Left = left, Right = right, Depth = depth, Step = step;
         internal readonly Column[] Columns = ArrayPool<Column>.Shared.Rent(Width + 1);
         internal readonly int[] Heights = ArrayPool<int>.Shared.Rent((Width + 1) * depth);
@@ -112,13 +160,15 @@ internal static class HorizonGeometry3D
             if (brick is TileID.BlueDungeonBrick or TileID.GreenDungeonBrick or TileID.PinkDungeonBrick)
                 _ = DungeonEntrance3D.At(x, roof, Depth);
             var d = DungeonEntrance3D.Horizon(x, Depth);
+            byte paint = GrassTop3D.IsGrass(material) ? Main.tile[x, ground].TileColor : (byte)0;
             // Detached construction (e.g. a sky bridge) has no continuous foundation.
             if (ground - roof > 32) roof = 0;
             bool ocean = Depth >= 60 && World3D.IsOceanBand(x, ground) &&
                 material is TileID.Sand or TileID.Ebonsand or TileID.Crimsand or TileID.Pearlsand;
             Columns[Next - Left] = new(ground, material, water, ocean,
                 d.Roof > 0 ? d.Roof : roof, d.Roof > 0 ? d.Deck : roof,
-                d.Roof > 0 ? d.Edge : World3D.RoomDepth / 2, d.Lip, d.Roof > 0 ? d.Brick : brick);
+                d.Roof > 0 ? d.Edge : World3D.RoomDepth / 2, d.Lip, d.Roof > 0 ? d.Brick : brick,
+                colours.Of(material, paint));
             for (int z = 0; z < Depth; z++)
                 Heights[(Next-Left)*Depth+z] = Height(Columns[Next-Left],x,z,Depth);
             if (Next++ >= Right || Depth < 60) return;
@@ -130,7 +180,7 @@ internal static class HorizonGeometry3D
                 {
                     var s = island.Horizon(x, z);
                     if (s.Bottom > s.Top)
-                        Islands.Add(new(x, z, s.Top, s.Bottom, s.Water, s.Material,
+                        Islands.Add(new(x, z, s.Top, s.Bottom, s.Water, colours.Of(s.Material),
                             island.IsHouse(x, island.HouseY0, z) ? island.HouseY0 : 0));
                 }
             }
@@ -286,9 +336,10 @@ internal static class HorizonGeometry3D
                     float dx = (s.HeightAt(r,z)-s.HeightAt(x,z))/(float)(r-x);
                     float dz = (s.HeightAt(x,t)-s.HeightAt(x,z))/(float)(t-z);
                     float up = 1f / MathF.Sqrt(1 + dx*dx + dz*dz);
-                    float grain = ((x*73 ^ z*151 ^ x*z*13) & 31) * .002f;
-                    float shade = .65f + (.36f + .06f*dx - .04f*dz)*up + grain;
-                    Color color = new(Palette(At(x).Material).ToVector3() * shade);
+                    float grain = ((x*73 ^ z*151 ^ x*z*13) & 31) * .002f - .031f;
+                    // Flat ground averages 1, like a near top: no step where they meet.
+                    float shade = .64f + (.36f + .06f*dx - .04f*dz)*up + grain;
+                    Color color = new(At(x).Colour.ToVector3() * shade);
                     // Terminate the extra page-edge vertex inside this cell.
                     // Its opposite edge is one segment, like the next coarse cell.
                     if (t - z > 4 && (x == s.Left || r == s.Right))
@@ -365,7 +416,7 @@ internal static class HorizonGeometry3D
             if (p.X % 4 != 0) continue;
             int start = m.I, back = Math.Min(p.Z+4,depth);
             int end = Math.Min(p.X+4,s.Right);
-            m.Box(p.X,end,p.Z,back,p.Top,p.Bottom,Palette(p.Type),true);
+            m.Box(p.X,end,p.Z,back,p.Top,p.Bottom,p.Colour,true);
             if (p.House > 0) m.Box(p.X,end,p.Z,back,p.House,p.Top,Palette(TileID.Sunplate));
             m.EndCells(start,p.X,end,Layer.Island);
         }

@@ -14,8 +14,11 @@ internal sealed class HorizonLod3D : IDisposable
 {
     internal readonly record struct Window(int Left, int Right, int Top, int Bottom)
     {
-        internal bool Outside(Strip s) => s.Right <= Left || s.Left >= Right ||
-            s.Bottom <= Top || s.Top >= Bottom;
+        // Judged by the strip's first column and row, which for water is its surface:
+        // Liquid3D draws a surface only when its own rows include it, so a lake deeper
+        // than the window's edge must not yield to a window that only reaches its bed.
+        internal bool Outside(Strip s) => s.Left < Left || s.Left >= Right ||
+            s.Top < Top || s.Top >= Bottom;
     }
 
     private sealed class Page(int x, int end) : IDisposable
@@ -52,6 +55,7 @@ internal sealed class HorizonLod3D : IDisposable
 
     private readonly Dictionary<int, Page> pages = new();
     private readonly Join west = new(), east = new();
+    internal readonly Colours Colours = new();
 
     // Match the staircase along the committed voxel edge, including relief
     // that the coarse surface sampler deliberately omits. No horizontal overlap.
@@ -62,7 +66,7 @@ internal sealed class HorizonLod3D : IDisposable
         private Mesh source;
 
         internal void Connect(Page p, int x, int tile, int d, Window near,
-            Dictionary<(int,int), Renderer3D.Chunk> chunks)
+            Dictionary<(int,int), Renderer3D.Chunk> chunks, Colours colours)
         {
             int stamp = 0, outside = tile == x ? x/16-1 : x/16;
             for (int y = near.Top; y < near.Bottom; y += 32)
@@ -91,7 +95,7 @@ internal sealed class HorizonLod3D : IDisposable
                     {
                         ushort type = (ushort)(chunk.Grid[i]-1);
                         if (Snapshot.Decoration(type) || World3D.IsTree(type)) continue;
-                        var color = new Color(Palette(type).ToVector3() * .72f);
+                        var color = new Color(colours.Of(type).ToVector3() * .72f);
                         // If the slope crosses the voxel top, split at the
                         // intersection instead of folding a quad over itself.
                         bool crosses = (a+y)*(b+y) < 0;
@@ -129,9 +133,9 @@ internal sealed class HorizonLod3D : IDisposable
         pages.TryGetValue(Align(Near.Left-1),out var l);
         pages.TryGetValue(Align(Near.Right),out var r);
         west.Connect(Near.Left > 0 && Ready(Align(Near.Left-1),device) ? l : null,
-            Near.Left,Near.Left,depth,Near,chunks);
+            Near.Left,Near.Left,depth,Near,chunks,Colours);
         east.Connect(Near.Right < width && Ready(Align(Near.Right),device) ? r : null,
-            Near.Right,Near.Right-1,depth,Near,chunks);
+            Near.Right,Near.Right-1,depth,Near,chunks,Colours);
     }
     private readonly List<int> evict = new();
     private readonly List<World3D.EditRegion> edits = new();
@@ -229,9 +233,11 @@ internal sealed class HorizonLod3D : IDisposable
         depth = d; lastX = px; version = World3D.Version;
         int first = Align(px - Radius), end = Math.Min(width, px + Radius + 1);
         evict.Clear();
+        bool repaint = Colours.Arrived();
         foreach (var p in pages.Values)
         {
             if (p.X < first || p.X >= end) { evict.Add(p.X); continue; }
+            if (repaint) { p.Generation++; p.Dirty = true; }
             foreach (var edit in edits)
                 if (edit.MinTx <= p.End && edit.MaxTx >= p.X)
                 {
@@ -280,7 +286,7 @@ internal sealed class HorizonLod3D : IDisposable
             }
             if (building == null) { Idle = true; return; }
             generation = building.Generation;
-            snapshot = new(building.X,building.End,depth,Tier(building.X,px));
+            snapshot = new(building.X,building.End,depth,Tier(building.X,px),Colours);
         }
         // Leave headroom for dispatch and coverage accounting.
         while (snapshot.Next <= snapshot.Right)

@@ -41,7 +41,7 @@ public static class CaveDepth3D
         if (f <= 1)
             return solid;
         if (!p.Ready)
-            Build(ref p, tx, ty, depth, surface, underworld, organic);
+            Load(ref p, tx, ty, depth, surface, underworld, organic);
         if (!p.Active)
             return solid;
         if (p.ChestZ != 0 && Math.Abs(z - p.ChestZ) <= 1)
@@ -93,6 +93,26 @@ public static class CaveDepth3D
             && (f <= p.Core || z >= p.S0 && z <= p.S1 || z >= p.T0 && z <= p.T1)))
             type = p.Host;
         return solid;
+    }
+
+    // Collision asks about the same few columns many times a tick, and a profile
+    // only depends on the original tiles: the last one built in each cell of a
+    // 64 x 64 window is kept. One cache per thread, so none is read half written.
+    [ThreadStatic] private static (long Key, Profile Profile)[] _cache;
+
+    private static void Load(ref Profile p, int tx, int ty, int depth, int surface, int underworld, bool organic)
+    {
+        _cache ??= new (long, Profile)[64 * 64];
+        ref var slot = ref _cache[(tx & 63) * 64 + (ty & 63)];
+        // Surface and underworld belong to the world, so the version covers them.
+        long key = (long)Natural3D.Version << 40 | (long)depth << 31 | (organic ? 1L << 30 : 0)
+            | (long)tx << 15 | (uint)ty;
+        if (slot.Key != key)
+        {
+            Build(ref p, tx, ty, depth, surface, underworld, organic);
+            slot = (key, p);
+        }
+        p = slot.Profile;
     }
 
     private static void Build(ref Profile p, int tx, int ty, int depth, int surface, int underworld, bool organic)

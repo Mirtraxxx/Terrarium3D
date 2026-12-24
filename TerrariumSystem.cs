@@ -349,6 +349,19 @@ namespace Terrarium3D
             || Main.instance == null
             || !Main.instance.IsActive;
 
+        // Vanilla walks with the inventory or an NPC's chat open, but not while text
+        // is typed or a full-screen page is up.
+        private static bool CanWalkWithUi()
+            => !Main.drawingPlayerChat && !Main.editSign && !Main.editChest && !Main.blockInput
+            && !Main.ingameOptionsWindow && !Main.inFancyUI && !Main.mapFullscreen
+            && !ModWindows3D.AnyOpen()
+            && Main.instance != null && Main.instance.IsActive;
+
+        // With a UI open the other keys belong to it (Alt favourites, Ctrl trashes, Shift moves stacks).
+        internal static KeyboardState WalkKeys(KeyboardState keys)
+            => new(Array.FindAll(keys.GetPressedKeys(),
+                k => k is Keys.W or Keys.A or Keys.S or Keys.D or Keys.Space));
+
         // K is Cheat Sheet's ToggleCheatSheetHotbar keybind; J is free.
         internal static Keys CameraKey()
             => ModLoader.TryGetMod("CheatSheet", out _) ? Keys.J : Keys.K;
@@ -486,17 +499,14 @@ namespace Terrarium3D
                 local.breath = local.breathMax;
             }
 
-            // UI open / window inactive: pause mouse-look capture. The only
-            // cursor is Terraria's own, which is where every UI reads the click.
-            if (IsUiOpen(local))
-            {
+            // Terraria skips this hook while it is paused (Autopause included), so
+            // with a UI open the world keeps running here; only the input changes.
+            // The one cursor is Terraria's own, which is where every UI reads the click.
+            bool uiOpen = IsUiOpen(local);
+            if (uiOpen)
                 _skipMouseRecenter = true;
-                // Vanilla still updates the hidden player: hold it where the 3D player stands.
-                Player.SyncToTerraria(local);
-                return;
-            }
-
-            KeyboardState keyboard = Keyboard.GetState();
+            KeyboardState keyboard = !CanWalkWithUi() && (uiOpen || Main.drawingPlayerChat) ? default
+                : uiOpen ? WalkKeys(Keyboard.GetState()) : Keyboard.GetState();
             float forwardInput = (keyboard.IsKeyDown(Keys.W) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.S) ? 1f : 0f);
             float rightInput = (keyboard.IsKeyDown(Keys.D) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.A) ? 1f : 0f);
             bool jump = keyboard.IsKeyDown(Keys.Space);
@@ -599,12 +609,15 @@ namespace Terrarium3D
                     Player.Pitch = Math.Clamp(Player.Pitch - ArrowLookRate * dt, -PitchLimit, PitchLimit);
             }
 
-            MouseState mouse = Mouse.GetState();
+            // A click with a UI open belongs to the UI, never to the world behind it.
+            MouseState mouse = !uiOpen ? Mouse.GetState()
+                : new MouseState(Main.screenWidth / 2, Main.screenHeight / 2, 0, ButtonState.Released,
+                    ButtonState.Released, ButtonState.Released, ButtonState.Released, ButtonState.Released);
             Vector2 lookDelta = Vector2.Zero;
             // Mouse look around the viewport center; skip recenter on the first
             // frame after enabling 3D or closing a UI so the camera never jumps.
             // Diorama mode keeps the free cursor for point-and-click aiming.
-            if (!DioramaMode)
+            if (!DioramaMode && !uiOpen)
             {
                 int cx = Main.screenWidth / 2;
                 int cy = Main.screenHeight / 2;

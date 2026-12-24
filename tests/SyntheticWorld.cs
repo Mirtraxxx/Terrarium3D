@@ -203,8 +203,8 @@ public static class SyntheticWorld
                 for (int y = g - h; y < g; y++) Set(x, y, TileID.Trees);
                 if (x % 22 == 3)
                 {
-                    Set(x + 1, g - 1, TileID.Trees);
-                    Set(x + 1, g - 2, TileID.Trees);
+                    Set(x + 1, g - 1, TileID.Trees, 22, 132);
+                    Set(x + 1, g - 2, TileID.Trees, 22, 132);
                 }
             }
             else if (roll < 4 && !Main.tile[x, g - 1].HasTile)

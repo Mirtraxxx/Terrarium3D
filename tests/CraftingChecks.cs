@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Input;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
@@ -273,6 +274,16 @@ internal static class CraftingChecks
             }
             float off = Vector2.Distance(player.Bottom, stand) / 16f;
             Checks.Assert(off < 0.01f, $"hidden player drifted {off:F1} tiles with the inventory open");
+
+            // Autopause off: Terraria still calls the hook, so the 3D world must run.
+            TerrariumSystem.Player.Position.Y += 3f;
+            float top = TerrariumSystem.Player.Position.Y;
+            for (int tick = 0; tick < 60; tick++)
+                system.PostUpdateEverything();
+            Checks.Assert(TerrariumSystem.Player.Position.Y < top - 2f, "the 3D world froze with the inventory open");
+            var keys = TerrariumSystem.WalkKeys(new KeyboardState(Keys.W, Keys.LeftAlt, Keys.LeftControl, Keys.Space));
+            Checks.Assert(keys.GetPressedKeys().Length == 2 && keys.IsKeyDown(Keys.W) && keys.IsKeyDown(Keys.Space),
+                "an inventory shortcut reached the 3D world");
         }
         finally { Main.playerInventory = false; }
     }

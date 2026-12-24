@@ -63,8 +63,12 @@ public static class Natural3D
     private static int _width, _height;
     private static readonly HashSet<int> _changed = new(); // cells that must be saved
 
+    // Changes whenever the original tiles do: anything computed from them is stale.
+    internal static int Version { get; private set; } = 1;
+
     public static void Reset()
     {
+        Version++;
         _tiles = null;
         _changed.Clear();
     }
@@ -90,6 +94,7 @@ public static class Natural3D
         _width = Main.maxTilesX;
         _height = Main.maxTilesY;
         _changed.Clear();
+        Version++;
         _tiles = new NaturalTile[_width * _height];
         for (int x = 0; x < _width; x++)
             for (int y = 0; y < _height; y++)
@@ -202,6 +207,7 @@ public static class Natural3D
             _tiles[cell] = n;
             _changed.Add(cell);
         }
+        Version++;
     }
 
     private static void SaveNames(TagCompound tag, string kind, Dictionary<ushort, string> names)

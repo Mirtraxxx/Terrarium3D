@@ -266,7 +266,7 @@ public static class FirstPersonChecks
         // Hit by it, through the game's own hook: the arrow points back the way it came.
         Deep(shot, Eye.Z, -8f);
         Player before = Main.player[Main.myPlayer];
-        var local = before ?? new Player { active = true, whoAmI = Main.myPlayer };
+        var local = new Player { active = true, whoAmI = Main.myPlayer };
         Main.player[Main.myPlayer] = local;
         var active = typeof(TerrariumSystem).GetProperty("Active3D", Any);
         object was = active.GetValue(null);

@@ -31,14 +31,19 @@ install: `-p:tML=<folder>\`.
 | dungeon-entrance | Depth-adaptive mirrored keeps (60?120), natural edge margins, six pillar rows, unsafe-wall pillar strips, unobstructed sky, stairs, shaft, center slices, bulk queries and persisted edits in all three brick colors |
 | old-man | all 40 Old Man identities stand on clear ground in both the original and colonnade fixtures, is back there when the player returns, and leaves after the curse |
 | king-slime | King Slime over terraced ground: never inside terrain, vanilla's leaps, sizes, slimes, teleport and despawn; the Eye still attacks and leaves at day |
+| skeletron | vanilla's 2D Skeletron fight against the 3D one with the player off HomeZ: summon from the Old Man, hover, spin, both hands' slams and swipes, Expert skulls, contact only at the right depth, the three 3D weapons, hands dying, death with `downedBoss3`, dawn, player death, Dungeon Guardian |
 | open-door | opening a door clears only the doorway; the walls beside it in depth stay, whichever way it swings |
 | mod-windows | an open, sliding-in or expanded-hotbar Cheat Sheet window counts as UI, so the mouse is released; a closed, closing, collapsed or deselected one does not, and standard 2D mode leaves every interface layer active with no `Terrarium3D: Scene` |
 | mesh-palms | palms are drawn with vanilla's frames, lean and crown, scattered over the depth, and an axe fells them where they are drawn |
 | tree-depth | every tile of a tree, palm, cactus, bamboo, cattail or vine shares one z across the sky row, chunk borders and slopes, and mining its footing redraws all of it |
+| grass-tops | the top of every vanilla grass type, plain and painted, is drawn close to the blade colour of that type's own sheet (read from the installed game), whatever zone the player is in |
+| daylight-props | far from the 2D viewport, plants, trunks, furniture, sprites and walls in open air get the ground's daylight and Blood Moon tint; indoors and sealed caves stay dim |
+| daylight-water | daylight dims and turns blue with water depth, on the bed, coral and sprites |
 | horizon-bounds | Clipped page vertices and indices at both world ends for depths 18, 60, 96 and 120, underground scheduling, and daylight in the chunk meshes: open ground, under a sky island, cliff faces and a few blocks deep, none indoors or in caves below the surface, refreshed by edits across a chunk border |
 | horizon-seam | Committed and retained chunks, missing and replacing jobs, all 16 chunk offsets and eight liquid offsets, shared 4/8 grid edge |
 | horizon-ocean | Fractional lake and ocean levels, exposed water runs and dry sandbars |
 | horizon-island, horizon-dungeon | Cloud underside, air gap, house, lake, vertical coverage and dungeon parapet height and color |
+| horizon-overlap | Coarse and detailed geometry never share a 16x32 chunk cell and no cell is left with neither: dungeon with a deep shaft from four viewpoints, sky islands from four heights, a house and a deep pit, settled and while chunks stream in |
 | horizon-cache | Warm allocations, edit locality, stale job rejection after teleport, depth change and disposal |
 | bench-horizon | Main-thread scheduler slices for cold fill, entry, teleport and edits. Reports median, p95, p99, worst, cached vertices and triangles. Excludes background time, sleep and GPU work. |
 | bench-walk | Paired 280-frame wide-world walk with the horizon disabled and enabled, followed by surface and cave walks and bombs |

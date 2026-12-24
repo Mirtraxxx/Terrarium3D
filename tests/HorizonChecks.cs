@@ -93,29 +93,30 @@ internal static class HorizonChecks
         Assert(renderer.Horizon.Samples == 0 && renderer.Horizon.Counts == default,"underground scheduled horizon");
     }
 
+    internal static void Stone(int left, int top, int right, int bottom, ushort type = TileID.Stone)
+    {
+        for (int x = left; x <= right; x++)
+        for (int y = top; y <= bottom; y++)
+        {
+            Tile t = Main.tile[x,y];
+            t.HasTile = true; t.TileType = type;
+        }
+    }
+
+    internal static void Air(int left, int top, int right, int bottom, ushort wall = WallID.None)
+    {
+        for (int x = left; x <= right; x++)
+        for (int y = top; y <= bottom; y++)
+        {
+            Tile t = Main.tile[x,y];
+            t.HasTile = false; t.LiquidAmount = 0; t.WallType = wall;
+        }
+    }
+
     // Unlit terrain, as far from the 2D viewport: the meshes show the outdoor
     // daylight, or the 0.35 floor (89) where none reaches.
     private static void TerrainDaylight()
     {
-        static void Stone(int left, int top, int right, int bottom)
-        {
-            for (int x = left; x <= right; x++)
-            for (int y = top; y <= bottom; y++)
-            {
-                Tile t = Main.tile[x,y];
-                t.HasTile = true; t.TileType = TileID.Stone;
-            }
-        }
-        static void Air(int left, int top, int right, int bottom, ushort wall = WallID.None)
-        {
-            for (int x = left; x <= right; x++)
-            for (int y = top; y <= bottom; y++)
-            {
-                Tile t = Main.tile[x,y];
-                t.HasTile = false; t.LiquidAmount = 0; t.WallType = wall;
-            }
-        }
-
         Wide();
         Air(1030,0,1125,107); Stone(1030,108,1125,129); // flat ground
         Stone(1038,30,1052,36);                         // sky island over it
@@ -229,7 +230,7 @@ internal static class HorizonChecks
                 int stride = layer == Layer.Ground ? 16 : 1;
                 for (int x = 768; x < 1344; x += stride)
                 {
-                    bool far = land.Draw(new(x,x+stride,100,101,layer,0,6),water);
+                    bool far = w.Outside(new(x,x+stride,100,101,layer,0,6));
                     for (int i = x; i < x+stride; i++)
                         Assert(far != (i >= w.Left && i < w.Right),"gap or overlap");
                 }
@@ -313,7 +314,7 @@ internal static class HorizonChecks
             Assert(s.Columns[center-s.Left].Ground > 90 && s.Islands.Count > 0,"air gap");
             var shell = m.Strips.First(v => v.Kind == Layer.Island && v.Left == center);
             Window near = new(900,1200,64,288);
-            Assert(near.Draw(shell,near) && shell.Bottom > shell.Top,"sky outside Y coverage");
+            Assert(near.Outside(shell) && shell.Bottom > shell.Top,"sky outside Y coverage");
             Assert(m.Vertices.Take(m.V).Any(v => v.Color == new Color(163,177,205)),"underside");
             Assert(center == 1000 ? m.Strips.Any(v => v.Kind == Layer.Lake) :
                 m.Vertices.Take(m.V).Any(v => v.Color == Palette(TileID.Sunplate)),"lake or house");
@@ -334,6 +335,185 @@ internal static class HorizonChecks
             Assert(m.Vertices.Take(m.V).Any(v => v.Color == Palette(TileID.BlueDungeonBrick) &&
                 v.Position.Y == -towers.Min(c => c.Roof)),"tower height or brick");
         }
+    }
+
+    // Coarse and detailed geometry never cover the same 16x32 chunk cell, and every
+    // piece of coarse geometry left out is covered by a detailed chunk.
+    internal static void Overlap()
+    {
+        int bad = 0;
+        // The shaft runs below the chunk window, so its columns never probe a near ground.
+        Dungeon();
+        bad += Scenes(330,149,("dungeon from above",130,100),("dungeon from outside",142,149),
+            ("dungeon doorway",110,149),("inside the dungeon",96,149));
+        Heights();
+        bad += Scenes(590,62,("standing on the island",800,62),("flying beside it",726,74),
+            ("flying above it",800,16),("below it, looking up",800,215),("by a house",780,328),
+            ("over a deep pit",842,328));
+        Assert(bad == 0,"coarse horizon and detailed chunks disagree about who draws");
+
+        static void Dungeon()
+        {
+            Wide();
+            RendererChecks.Fresh();
+            DungeonEntranceChecks.Build(TileID.GreenDungeonBrick,WallID.GreenDungeonUnsafe);
+            Main.rockLayer = 295;
+            for (int x = 91; x <= 99; x++)
+            for (int y = 182; y < SyntheticWorld.Height; y++)
+            {
+                SyntheticWorld.Clear(x,y);
+                SyntheticWorld.Wall(x,y,WallID.GreenDungeonUnsafe);
+                if (x is 91 or 99) SyntheticWorld.Set(x,y,TileID.GreenDungeonBrick);
+            }
+            World3D.Reset(); SkyIsland3D.EnsureBuilt();
+        }
+    }
+
+    // Each view once settled, then the first one again while its chunks arrive after
+    // a sideways jump that keeps the horizon pages.
+    private static int Scenes(int fromX, int fromY, params (string Name, int X, int Y)[] views)
+    {
+        int bad = 0;
+        foreach (var (name, x, y) in views)
+        {
+            using var renderer = RendererChecks.NewRenderer();
+            var view = RendererChecks.View(x,y,false);
+            RendererChecks.Settle(renderer,view);
+            Pages(renderer,view);
+            var (overlap,gap) = Covered(renderer);
+            Console.WriteLine($"  {name,-24} overlap {overlap,7}  gap {gap,7}");
+            bad += overlap + gap;
+        }
+        foreach (var (name, x, y) in new[] { views[0], views[^1] })
+        {
+            using var renderer = RendererChecks.NewRenderer();
+            var from = RendererChecks.View(fromX,fromY,false);
+            RendererChecks.Settle(renderer,from);
+            Pages(renderer,from);
+            int overlap = 0, gap = 0, frames = 0;
+            var clock = Stopwatch.StartNew();
+            do
+            {
+                Assert(clock.Elapsed.TotalSeconds < 120,"streaming never finished");
+                renderer.UpdateChunks(null,RendererChecks.View(x,y,false));
+                var (o,g) = Covered(renderer);
+                overlap = Math.Max(overlap,o); gap = Math.Max(gap,g); frames++;
+                Thread.Sleep(1);
+            }
+            while (renderer.PendingChunks > 0);
+            Console.WriteLine($"  {"streaming " + name,-34} overlap {overlap,7}  gap {gap,7}  (worst of {frames} frames)");
+            bad += overlap + gap;
+        }
+        return bad;
+    }
+
+    private static void Pages(Renderer3D renderer, Renderer3D.ChunkView view)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!renderer.Horizon.Idle)
+        {
+            Assert(clock.Elapsed.TotalSeconds < 30,"horizon never settled");
+            renderer.UpdateChunks(null,view);
+            Thread.Sleep(1);
+        }
+    }
+
+    // Ground far enough below the sky that the chunk window cannot hold both.
+    private static void Heights()
+    {
+        Headless.Init();
+        Main.maxTilesX = 1600;
+        Main.maxTilesY = 600;
+        Main.worldSurface = 380;
+        Main.rockLayer = 420;
+        Main.spawnTileY = 330;
+        Main.worldID = 13579;
+        Main.dungeonX = 0;
+        Main.tile = Headless.NewTilemap(Main.maxTilesX,Main.maxTilesY);
+        static void Fill(int x0, int y0, int x1, int y1, ushort type)
+        {
+            for (int x = x0; x <= x1; x++)
+            for (int y = y0; y <= y1; y++)
+            {
+                Tile t = Main.tile[x,y]; t.HasTile = true; t.TileType = type;
+            }
+        }
+        for (int x = 0; x < Main.maxTilesX; x++)
+        {
+            int top = 330 + (int)(4*Math.Sin(x*.04));
+            if (x is >= 840 and <= 844) continue; // chasm open to the bottom of the world
+            Fill(x,top,x,top,TileID.Grass);
+            Fill(x,top+1,x,Main.maxTilesY-1,TileID.Dirt);
+        }
+        Fill(770,310,790,333,TileID.GrayBrick);          // house across a band border
+        Fill(755,230,759,333,TileID.LivingWood);         // living tree
+        foreach (var (center,half,top) in new[] { (800,34,66), (884,9,44), (700,20,90) })
+        {
+            Fill(center-half,top,center+half,top,TileID.Grass);
+            Fill(center-half+2,top+1,center+half-2,top+6,TileID.Dirt);
+            Fill(center-half+4,top+7,center+half-4,top+11,TileID.Cloud);
+        }
+        for (int x = 790; x <= 810; x++)                  // lake
+        for (int y = 66; y <= 69; y++)
+        {
+            Tile t = Main.tile[x,y]; t.HasTile = false; t.LiquidAmount = 255;
+        }
+        for (int x = 814; x <= 828; x++)                  // sky house
+        for (int y = 56; y <= 65; y++)
+        {
+            var t = Main.tile[x,y]; t.WallType = WallID.DiscWall;
+            if (y == 56 || x is 814 or 828) { t.HasTile = true; t.TileType = TileID.Sunplate; }
+        }
+        World3D.Reset();
+        SkyIsland3D.EnsureBuilt();
+        Assert(SkyIsland3D.HorizonIslands.Count == 3,$"fixture islands: {SkyIsland3D.HorizonIslands.Count}");
+    }
+
+    // Samples every solid coarse triangle against the chunk cells drawn in detail.
+    private static (int Overlap, int Gap) Covered(Renderer3D renderer)
+    {
+        var cells = renderer.Chunks.Where(c => c.HasMesh).Select(c => (c.ChunkX,c.YBand)).ToHashSet();
+        var samples = new Vector3[] { new(1/3f), new(.9f,.05f,.05f), new(.05f,.9f,.05f), new(.05f,.05f,.9f) };
+        int overlap = 0, gap = 0;
+        // A sample on a cell border touches both cells.
+        static (int,int) Span(float at, int size)
+        {
+            float c = at / size;
+            return MathF.Abs(c - MathF.Round(c)) * size < .001f
+                ? ((int)MathF.Round(c)-1,(int)MathF.Round(c)) : ((int)MathF.Floor(c),(int)MathF.Floor(c));
+        }
+        void Triangle(Vector3 a, Vector3 b, Vector3 c, bool shown)
+        {
+            if (Vector3.Cross(b-a,c-a).LengthSquared() < .001f) return;
+            foreach (var w in samples)
+            {
+                var p = a*w.X + b*w.Y + c*w.Z;
+                var (x0,x1) = Span(p.X,16);
+                var (y0,y1) = Span(-p.Y,32);
+                bool all = true, any = false;
+                for (int x = x0; x <= x1; x++)
+                for (int y = y0; y <= y1; y++)
+                {
+                    bool drawn = cells.Contains((x,y));
+                    all &= drawn; any |= drawn;
+                }
+                if (shown && all) overlap++;
+                if (!shown && !any) gap++;
+            }
+        }
+        var lod = renderer.Horizon;
+        foreach (var mesh in lod.Meshes)
+        foreach (var strip in mesh.Strips)
+        {
+            if (strip.Kind is Layer.Water or Layer.Lake) continue;
+            bool shown = lod.Shows(strip,default);
+            for (int i = strip.Start; i < strip.Start+strip.Count; i += 3)
+                Triangle(mesh.Vertices[mesh.Indices[i]].Position,mesh.Vertices[mesh.Indices[i+1]].Position,
+                    mesh.Vertices[mesh.Indices[i+2]].Position,shown);
+        }
+        var join = lod.JoinVertices.ToArray();
+        for (int i = 0; i < join.Length; i += 3) Triangle(join[i],join[i+1],join[i+2],true);
+        return (overlap,gap);
     }
 
     private static Window View(int px) => new((px-180)/16*16,((px+180)/16+1)*16,0,224);

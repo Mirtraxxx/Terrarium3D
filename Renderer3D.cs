@@ -3386,7 +3386,7 @@ namespace Terrarium3D
                         _propEffect.World = Minecart3D.IsRiding
                             ? PlayerBillboard3D.CartWorld(feet, CartOrigin(player), Minecart3D.SlopePitch)
                             : Mount3D.BillboardWorld(player);
-                        DrawSprite(gd, frame, frame.Bounds, right, feet.X, feet.Y - PlayerBillboard3D.BottomOffset,
+                        DrawSprite(gd, frame, frame.Bounds, PlayerBillboard3D.Right, feet.X, feet.Y - PlayerBillboard3D.BottomOffset,
                             PlayerBillboard3D.Scale, EntityLight((int)feet.X, (int)-(feet.Y + 0.5f), PropFloor), false, feet.Z);
                     }
                     finally { _propEffect.World = world; }

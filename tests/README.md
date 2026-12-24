@@ -15,6 +15,7 @@ install: `-p:tML=<folder>\`.
 | check | proves |
 | --- | --- |
 | avatar-facing | Chase and diorama directions, yaw wraparound and facing hysteresis |
+| avatar-plane | Third-person sprite plane at 45, 60, 80 degrees and the set limit: shown width, no snap, no flip-flop round an orbit |
 | avatar-walk | Equal X, Z and diagonal cadence, standing, apex, landing and riding |
 | avatar-wings | Simulated wing frames, fuel preservation and continuously animated wings |
 | avatar-items | Swing phases, torch hold, ranged aim, hidden items, drill and swaps |

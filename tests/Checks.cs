@@ -65,6 +65,7 @@ public static class Checks
         ("fast-collision", MovementChecks.FastMovementCollides),
         ("frame-rate", MovementChecks.FrameRateIndependent),
         ("avatar-facing", PlayerBillboardChecks.Direction),
+        ("avatar-plane", PlayerBillboardChecks.Plane),
         ("avatar-walk", PlayerBillboardChecks.Walk),
         ("avatar-wings", PlayerBillboardChecks.Wings),
         ("avatar-items", PlayerBillboardChecks.Items),

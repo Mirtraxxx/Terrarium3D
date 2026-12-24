@@ -19,7 +19,7 @@ namespace Terrarium3D
         // Rim: sides and undersides are dirt, with grass along the edges that meet open
         // air or grass round a corner, as the 2D game outlines a block.
         internal enum Look : byte { Skin, Rim }
-        internal const Look DefaultLook = Look.Rim;
+        internal const Look DefaultLook = Look.Skin;
         internal Look Style = DefaultLook; // previews and checks switch it before the first mesh
 
         // What a neighbour is, beside the occluder bit (1) the mesher keeps per voxel.

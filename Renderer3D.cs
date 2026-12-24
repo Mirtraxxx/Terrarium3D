@@ -1180,8 +1180,9 @@ namespace Terrarium3D
             _lightOrigin = view.LightOrigin;
             _lastDepth = depth;
             _lastRoomDepth = World3D.RoomDepth;
+            // Vanilla's light of every torch on screen.
             _placedTorchLights.Clear();
-            World3D.CollectNearbyLightProps(px, py, 12, _placedTorchLights);
+            World3D.CollectNearbyLightProps(px, py, ViewRadiusX, _placedTorchLights);
 
             int minChunkX = FloorDiv(px - ViewRadiusX, ChunkWidth);
             int maxChunkX = FloorDiv(px + ViewRadiusX, ChunkWidth);
@@ -1809,9 +1810,12 @@ namespace Terrarium3D
                 new Vector3(chunk.Core.Right + 10, -chunk.Core.Top + 10, depth + 10));
             mesh.LightOrigin = _lightOrigin;
             mesh.HoldingLight = _holdingLight && box.Contains(_lightOrigin) != ContainmentType.Disjoint;
-            foreach (Vector3 light in _placedTorchLights)
-                if (box.Contains(light) != ContainmentType.Disjoint)
-                    mesh.PlacedLights.Add(light);
+            // Around the chunk, not around the player: a mesh built from afar is kept on arrival.
+            _placedTorchLights.Clear();
+            World3D.CollectNearbyLightProps(chunk.Core.Center.X, chunk.Core.Center.Y,
+                chunk.Core.Width + chunk.Core.Height + 20, _placedTorchLights);
+            _placedTorchLights.RemoveAll(light => box.Contains(light) == ContainmentType.Disjoint);
+            mesh.PlacedLights.AddRange(_placedTorchLights);
 
             if (mesh.Grid.Length != chunk.Grid.Length)
                 mesh.Grid = new ushort[chunk.Grid.Length];

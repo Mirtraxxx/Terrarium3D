@@ -139,6 +139,37 @@ public static class RendererChecks
         Checks.Assert(total > 100_000 && beyond > 1000, $"too little geometry checked ({total}, {beyond} deep cave faces)");
     }
 
+    // A torch in depth lights its chunk the same whether the player stood beside it or far
+    // away when the chunk was built: nothing relights it on the way back.
+    public static void MeshTorches()
+    {
+        Fresh();
+        int x = -1, y = 0, z = World3D.HomeZ + 6;
+        for (int ty = 180; ty < 240 && x < 0; ty++)
+            for (int tx = 60; tx < 180; tx++)
+                if (!World3D.IsSolid(tx, ty, z) && World3D.IsSolid(tx, ty + 1, z))
+                {
+                    (x, y) = (tx, ty);
+                    break;
+                }
+        Checks.Assert(x > 0 && World3D.PlaceProp(x, y, z, TileID.Torches), "no place for a torch");
+        // Vanilla's own light is out of the picture.
+        using var unlit = new MonoMod.RuntimeDetour.Hook(typeof(Lighting).GetMethod("GetColor", new[] { typeof(int), typeof(int) }),
+            new Func<Func<int, int, Color>, int, int, Color>((_, _, _) => Color.Black));
+        VertexPositionColorTexture[] Built(int playerX)
+        {
+            var renderer = NewRenderer();
+            Settle(renderer, View(playerX, y, true));
+            var chunk = renderer.Chunks.Single(c => c.Core.Contains(x, y));
+            return chunk.Ranges.Where(r => r.Layer == Layer.Opaque)
+                .SelectMany(r => chunk.CpuVertices.Skip(r.Start).Take(r.Count)).ToArray();
+        }
+        var beside = Built(x);
+        var away = Built(x + 60);
+        Checks.Assert(beside.Any(v => v.Color.R > v.Color.B + 60), "the torch does not light its blocks");
+        Checks.Assert(beside.SequenceEqual(away), "the torch is out when the chunk is built from afar");
+    }
+
     // The cave background picture never hangs in the middle of a cave, hiding what is behind it.
     public static void MeshBackdrop()
     {

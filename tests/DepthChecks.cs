@@ -280,6 +280,45 @@ public static class DepthChecks
         }
     }
 
+    public static void CabinWalls()
+    {
+        SyntheticWorld.Build();
+        SyntheticWorld.Fill(80, 175, 130, 215, TileID.Stone);
+        SyntheticWorld.Room(90, 180, 110, 190, TileID.WoodBlock, WallID.Planked);
+        for (int x = 91; x <= 101; x++)
+            SyntheticWorld.Set(x, 185, TileID.Platforms);
+        for (int i = 0; i < 4; i++)
+            SyntheticWorld.Set(104 + i % 2, 188 + i / 2, TileID.Containers, i % 2 * 18, i / 2 * 18);
+        for (int i = 0; i < 9; i++) // holes in the wall, one of them across the platforms
+        {
+            SyntheticWorld.Wall(97 + i % 3, 184 + i / 3, 0);
+            SyntheticWorld.Wall(106 + i % 3, 181 + i / 3, 0);
+        }
+        // A cave with a platform across it.
+        for (int x = 85; x <= 120; x++)
+            for (int y = 198; y <= 210; y++)
+                SyntheticWorld.Clear(x, y);
+        for (int x = 85; x <= 120; x++)
+            SyntheticWorld.Set(x, 204, TileID.Platforms);
+        World3D.Reset();
+        for (int z = 0; z < World3D.Depth; z++)
+        {
+            bool inside = z > World3D.RoomZMin && z < World3D.RoomZMax;
+            for (int x = 91; x <= 109; x++)
+                for (int y = 181; y <= 189; y++)
+                {
+                    bool solid = World3D.TryGetTileType(x, y, z, out ushort type);
+                    if (z < World3D.RoomZMin || z > World3D.RoomZMax)
+                        Checks.Assert(solid && type == TileID.WoodBlock && !World3D.IsPlatform(x, y, z), $"cabin open or patched at {x},{y},{z}: {(solid ? type : -1)}");
+                    else if (inside)
+                        Checks.Assert(!solid && World3D.IsPlatform(x, y, z) == (y == 185 && x <= 101), $"cabin room changed at {x},{y},{z}");
+                }
+        }
+        int home = World3D.HomeZ, last = World3D.Depth - 1;
+        Checks.Assert(World3D.IsPlatform(100, 204, home + 3) && !World3D.IsPlatform(100, 204, last) && !World3D.IsPlatform(100, 204, 0),
+            "the cave's platform runs through the rock behind the cave");
+    }
+
     public static void Chests()
     {
         Build();

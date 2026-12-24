@@ -26,6 +26,7 @@ install: `-p:tML=<folder>\`.
 | edit-log | craters and single edits are one `TryGetEditsSince` region; every changed voxel is within it plus the `Influence` constants; `Reset` returns false |
 | packaging | `build.txt` keeps `tests/` out of the mod |
 | bench-fill, bench-crater | ms, reference and current |
+| mesh-torches | a torch off the middle layer lights the blocks around it whether the mesh was built with the player beside it or far away |
 | mesh-backdrop | the cave background picture is only ever on the glass, never inside a cave |
 | mesh-faces | every open block face near the crimson chasm is meshed exactly once at every depth (no holes in cave walls) |
 | mesh-bomb | a crater shows in the same frame, rebuilds only chunks around it, and ends equal to a fresh build |
@@ -89,6 +90,7 @@ install: `-p:tML=<folder>\`.
 | shot-following | a Desert Djinn's curse and a dandelion seed drift after a player 6 layers deeper as they do after one 6 tiles to the side |
 | depth-rules | against today's rules on three rocks: HomeZ ±1 identical, ore never above today and under 16x the 2D tiles, nothing opened next to liquid or through the glass, no more floating blocks, grass on every open jungle mud face, single queries equal to filled regions |
 | depth-edits | dig from the middle into a deep cave, build a room off the middle with torch and chest, edit and flood the middle beside it, save and reload: only the edited voxels differ, and no load order changes that |
+| cabin-walls | a buried cabin is closed in depth by its own wood everywhere: behind platforms, furniture and the holes vanilla leaves in its wall; a cave platform ends where its cave does |
 | depth-chests | the world's cave chests sit 6+ layers off the middle in a niche, can be walked to and right-clicked open on any of their tiles with their items; chests put down by someone stay on the middle, also after a reload |
 | depth-spread | vanilla's GERunner, random and grass spread and Convert: stripes go through every layer, later spread works outwards from the middle with a ragged front, purification cleans the depth, mined shafts leave no clean strip, placed evil blocks and mining stay on the middle, shape unchanged, save/load, old Hardmode saves catch up |
 | walker-doors | a zombie opens a closed door during a blood moon and only knocks otherwise, and opens a tall gate the same way; a Guide opens it at night and shuts it behind them |

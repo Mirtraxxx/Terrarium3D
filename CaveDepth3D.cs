@@ -142,7 +142,7 @@ public static class CaveDepth3D
         Pillar(ref p, tx, home);
         if (rock && p.PillarLo != NoLo)
             p.Rock = p.Ore != 0 ? p.Host : t.TileType;
-        if (NearBuiltOrLiquid(tx, ty))
+        if (NearBuiltOrLiquid(tx, ty) || World3D.IsRoomWallTile(tx, ty))
             return;
 
         Biome biome = BiomeOf(t, p.Host);

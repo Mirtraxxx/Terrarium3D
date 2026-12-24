@@ -303,11 +303,51 @@ public static class RefWorld3D
     {
         if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
             return false;
-        NaturalTile t = Natural3D.At(tx, ty);
-        if (t.WallType == WallID.None)
-            return false;
-        return IsConstructedRoomWall(t.WallType) || (Main.wallHouse[t.WallType] && ty >= (int)Main.worldSurface);
+        return RoomWallOf(tx, ty) != WallID.None;
     }
+
+    // The wall of the room this tile is in, or None. Buried cabins are born with holes in
+    // their wall: open air that sees the room's wall on two sides still belongs to it.
+    private static ushort RoomWallOf(int tx, int ty)
+    {
+        NaturalTile t = Natural3D.At(tx, ty);
+        if (t.WallType != WallID.None)
+            return IsConstructedRoomWall(t.WallType) || (Main.wallHouse[t.WallType] && ty >= (int)Main.worldSurface)
+                ? t.WallType : WallID.None;
+        if (ty < (int)Main.worldSurface || ty >= UnderworldY || IsSolidPlane(tx, ty))
+            return WallID.None;
+        int sides = 0;
+        for (int i = 0; i < 4; i++)
+            for (int d = 1; d <= 8; d++)
+            {
+                int x = tx + (i == 0 ? d : i == 1 ? -d : 0), y = ty + (i == 2 ? d : i == 3 ? -d : 0);
+                if (x < 0 || x >= Main.maxTilesX || y < 0 || y >= Main.maxTilesY || IsSolidPlane(x, y))
+                    break;
+                ushort wall = Natural3D.At(x, y).WallType;
+                if (wall == WallID.None)
+                    continue;
+                if ((IsConstructedRoomWall(wall) || Main.wallHouse[wall]) && ++sides == 2)
+                    return wall;
+                break;
+            }
+        return WallID.None;
+    }
+
+    // The block a room's wall is made of.
+    private static ushort RoomWallBlock(ushort wall) => wall switch
+    {
+        WallID.Wood or WallID.Planked => TileID.WoodBlock,
+        WallID.BorealWood => TileID.BorealWood,
+        WallID.RichMaogany => TileID.RichMahogany,
+        WallID.PalmWood => TileID.PalmWood,
+        WallID.Ebonwood => TileID.Ebonwood,
+        WallID.Shadewood => TileID.Shadewood,
+        WallID.Pearlwood => TileID.Pearlwood,
+        WallID.GrayBrick => TileID.GrayBrick,
+        WallID.RedBrick => TileID.RedBrick,
+        WallID.SandstoneBrick => TileID.SandstoneBrick,
+        _ => TileID.Stone,
+    };
 
     public static bool IsLivingWall(ushort wallType)
         => wallType is WallID.LivingWood or WallID.LivingWoodUnsafe or WallID.LivingLeaf;
@@ -500,6 +540,7 @@ public static class RefWorld3D
                 return true;
             }
         }
+        flankType = RoomWallBlock(RoomWallOf(tx, ty));
         return true;
     }
 
@@ -1279,7 +1320,9 @@ public static class RefWorld3D
         // hollow air gap under every terrace. Non-solid clutter that fills
         // nothing still returns false below, as before.
         bool inRimHill = ty < (int)Main.worldSurface + 2 && !IsSkyZone(tx, ty) && GetValleyRimRaise(tx, z) > 0;
-        if (!t.HasTile || (inRimHill && IsNonSolidForRimHill(t)) || (Math.Abs(z - HomeZ) >= 2 && IsReplaceableSurfaceClutter(t)))
+        bool asAir = !t.HasTile || (inRimHill && IsNonSolidForRimHill(t)) || (Math.Abs(z - HomeZ) >= 2 && IsReplaceableSurfaceClutter(t));
+        bool furnished = !asAir && t.TileType != TileID.OpenDoor && !IsSolidPlane(tx, ty) && !IsOceanColumn(tx, ty);
+        if (asAir || furnished)
         {
             // Sky zone: no valley rim / mounds / cavern envelope / organic
             // fill. Skyware (DiscWall) air seals only the house's own
@@ -1437,6 +1480,8 @@ public static class RefWorld3D
                     }
                 }
             }
+            if (furnished)
+                return false;
             // Surface natural valley rim hills (Depth >= 60): raise the surface
             // smoothly toward the z edges instead of a floating plank cut-off.
             if (ty < (int)Main.worldSurface + 2 && !IsSkyZone(tx, ty))
@@ -1932,7 +1977,8 @@ public static class RefWorld3D
             && type < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[type]
             && IsTreeHollow(tx, ty) && OutsideTrunk(tx, ty, z))
             return false;
-        if (type < Main.tileSolidTop.Length && Main.tileSolidTop[type])
+        if (type < Main.tileSolidTop.Length && Main.tileSolidTop[type]
+            && !TryGetTileType(tx, ty, z, out _)) // sealed: rock or a room's wall, past the platform's end
         {
             tileType = type;
             return true;

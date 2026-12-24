@@ -51,7 +51,7 @@ public static class RendererChecks
     }
 
     internal static Renderer3D.ChunkView View(float x, int y, bool underground)
-        => new((int)x, y, new Vector3(x, -y, World3D.HomeZ), false, underground, null, null);
+        => new((int)x, y, new Vector3(x, -y, World3D.HomeZ), false, underground, null);
 
     internal static Renderer3D NewRenderer()
     {
@@ -251,6 +251,103 @@ public static class RendererChecks
             Checks.Assert(!Main.tile[x, cut].HasTile, $"palm {x} cannot be chopped where it is drawn");
         }
         Checks.Assert(layers.Count > palms.Count / 2, $"{palms.Count} palms share {layers.Count} layers");
+    }
+
+    // Every tree type, with its sheets loaded, is built from vanilla's pixels: no flat
+    // colour geometry, a crown on the top tile and a branch sheet on every branch tile.
+    public static void MeshTrees()
+    {
+        Fresh();
+        const int ground = 100, tall = 8, top = ground - tall;
+        var trees = new List<(int X, ushort Tree, ushort Soil)>();
+        foreach (ushort soil in new[] { TileID.Grass, TileID.JungleGrass, TileID.SnowBlock, TileID.CorruptGrass,
+            TileID.CrimsonGrass, TileID.HallowedGrass, TileID.MushroomGrass })
+            trees.Add((0, TileID.Trees, soil));
+        for (ushort gem = TileID.TreeTopaz; gem <= TileID.TreeAmber; gem++)
+            trees.Add((0, gem, TileID.Stone));
+        trees.AddRange(new[] { (0, TileID.VanityTreeSakura, TileID.Grass), (0, TileID.VanityTreeYellowWillow, TileID.Grass),
+            (0, TileID.TreeAsh, TileID.AshGrass), (0, TileID.PalmTree, TileID.Sand),
+            (0, TileID.MushroomTrees, TileID.MushroomGrass), (0, TileID.Cactus, TileID.Sand) });
+        bool Branched(ushort tree) => tree is not (TileID.PalmTree or TileID.MushroomTrees or TileID.Cactus);
+
+        for (int x = 10; x <= 20 + 8 * trees.Count; x++)
+        {
+            for (int y = 60; y < ground; y++)
+                SyntheticWorld.Clear(x, y);
+            SyntheticWorld.Fill(x, ground, x, ground + 10, TileID.Stone);
+        }
+        for (int i = 0; i < trees.Count; i++)
+        {
+            var (_, tree, soil) = trees[i];
+            int x = 16 + 8 * i;
+            trees[i] = (x, tree, soil);
+            SyntheticWorld.Fill(x - 3, ground, x + 3, ground + 2, soil);
+            for (int y = top; y < ground; y++)
+                SyntheticWorld.Set(x, y, tree);
+            if (tree == TileID.PalmTree)
+                SyntheticWorld.Set(x, top, tree, 88);
+            else if (tree == TileID.MushroomTrees)
+                SyntheticWorld.Set(x, top, tree, 36);
+            else if (Branched(tree))
+            {
+                SyntheticWorld.Set(x, top, tree, 22, 198);
+                SyntheticWorld.Set(x - 1, top + 3, tree, 44, 220);
+                SyntheticWorld.Set(x + 1, top + 4, tree, 66, 242);
+            }
+        }
+
+        // One fake sheet per style, large enough for the widest and tallest frame.
+        var previousTops = (Asset<Texture2D>[])TextureAssets.TreeTop.Clone();
+        var previousBranches = (Asset<Texture2D>[])TextureAssets.TreeBranch.Clone();
+        var previousCap = TextureAssets.ShroomCap;
+        Asset<Texture2D> Sheet(int width, int height)
+        {
+            var asset = (Asset<Texture2D>)Activator.CreateInstance(typeof(Asset<Texture2D>), Any, null, new object[] { "tree" }, null);
+            typeof(Asset<Texture2D>).GetField("ownValue", Any).SetValue(asset, FakeTexture(width, height));
+            typeof(Asset<Texture2D>).GetProperty("State").GetSetMethod(true).Invoke(asset, new object[] { AssetState.Loaded });
+            return asset;
+        }
+        try
+        {
+            for (int i = 0; i < TextureAssets.TreeTop.Length; i++)
+                TextureAssets.TreeTop[i] = Sheet(2400, 700);
+            for (int i = 0; i < TextureAssets.TreeBranch.Length; i++)
+                TextureAssets.TreeBranch[i] = Sheet(84, 800);
+            TextureAssets.ShroomCap = Sheet(186, 130);
+            var renderer = NewRenderer();
+            var tiles = (Dictionary<ushort, Texture2D>)typeof(Renderer3D).GetField("_tileTextures", Any).GetValue(renderer);
+            tiles[TileID.Trees] = FakeTexture(1408, 1064);
+            Settle(renderer, View(70, 95, false));
+            Settle(renderer, View(150, 95, false));
+
+            var topSheets = TextureAssets.TreeTop.Append(TextureAssets.ShroomCap).Select(a => a.Value).ToHashSet();
+            var branchSheets = TextureAssets.TreeBranch.Select(a => a.Value).ToHashSet();
+            foreach (var (x, tree, soil) in trees)
+            {
+                string name = $"{TileID.Search.GetName(tree)} on {TileID.Search.GetName(soil)}";
+                int flat = 0, crown = 0, branches = 0;
+                foreach (var chunk in renderer.Chunks)
+                    foreach (var range in chunk.Ranges)
+                        for (int i = range.Start; i < range.Start + range.Count; i++)
+                        {
+                            Vector3 p = chunk.CpuVertices[i].Position;
+                            if (Math.Abs(p.X - x - 0.5f) > 3.9f || p.Y < -ground + 0.01f || p.Y > -top + 8)
+                                continue;
+                            if (range.Layer == Layer.Models) flat++;
+                            else if (range.Layer == Layer.TreeTop && range.Texture != null && topSheets.Contains(range.Texture)) crown++;
+                            else if (range.Layer == Layer.TreeTop && range.Texture != null && branchSheets.Contains(range.Texture)) branches++;
+                        }
+                Checks.Assert(flat == 0, $"{name}: {flat} untextured vertices");
+                Checks.Assert(tree == TileID.Cactus || crown > 0, $"{name}: no crown from its sheet");
+                Checks.Assert(!Branched(tree) || branches > 0, $"{name}: no branch from its sheet");
+            }
+        }
+        finally
+        {
+            previousTops.CopyTo(TextureAssets.TreeTop, 0);
+            previousBranches.CopyTo(TextureAssets.TreeBranch, 0);
+            TextureAssets.ShroomCap = previousCap;
+        }
     }
 
     // A station off HomeZ is one override plus a Crafting3D record. It is drawn as the

@@ -22,7 +22,7 @@ public static partial class Enemy3D
 
     // Mechdusa is one figure built in X/Y: it stays vanilla's.
     internal static bool IsSwungBoss(NPC npc)
-        => npc.type is NPCID.DukeFishron or NPCID.QueenSlimeBoss or NPCID.HallowBoss || IsCultistPart(npc) || IsPlanteraPart(npc) || IsGolemPart(npc)
+        => npc.type is NPCID.DukeFishron or NPCID.QueenSlimeBoss or NPCID.HallowBoss || IsCultistPart(npc) || IsPlanteraPart(npc) || IsGolemPart(npc) || IsMoonPart(npc)
             || (IsTwin(npc) || IsPrimeArm(npc) || npc.type == NPCID.SkeletronPrime) && !NPC.IsMechQueenUp;
 
     private static bool _aims; // what is shot now flies at the player, not along the plane
@@ -32,6 +32,11 @@ public static partial class Enemy3D
         InitQueenBee(ref s, npc, player);
         if (IsPrimeArm(npc) && States[(int)npc.ai[1]].Active)
             s.Pos.Z = States[(int)npc.ai[1]].Pos.Z;
+        if (npc.type == NPCID.MoonLordCore)
+        {
+            s.Pos.Z = StandOff(ref s).Z;
+            s.Yaw = s.BossPhase > 0 ? 0f : MathF.PI;
+        }
         if (!npc.noTileCollide)
             StandClear(ref s, npc.width / 32f, npc.height / 16f);
     }
@@ -67,6 +72,8 @@ public static partial class Enemy3D
             SwingGolemHead(orig, npc, shoulders);
         else if (IsGolemFist(npc) && Colossus is { } body)
             SwingFist(orig, npc, body);
+        else if (IsMoonPart(npc))
+            SwingMoonLord(orig, npc);
         else
             SwingBoss(orig, npc);
     }
@@ -79,6 +86,7 @@ public static partial class Enemy3D
         NPCID.PrimeSaw or NPCID.PrimeVice => npc.ai[2] is 2f or 5f,
         NPCID.DukeFishron => npc.ai[0] is 1f or 6f or 7f or 11f, // and its loop, blowing bubbles
         NPCID.HallowBoss => npc.ai[0] is 8f or 9f && npc.ai[1] > 40f,
+        NPCID.MoonLordFreeEye => npc.ai[0] == 2f && Since(npc) >= 105f || npc.ai[0] == 3f && Since(npc) >= 45f, // charges, and circles
         NPCID.AncientLight => true, // it only ever curves away from where it was thrown
         _ => false,
     };
@@ -197,12 +205,17 @@ public static partial class Enemy3D
             s.Vel = new Vector3(to.X, -to.Y, to.Z);
             return;
         }
-        // Back beside the head, which vanilla does within the plane only.
-        Vector3 off = s.Pos - h.Pos;
+        ComeBeside(ref s, h, npc.velocity);
+    }
+
+    // Vanilla's speed swung back, and back into the plane beside the body, which vanilla does within it only.
+    private static void ComeBeside(ref MobState s, in MobState body, Vector2 v)
+    {
+        Vector3 off = s.Pos - body.Pos;
         float ahead = off.Z * _hx - off.X * _hz; // how far it is in front of or behind the plane
-        float back = Math.Clamp(ahead * -2f, -8f * PxTick, 8f * PxTick) + h.Vel.Z * _hx - h.Vel.X * _hz;
+        float back = Math.Clamp(ahead * -2f, -8f * PxTick, 8f * PxTick) + body.Vel.Z * _hx - body.Vel.X * _hz;
         float speed = MathHelper.Lerp(s.Vel.Z * _hx - s.Vel.X * _hz, back, 0.2f);
-        s.Vel = SwungBack(npc.velocity) + new Vector3(-_hz * speed, 0f, _hx * speed);
+        s.Vel = SwungBack(v) + new Vector3(-_hz * speed, 0f, _hx * speed);
     }
 
     // The same shot, as far out of the muzzle, from the arm at the player.
@@ -283,27 +296,28 @@ public static partial class Enemy3D
     private const int RopeLinks = 128;
     private static readonly VertexPositionColorTexture[] Rope = new VertexPositionColorTexture[RopeLinks * 6];
 
-    // Vanilla's chain of one picture over and over, turned to the eye about its length.
+    // Vanilla's chain of one picture over and over, turned to the eye about its length. `skip`: how much
+    // of the first is left out.
     internal static int RopeQuads(Vector3 from, Vector3 to, Vector3 eye, int width, int height, float scale, Color shade,
-        VertexPositionColorTexture[] into)
+        VertexPositionColorTexture[] into, float skip = 0f)
     {
         float length = Vector3.Distance(from, to), link = height * scale / 16f;
-        int links = Math.Min((int)(length / link) + 1, RopeLinks);
+        int links = Math.Min((int)(length / link + skip) + 1, RopeLinks);
         if (length < 0.01f)
             return 0;
         Vector3 along = (to - from) / length;
         int count = 0;
         for (int i = 0; i < links; i++)
         {
-            float start = i * link, end = Math.Min(start + link, length);
+            float first = (i - skip) * link, start = Math.Max(first, 0f), end = Math.Min(first + link, length);
             Vector3 a = from + along * start, b = from + along * end;
             if (Vector3.DistanceSquared((a + b) / 2f, eye) < 2f) // it would fill the screen
                 continue;
             Vector3 across = Vector3.Cross(along, eye - a);
             across = (across.LengthSquared() > 1e-4f ? Vector3.Normalize(across) : Vector3.Up) * (width * scale / 32f);
-            float v = (end - start) / link;
-            into[count++] = new(a - across, shade, new Vector2(0f, 0f));
-            into[count++] = new(a + across, shade, new Vector2(1f, 0f));
+            float u = (start - first) / link, v = (end - first) / link;
+            into[count++] = new(a - across, shade, new Vector2(0f, u));
+            into[count++] = new(a + across, shade, new Vector2(1f, u));
             into[count++] = new(b + across, shade, new Vector2(1f, v));
             into[count++] = into[count - 4];
             into[count++] = into[count - 3];
@@ -312,9 +326,10 @@ public static partial class Enemy3D
         return count;
     }
 
-    private static void DrawRope(GraphicsDevice gd, AlphaTestEffect effect, Texture2D tex, Vector3 from, Vector3 to, float scale, Color shade)
+    private static void DrawRope(GraphicsDevice gd, AlphaTestEffect effect, Texture2D tex, Vector3 from, Vector3 to, float scale, Color shade,
+        float skip = 0f)
     {
-        int count = RopeQuads(from, to, Matrix.Invert(effect.View).Translation, tex.Width, tex.Height, scale, shade, Rope);
+        int count = RopeQuads(from, to, Matrix.Invert(effect.View).Translation, tex.Width, tex.Height, scale, shade, Rope, skip);
         if (count == 0)
             return;
         effect.Texture = tex;

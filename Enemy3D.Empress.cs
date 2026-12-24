@@ -39,15 +39,15 @@ public static partial class Enemy3D
         body.velocity = npc.ai[0] == 7f ? new Vector2(Vector3.Dot(v, _across), v.Y) : Vector2.Zero;
         try { SwingBoss(orig, npc); }
         finally { body.velocity = speed; }
-        TurnSun(npc, ref s);
+        TurnFigure(npc, ref s, ProjectileID.FairyQueenSunDance, new Vector3(s.HeadingX, 0f, s.HeadingZ), 0.02f);
     }
 
-    // The rays of her dance turn about her in the plane the player is in, and that follows them slowly.
-    private static void TurnSun(NPC npc, ref MobState s)
+    // The rays of a figure turn about who casts it in the plane the player is in (`goal`), and that
+    // follows them slowly.
+    private static void TurnFigure(NPC npc, ref MobState s, int ray, Vector3 goal, float most)
     {
-        const float most = 0.02f;
         bool shines = false;
-        Vector3 sun = s.DashDir, goal = new(s.HeadingX, 0f, s.HeadingZ);
+        Vector3 sun = s.DashDir;
         float side = MathF.Atan2(sun.Z * goal.X - sun.X * goal.Z, Vector3.Dot(sun, goal));
         if (side > MathHelper.PiOver2) side -= MathF.PI;
         if (side < -MathHelper.PiOver2) side += MathF.PI;
@@ -55,7 +55,7 @@ public static partial class Enemy3D
         for (int i = 0; i < Main.maxProjectiles; i++)
         {
             Projectile p = Main.projectile[i];
-            if (!p.active || p.type != ProjectileID.FairyQueenSunDance || p.ai[1] != npc.whoAmI)
+            if (!p.active || p.type != ray || p.ai[1] != npc.whoAmI)
                 continue;
             shines = true;
             Projectile3D.Hang(p, s.Pos.Z, sun);

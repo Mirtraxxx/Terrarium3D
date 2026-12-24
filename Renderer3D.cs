@@ -995,6 +995,7 @@ namespace Terrarium3D
             GrassTops.Dispose();
             Enemy3D.DisposeSolids();
             Enemy3D.DisposeHeadLights();
+            Enemy3D.DisposeMoonLord();
             ClearChunks();
             _crown = null;
             _tileTextures.Clear();
@@ -3505,6 +3506,8 @@ namespace Terrarium3D
                     Enemy3D.DrawDragon(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
                 else if (Enemy3D.IsCultistPart(npc))
                     Enemy3D.DrawCultist(gd, _propEffect, npc, tex, frame, right, shade);
+                else if (Enemy3D.IsMoonPart(npc))
+                    Enemy3D.DrawMoonLord(gd, _propEffect, npc, tex, frame, right, shade);
                 else if (npc.type == NPCID.HallowBoss)
                     Enemy3D.DrawEmpress(gd, _propEffect, npc, tex, frame, right, shade);
                 else if (npc.type == NPCID.QueenSlimeBoss)

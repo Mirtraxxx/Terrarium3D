@@ -77,6 +77,7 @@ public static class Checks
         ("plantera", LateBossChecks.Plantera),
         ("golem", LateBossChecks.Golem),
         ("empress", LateBossChecks.Empress),
+        ("moon-lord", LateBossChecks.MoonLord),
         ("boss-bodies", SolidChecks.Bodies),
         ("boss-switch", SolidChecks.Switch),
         ("open-door", OpenDoor),

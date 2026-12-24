@@ -188,23 +188,32 @@ public static class Projectile3D
         => p.type is ProjectileID.DesertDjinnCurse or ProjectileID.DandelionSeed
             || p.type == ProjectileID.SharknadoBolt && p.ai[1] > 0f // the one that follows; it turns at once
             || p.type is ProjectileID.CultistBossFireBall or ProjectileID.CultistBossFireBallClone && p.ai[1] < 200f
-            || p.type == ProjectileID.HallowBossRainbowStreak
+            || p.type is ProjectileID.HallowBossRainbowStreak or ProjectileID.PhantasmalEye
             || p.type == ProjectileID.CultistBossLightningOrb; // it stands, and shoots
 
     // Shots that are a figure in vanilla's X/Y, or turn within it: they keep the plane they were
     // shot in, and are drawn and touch the player there (Enemy3D.Shots.cs).
     internal static bool Planar(Projectile p)
         => p.type is ProjectileID.CultistBossIceMist or ProjectileID.CultistBossLightningOrbArc or ProjectileID.CultistRitual
-            or ProjectileID.FairyQueenLance or ProjectileID.FairyQueenSunDance or ProjectileID.HallowBossLastingRainbow;
+            or ProjectileID.FairyQueenLance or ProjectileID.FairyQueenSunDance or ProjectileID.HallowBossLastingRainbow
+            or ProjectileID.PhantasmalDeathray;
 
     // Drifting only once it is after the player; until then in the plane it was thrown in.
-    private static bool Waits(Projectile p) => p.type == ProjectileID.HallowBossRainbowStreak && p.timeLeft > 140;
+    private static bool Waits(Projectile p) => p.type == ProjectileID.HallowBossRainbowStreak && p.timeLeft > 140
+        || p.type == ProjectileID.PhantasmalEye && p.ai[0] != 2f;
 
     // Keeps a figure at this depth, in this plane.
     internal static void Hang(Projectile p, float z, Vector3 heading)
     {
         ref State s = ref States[p.whoAmI];
         (s.Z, s.HeadingX, s.HeadingZ) = (z, heading.X, heading.Z);
+    }
+
+    // Sends it off anew, px per update.
+    internal static void Throw(Projectile p, Vector3 velocity)
+    {
+        p.velocity = new Vector2(velocity.X, velocity.Y);
+        States[p.whoAmI].Vz = velocity.Z;
     }
 
     // The plane a Planar() shot lies in.
@@ -251,6 +260,8 @@ public static class Projectile3D
         float after = p.velocity.X;
         p.velocity.X = after * s.HeadingX + across.X;
         s.Vz = after * s.HeadingZ + across.Y;
+        if (p.type == ProjectileID.PhantasmalDeathray && p.active)
+            Enemy3D.SeatRay(p, new Vector3(s.HeadingX, 0f, s.HeadingZ), out s.Z);
     }
 
     // Whatever vanilla AI did to the horizontal speed, Z gets too.
@@ -560,6 +571,11 @@ public static class Projectile3D
         ref State s = ref States[_moving];
         if (Trails(self))
             Remember(self, ref s);
+        if (s.Npc && self.type == ProjectileID.MoonLeech)
+        {
+            Enemy3D.ReachOut(orig, self, ref s.Z, ref s.Vz);
+            return;
+        }
         if (s.Npc && self.hostile && (Drifts(self) || Planar(self)))
         {
             Drift(orig, self, ref s);

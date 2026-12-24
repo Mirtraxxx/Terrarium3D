@@ -56,6 +56,7 @@ public static class SkeletronChecks
             Main.GameMode = mode;
             Main.dayTime = day;
             NPC.downedBoss3 = downed;
+            Main.dungeonX = Main.dungeonY = 0;
             if (player != null) player.dead = false;
             foreach (NPC n in Main.npc) n.active = false;
             foreach (Projectile p in Main.projectile) p.active = false;

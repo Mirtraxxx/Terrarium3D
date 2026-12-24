@@ -296,6 +296,7 @@ public static partial class Enemy3D
             SyncBack(npc, s);
         }
         SeatGolem();
+        SeatMoonLord();
     }
 
     private static void Initialize(ref MobState s, NPC npc, int i)

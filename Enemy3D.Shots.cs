@@ -16,7 +16,8 @@ public static partial class Enemy3D
         or ProjectileID.AncientDoomProjectile
         or ProjectileID.SeedPlantera or ProjectileID.PoisonSeedPlantera or ProjectileID.ThornBall
         or ProjectileID.Fireball or ProjectileID.EyeBeam
-        or >= ProjectileID.HallowBossLastingRainbow and <= ProjectileID.HallowBossDeathAurora or ProjectileID.FairyQueenLance or ProjectileID.FairyQueenSunDance;
+        or >= ProjectileID.HallowBossLastingRainbow and <= ProjectileID.HallowBossDeathAurora or ProjectileID.FairyQueenLance or ProjectileID.FairyQueenSunDance
+        or ProjectileID.PhantasmalEye or ProjectileID.PhantasmalSphere or ProjectileID.PhantasmalDeathray or ProjectileID.PhantasmalBolt or ProjectileID.MoonLeech;
 
     // How far a shot reaches in depth, px, where that is not the smaller of its sides.
     internal static float ShotDepth(Projectile p) => p.type switch
@@ -24,6 +25,7 @@ public static partial class Enemy3D
         ProjectileID.Sharknado or ProjectileID.Cthulunado => p.width * 0.7f, // round, and drawn so
         ProjectileID.CultistBossIceMist when p.ai[1] != 1f => 30f, // a shard of it
         ProjectileID.FairyQueenSunDance => 40f * p.scale, // a ray is round
+        ProjectileID.PhantasmalDeathray => 36f * p.scale,
         _ => Math.Min(p.width, p.height),
     };
 
@@ -82,6 +84,15 @@ public static partial class Enemy3D
             case ProjectileID.HallowBossRainbowStreak:
                 DrawRibbon(gd, effect, p, p.AI_171_GetColor() * Rise(0f, 20f, p.timeLeft), 0.35f);
                 DrawSparkle(gd, effect, p);
+                return true;
+            case ProjectileID.PhantasmalDeathray:
+                DrawDeathray(gd, effect, p);
+                return true;
+            case ProjectileID.PhantasmalSphere or ProjectileID.PhantasmalEye or ProjectileID.PhantasmalBolt:
+                DrawPhantasm(gd, effect, p, p.GetAlpha(light));
+                return true;
+            case ProjectileID.MoonLeech:
+                DrawTongue(gd, effect, p, light);
                 return true;
             case ProjectileID.HallowBossDeathAurora:
                 DrawAurora(gd, effect, p);

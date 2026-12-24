@@ -86,7 +86,9 @@ public static class SolidChecks
         Checks.Assert(Depth(40.3f, 0.3f) < 60f, $"the mouth is {74f - Depth(40.3f, 0.3f):0.0} px deep");
         Checks.Assert(open.Indices.All(i => i >= 0 && i < at.Length) && open.Indices.Length % 6 == 0, "the mouth's indices are wrong");
         Checks.Assert(Enemy3D.BuildSolid(new Color[6400], frame, 80, 240) == null && Enemy3D.BuildRound(new Color[6400], frame, 80, 240) == null, "an empty frame has a body");
-        Checks.Assert(Enemy3D.BuildSolid(new Color[600 * 600], new Rectangle(0, 0, 600, 600), 600, 600) == null, "a mesh too large for its indices");
+        Enemy3D.Solid vast = Enemy3D.BuildSolid(Enumerable.Repeat(Color.White, 600 * 600).ToArray(), new Rectangle(0, 0, 600, 600), 600, 600);
+        Checks.Assert(vast.Vertices.Length <= short.MaxValue && vast.Indices.All(i => i >= 0 && i < vast.Vertices.Length)
+            && vast.Vertices.Max(v => v.Position.X) == 600f && vast.Vertices.Max(v => v.Position.Z) > 200f, "a mesh too large for its indices");
 
         Quads(frame);
     }

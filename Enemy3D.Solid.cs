@@ -70,22 +70,30 @@ public static partial class Enemy3D
         return Solids[(texture, frame, spin)] = solid;
     }
 
-    // Null when there is nothing to blow up, or too much for one mesh.
+    // Null when there is nothing to blow up.
     internal static Solid BuildSolid(Color[] pixels, Rectangle frame, int width, int height)
     {
-        int w = (frame.Width + Texel - 1) / Texel, h = (frame.Height + Texel - 1) / Texel;
-        if ((w + 1) * (h + 1) * 2 > short.MaxValue)
-            return null;
+        int step = Texel, w, h;
+        while (((w = (frame.Width + step - 1) / step) + 1) * ((h = (frame.Height + step - 1) / step) + 1) * 2 > short.MaxValue)
+            step += Texel; // too much for one mesh in single dots
         var full = new bool[w * h];
         var bright = new float[w * h];
         int count = 0;
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++)
             {
-                Color c = pixels[y * Texel * frame.Width + x * Texel];
-                full[y * w + x] = c.A > 0;
-                bright[y * w + x] = (c.R + c.G + c.B) / 765f;
-                count += c.A > 0 ? 1 : 0;
+                bool any = false;
+                float light = 0f;
+                for (int j = y * step; j < Math.Min((y + 1) * step, frame.Height); j += Texel)
+                    for (int i = x * step; i < Math.Min((x + 1) * step, frame.Width); i += Texel)
+                    {
+                        Color c = pixels[j * frame.Width + i];
+                        any |= c.A > 0;
+                        light = Math.Max(light, (c.R + c.G + c.B) / 765f);
+                    }
+                full[y * w + x] = any;
+                bright[y * w + x] = light;
+                count += any ? 1 : 0;
             }
         if (count == 0)
             return null;
@@ -117,10 +125,10 @@ public static partial class Enemy3D
                 Vector3 normal = Vector3.Normalize(new Vector3(-dx, -dy, 2f));
                 float light = Math.Clamp(0.74f - 0.34f * normal.Y + 0.2f * normal.Z, 0.45f, 1f);
                 var shade = new Color(light, light, light, 1f);
-                float px = Math.Min(x * Texel, frame.Width), py = Math.Min(y * Texel, frame.Height);
+                float px = Math.Min(x * step, frame.Width), py = Math.Min(y * step, frame.Height);
                 var uv = new Vector2((frame.X + px) / width, (frame.Y + py) / height);
-                vertices[at] = new(new Vector3(px, py, corner[at] * Texel), shade, uv);
-                vertices[at + side] = new(new Vector3(px, py, -corner[at] * Texel), shade, uv);
+                vertices[at] = new(new Vector3(px, py, corner[at] * step), shade, uv);
+                vertices[at + side] = new(new Vector3(px, py, -corner[at] * step), shade, uv);
             }
         var indices = new short[count * 12];
         int n = 0;

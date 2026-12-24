@@ -7,7 +7,8 @@ using static Terrarium3D.Tests.BossArena;
 
 namespace Terrarium3D.Tests;
 
-// The later bosses that run vanilla's AI swung, against vanilla: Duke Fishron, Queen Slime, the Cultist, Plantera, Golem and the Empress.
+// The later bosses that run vanilla's AI swung, against vanilla: Duke Fishron, Queen Slime, the Cultist, Plantera, Golem, the Empress and
+// the Moon Lord.
 public static class LateBossChecks
 {
     public static void Fishron() => BossArena.Run(FishronFights, FishronDodged, FishronTornado);
@@ -15,6 +16,7 @@ public static class LateBossChecks
     public static void Cultist() => BossArena.Run(CultistFights, CultistRitual, CultistLightning, CultistDoom);
     public static void Plantera() => BossArena.Run(PlanteraFights, PlanteraHangs);
     public static void Golem() => BossArena.Run(GolemFights, GolemHolds, GolemGaze);
+    public static void MoonLord() => BossArena.Run(MoonTimes, MoonStands, MoonShoots, MoonDies);
     public static void Empress() => BossArena.Run(EmpressFights, EmpressLances, EmpressSun);
 
     private static Trace Meet(int type, bool in3D, float side, bool expert, float life, int ticks, Func<NPC, int> phase, float up = 12f)
@@ -587,5 +589,200 @@ public static class LateBossChecks
         Console.WriteLine($"  {rays} rays, on the player for {hurt} ticks of {ticks}");
         Expect(rays >= 12, $"{rays} rays");
         Expect(hurt > 5 && hurt < ticks * 0.8f, $"her rays touch the player for {hurt} ticks of {ticks}");
+    }
+
+    // ---- the Moon Lord ----
+
+    private static NPC Rise(bool in3D, float playerZ)
+    {
+        Fresh(in3D, playerZ);
+        NPC core = Spawn(NPCID.MoonLordCore, Vector3.Up * 9f);
+        for (int t = 0; t < 62; t++)
+            Tick(_ => { });
+        return core;
+    }
+
+    private static NPC[] MoonParts(NPC core) => new[] { Main.npc[(int)core.localAI[0]], Main.npc[(int)core.localAI[1]], Main.npc[(int)core.localAI[2]] };
+
+    // Every part does what it does in vanilla when it does it there, and shoots as much for as much.
+    private static void MoonTimes()
+    {
+        Rise(true, Home); // what is only allocated once
+        for (int t = 0; t < 1300; t++)
+            Tick(_ => { });
+        var lines = new System.Collections.Generic.List<string>[2];
+        var shots = new System.Collections.Generic.SortedDictionary<int, (int Count, int Damage)>[2];
+        for (int deep = 0; deep < 2; deep++)
+        {
+            NPC[] parts = MoonParts(Rise(deep == 1, Home));
+            var line = lines[deep] = new();
+            var shot = shots[deep] = new();
+            var last = new float[3];
+            Allocated = 0;
+            for (int t = 0; t < 1300; t++)
+            {
+                Heal();
+                Tick(p =>
+                {
+                    shot.TryGetValue(p.type, out var was);
+                    shot[p.type] = (was.Count + 1, p.damage);
+                });
+                for (int i = 0; i < 3; i++)
+                    if (parts[i].ai[0] != last[i] || t == 0)
+                        line.Add($"{i}:{last[i] = parts[i].ai[0]}@{t}");
+            }
+        }
+        Expect(lines[0].SequenceEqual(lines[1]), $"timetable: 3D {string.Join(" ", lines[1])}, vanilla {string.Join(" ", lines[0])}");
+        Expect(shots[0].SequenceEqual(shots[1]), $"3D shoots {string.Join(" ", shots[1])}, vanilla {string.Join(" ", shots[0])}");
+        Expect(Allocated / 1300 < 64, $"{Allocated / 1300} bytes per tick");
+        Console.WriteLine($"  shoots {string.Join(" ", shots[1])}; {lines[1].Count} changes of attack, when vanilla's are");
+    }
+
+    // It faces the player from off to one side in depth, whole and in the world, wherever they stand
+    // and when it has to follow them far.
+    private static void MoonStands()
+    {
+        foreach (float z in new[] { 8f, Home, World3D.Depth - 8f })
+        {
+            NPC core = Rise(true, z);
+            NPC[] parts = MoonParts(core);
+            for (int t = 0; t < 1400; t++)
+            {
+                if (t == 700)
+                    Stand(Body.Position + new Vector3(30f, 0f, 0f));
+                if (t == 1000)
+                    Stand(Body.Position + new Vector3(-190f, 0f, 0f));
+                Heal();
+                Tick(_ => { });
+                Vector3 at = At(core), off = Me - at;
+                Expect((At(parts[2]) - at - Vector3.Up * 25f).Length() < 0.05f, $"its head is {At(parts[2]) - at} from its core");
+                foreach (NPC part in parts.Append(core))
+                    Expect(At(part).Z > 1f && At(part).Z < World3D.Depth - 1f, $"NPC {part.type} is at depth {At(part).Z:0.0}");
+                if (t is not ((> 200 and < 700) or (> 900 and < 1000) or > 1300))
+                    continue;
+                Expect(MathF.Abs(Level(off) - 20f) < 2f, $"from {z:0} it stands {Level(off):0.0} away at {t}");
+                Vector3 ahead = off / Level(off), aside = new(-ahead.Z, 0f, ahead.X);
+                float left = Vector3.Dot(At(parts[0]) - at, aside), other = Vector3.Dot(At(parts[1]) - at, aside);
+                Expect(left * other < 0f && MathF.Abs(left) is > 17f and < 46f && MathF.Abs(other) is > 17f and < 46f, $"its hands are {left:0.0} and {other:0.0} to its sides");
+                foreach (NPC hand in parts.Take(2))
+                    Expect(MathF.Abs(Vector3.Dot(At(hand) - at, new Vector3(ahead.X, 0f, ahead.Z))) < 6f, $"a hand is {At(hand) - at} from its core");
+            }
+        }
+        Stand(new Vector3(Px + 0.5f, -FloorY, Home));
+    }
+
+    // Bolts go where the player will be, spheres at where they are, eyes and the tongue find them, the ray
+    // sweeps over them; and what the tongue drinks heals it.
+    private static void MoonShoots()
+    {
+        NPC core = Rise(true, Home);
+        NPC[] parts = MoonParts(core);
+        parts[2].life -= 5000;
+        int bolts = 0, eyes = 0, found = 0, thrown = 0, swept = 0, drunk = 0;
+        float tongue = float.MaxValue;
+        var loose = new bool[Main.maxProjectiles];
+        var near = new float[Main.maxProjectiles];
+        for (int t = 0; t < 1210; t++)
+        {
+            Heal();
+            Array.Fill(near, float.MaxValue);
+            Tick();
+            for (int i = 0; i < Main.maxProjectiles; i++)
+            {
+                Projectile p = Main.projectile[i];
+                if (!p.active)
+                {
+                    loose[i] = false;
+                    continue;
+                }
+                Vector3 at = ShotAt(p), v = new(p.velocity.X, -p.velocity.Y, Projectile3D.GetVz(p)), to = Me - at;
+                bool first = !loose[i];
+                switch (p.type)
+                {
+                    case ProjectileID.PhantasmalBolt when first:
+                        bolts++;
+                        loose[i] = true;
+                        Expect(Vector3.Dot(Vector3.Normalize(v), Vector3.Normalize(to)) > 0.99f, $"a bolt flies {v} at {to}");
+                        break;
+                    case ProjectileID.PhantasmalSphere when p.ai[0] == -1f && first:
+                        thrown++;
+                        loose[i] = true;
+                        Expect(MathF.Abs(v.Length() - 12f) < 0.1f && v.Z * to.Z > 0f, $"a sphere is thrown {v} at {to}");
+                        break;
+                    case ProjectileID.PhantasmalSphere when p.ai[0] is >= 0f and < 28f:
+                        Expect((at - At(Main.npc[(int)p.ai[1]])).Length() < 1f, $"a sphere grows {(at - At(Main.npc[(int)p.ai[1]])).Length():0.0} from the hand");
+                        break;
+                    case ProjectileID.PhantasmalEye:
+                        eyes += first ? 1 : 0;
+                        loose[i] = true;
+                        found += to.Length() < 3f ? 1 : 0;
+                        break;
+                    case ProjectileID.MoonLeech:
+                        tongue = MathF.Min(tongue, to.Length());
+                        break;
+                    case ProjectileID.PhantasmalDeathray:
+                        Vector3 way = Vector3.Normalize(v);
+                        Expect((at - At(parts[2])).Length() < 2.5f, $"the ray starts {(at - At(parts[2])).Length():0.0} from its eye");
+                        float past = Vector3.Dot(to, way);
+                        if (past > 0f && past < p.localAI[1] / 16f && (to - way * past).Length() < 1.5f)
+                            swept++;
+                        break;
+                }
+            }
+            foreach (NPC n in Main.npc)
+                if (n.active && n.type == NPCID.MoonLordLeechBlob && n.ai[2] == 80f)
+                {
+                    drunk++;
+                    Vector3 mouth = At(parts[2]) - Vector3.Up * 13.5f;
+                    Expect((At(n) - mouth).Length() < (Me - mouth).Length() * 0.2f, $"a blob is {(At(n) - mouth).Length():0.0} from the mouth");
+                }
+        }
+        Console.WriteLine($"  {bolts} bolts, {thrown} spheres thrown, {eyes} eyes near for {found} ticks, tongue as near as {tongue:0.0}, swept for {swept} ticks, {drunk} blobs, healed to {parts[2].lifeMax - parts[2].life}");
+        Expect(bolts >= 10 && thrown >= 10 && eyes >= 14 && found > 10, $"{bolts} bolts, {thrown} spheres, {eyes} eyes, near for {found} ticks");
+        Expect(tongue < 1f && drunk > 0 && parts[2].lifeMax - parts[2].life < 5000, $"the tongue comes as near as {tongue:0.0}, {drunk} blobs");
+        Expect(swept > 3, $"the ray is on the player for {swept} ticks");
+    }
+
+    // Each part it loses goes on as an eye that hunts the player; without them its core lies open, and
+    // it takes vanilla's ten seconds to die.
+    private static void MoonDies()
+    {
+        NPC core = Rise(true, Home);
+        foreach (NPC part in MoonParts(core))
+        {
+            part.dontTakeDamage = false;
+            part.StrikeInstantKill();
+            Expect(part.active && part.ai[0] == -2f, $"NPC {part.type} is not open");
+        }
+        NPC[] eyes = Main.npc.Where(n => n.active && n.type == NPCID.MoonLordFreeEye).ToArray();
+        Expect(eyes.Length == 3, $"{eyes.Length} loose eyes");
+        int hurt = 0, swept = 0;
+        float near = float.MaxValue;
+        for (int t = 0; t < 1400; t++)
+        {
+            Heal();
+            Tick();
+            hurt = Math.Max(hurt, Touch());
+            foreach (NPC eye in eyes)
+            {
+                near = MathF.Min(near, (At(eye) - Me).Length());
+                Expect((At(eye) - Me).Length() < 90f, $"an eye is {(At(eye) - Me).Length():0} away");
+            }
+            foreach (Projectile p in Main.projectile)
+                if (p.active && p.type == ProjectileID.PhantasmalDeathray)
+                {
+                    Vector3 to = Me - ShotAt(p), way = Vector3.Normalize(new Vector3(p.velocity.X, -p.velocity.Y, Projectile3D.GetVz(p)));
+                    float past = Vector3.Dot(to, way);
+                    swept += past > 0f && (to - way * past).Length() < 1f ? 1 : 0;
+                }
+        }
+        Console.WriteLine($"  loose eyes come as near as {near:0.0}, hit for {hurt}, their rays are on the player for {swept} ticks");
+        Expect(near < 3f && hurt > 0 && swept > 0, $"loose eyes: near {near:0.0}, hit for {hurt}, rays on the player for {swept} ticks");
+        Expect(core.ai[0] == 1f && !core.dontTakeDamage, $"its core is not open: {core.ai[0]}");
+        core.StrikeInstantKill();
+        Expect(core.ai[0] == 2f, "it does not start to die");
+        for (int t = 0; t < 598; t++) // then it bursts into vanilla's pictures, which are not loaded here
+            Tick();
+        Expect(core.active && core.ai[1] == 598f && !Main.npc.Any(n => n.active && n.type == NPCID.MoonLordFreeEye), $"it is dying for {core.ai[1]} ticks");
     }
 }

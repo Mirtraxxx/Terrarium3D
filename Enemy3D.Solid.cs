@@ -39,6 +39,7 @@ public static partial class Enemy3D
             solid?.IndexBuffer?.Dispose();
         }
         Solids.Clear();
+        DisposeModels();
     }
 
     private static Solid SolidOf(GraphicsDevice gd, Texture2D texture, Rectangle frame, Spin spin)

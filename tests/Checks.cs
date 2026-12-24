@@ -79,6 +79,7 @@ public static class Checks
         ("empress", LateBossChecks.Empress),
         ("moon-lord", LateBossChecks.MoonLord),
         ("boss-bodies", SolidChecks.Bodies),
+        ("boss-blocks", VoxelChecks.Run),
         ("boss-switch", SolidChecks.Switch),
         ("open-door", OpenDoor),
         ("mod-windows", WindowChecks.CheatSheet),

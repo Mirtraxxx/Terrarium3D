@@ -52,6 +52,8 @@ public static partial class Enemy3D
         public bool CollideX, CollideY;
         public Vector3 OldVel; // before the voxels stopped it
         public Vector3 Spot; // where a caster teleports
+        public float Limb; // how far a jaw is open or a hand shut
+        public float Look; // where a head looks, when its body faces elsewhere
         // Doors (Enemy3D.Doors.cs).
         public int DoorTimer, DoorHits, DoorX, DoorY;
         public bool ShutDoor; // a townsperson opened the one at DoorX, DoorY

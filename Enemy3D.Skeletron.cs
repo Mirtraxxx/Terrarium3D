@@ -56,7 +56,7 @@ public static partial class Enemy3D
                     z = States[i].Pos.Z;
         s.Pos.Z = z;
         s.Vel = new Vector3(npc.velocity.X, -npc.velocity.Y, 0f) * PxTick;
-        s.Yaw = YawFromVector(player.Position.X - s.Pos.X, player.Position.Z - s.Pos.Z);
+        s.Yaw = s.Look = YawFromVector(player.Position.X - s.Pos.X, player.Position.Z - s.Pos.Z);
     }
 
     private static bool UpdateSkeletron(ref MobState s, NPC npc, Player3D player)
@@ -71,6 +71,7 @@ public static partial class Enemy3D
         s.Vel = step * PxTick;
         s.Pos += step / 16f;
         s.OnGround = false;
+        MoveLimbs(ref s, npc, v, PlayerPx(player) - center);
         return true;
     }
 
@@ -399,7 +400,7 @@ public static partial class Enemy3D
         vz = v.Z;
     }
 
-    // ---- drawing: vanilla's sprites and arm bones, in 3D ----
+    // ---- drawing: vanilla's sprites and arm bones, as the other bosses use them ----
 
     private static readonly VertexPositionColorTexture[] Quads = new VertexPositionColorTexture[18];
 
@@ -441,8 +442,7 @@ public static partial class Enemy3D
         return 6;
     }
 
-    // The two bones vanilla draws from a hand toward points beside its head
-    // (Main.DrawNPCExtras), at the same distances, each turned to the camera about its length.
+    // An arm's two bones as pictures, each turned to the camera about its length.
     internal static int ArmQuads(NPC hand, Vector3 right, Vector3 eye, int width, int height, Color shade,
         VertexPositionColorTexture[] into)
     {
@@ -451,16 +451,11 @@ public static partial class Enemy3D
         NPC head = Main.npc[(int)hand.ai[1]];
         if (!head.active)
             return 0;
-        float way = hand.ai[0];
-        Vector3 side = Side(States[head.whoAmI].Yaw), headCenter = GetWorldCenter(head);
-        Vector3 from = GetWorldBottom(hand) + Vector3.Up * ((hand.height - 20f) / 16f) - side * (5f * way / 16f);
+        Span<(Vector3 Middle, Vector3 Along)> bones = stackalloc (Vector3, Vector3)[2];
+        ArmBones(hand, head, Vector3.Zero, bones);
         int count = 0;
-        for (int bone = 0; bone < 2; bone++)
+        foreach ((Vector3 middle, Vector3 along) in bones)
         {
-            Vector3 joint = headCenter - side * ((bone == 0 ? 200f : 50f) * way / 16f)
-                - Vector3.Up * ((bone == 0 ? 130f : 80f) / 16f);
-            Vector3 along = Vector3.Normalize(joint - from);
-            Vector3 middle = from + along * ((bone == 0 ? 92f : 60f) / 16f);
             Vector3 toEye = Vector3.Normalize(eye - middle);
             Vector3 across = Vector3.Cross(along, toEye);
             across = (across.LengthSquared() > 0.0001f ? Vector3.Normalize(across) : right) * (width / 32f);
@@ -472,29 +467,8 @@ public static partial class Enemy3D
             into[count++] = into[count - 4];
             into[count++] = into[count - 3];
             into[count++] = new(at + half - across, shade, new Vector2(0f, 1f));
-            from = middle + along * (46f / 16f);
         }
         return count;
-    }
-
-    public static void DrawSkeletron(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex,
-        Rectangle frame, Vector3 right, Color shade)
-    {
-        Vector3 eye = Matrix.Invert(effect.View).Translation;
-        var bone = TextureAssets.BoneArm;
-        SpriteQuad(npc, right, eye, frame, tex.Width, tex.Height, shade, Quads);
-        float lift = GroundLift(Quads);
-        if (npc.type == NPCID.SkeletronHand && bone?.IsLoaded == true)
-        {
-            int count = ArmQuads(npc, right, eye, bone.Value.Width, bone.Value.Height, shade, Quads);
-            if (count > 0) // the wrist goes up with the hand
-                Quads[0].Position.Y = Quads[3].Position.Y = Quads[1].Position.Y += lift;
-            DrawSolid(gd, effect, bone.Value, count);
-        }
-        SpriteQuad(npc, right, eye, frame, tex.Width, tex.Height, shade, Quads);
-        Lift(6);
-        TurnQuads(Quads, 6, GetWorldCenter(npc), Outward(Quads, eye), Ahead(npc.type == NPCID.SkeletronHand ? Main.npc[(int)npc.ai[1]] : npc));
-        DrawSolid(gd, effect, tex, 6);
     }
 
     private static void Draw(GraphicsDevice gd, AlphaTestEffect effect, Texture2D tex, int vertices)

@@ -520,6 +520,30 @@ public static class FirstPersonChecks
         Require(Weather3D.MoonColor() == Color.White, "moon stays red");
         Main.dayTime = true;
         Main.ColorOfTheSkies = Color.White;
+        ViewSky();
+    }
+
+    // The 3D sky by day, from what vanilla leaves of it in a full storm, half a storm and an eclipse.
+    private static void ViewSky()
+    {
+        Require(Weather3D.ViewSky(Color.White) == Color.White, "a clear day sky changes");
+        var storm = new Color(25, 25, 25);
+        Main.cloudAlpha = 1f;
+        Color full = Weather3D.ViewSky(storm);
+        Require(full.R is > 100 and < 160, $"full storm sky {full}");
+        Main.dayTime = false;
+        Require(Weather3D.ViewSky(storm) == storm, "a storm at night changes");
+        Main.dayTime = true;
+        SetSnowTiles(SceneMetrics.SnowTileMax);
+        Require(Weather3D.ViewSky(storm) == storm, "a snow storm changes");
+        SetSnowTiles(0);
+        Main.cloudAlpha = 0.5f;
+        Require(Weather3D.ViewSky(new Color(140, 140, 140)).R > full.R, "half a storm is not lighter than a full one");
+        Main.cloudAlpha = 0f;
+        Main.eclipseLight = 1f;
+        Color eclipse = Weather3D.ViewSky(new Color(20, 10, 0));
+        Require(eclipse.R is >= 100 and < 130 && eclipse.R > eclipse.G && eclipse.G > eclipse.B, $"eclipse sky {eclipse}");
+        Main.eclipseLight = 0f;
     }
 
     // ---- cost ----

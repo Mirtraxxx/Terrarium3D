@@ -49,7 +49,7 @@ install: `-p:tML=<folder>\`.
 | liquid-range | water at dx 120 / dy 80, 8-tile walk cached == full, pools 128 apart do not alias, cache tables are powers of two with headroom |
 | ranged-mobs | real `NPC.UpdateNPC`: a Skeleton Archer, Necromancer, Hornet and Spiked Slime off HomeZ fire vanilla's projectile and hurt the player at vanilla damage (the archer at vanilla arrow speed, standing still), none hurts through a wall across the depth, a Goblin Sorcerer casts and teleports, a Zombie keeps 3D steering and 2D is vanilla |
 | breath-3d | breath/wet follow 3D position: HomeZ water does not drain breath at HomeZ + 20, off-HomeZ bowl water does |
-| first-person | danger arrows point the right way, stay off the HUD and obey their switch; field-of-view and jolt limits, aim kept; the liquid at the 3D eye without surface flicker; rain blocked by a roof; event light; storm cost and allocations |
+| first-person | danger arrows point the right way (also for a shot moving only in depth, and the hit from it), stay off the HUD and the control hints and obey their switch; field-of-view and jolt limits, aim kept; the liquid at the 3D eye without surface flicker; rain blocked by a roof; event light, a readable daytime storm and eclipse sky; storm cost and allocations |
 | projectile-depth | real `Projectile.Update`: an NPC's aimed shot reaches a player 20 layers from HomeZ at vanilla speed, a shot on another layer does no damage, a wall that exists only off HomeZ blocks in Z and in X, a reused slot inherits nothing, no per-tick allocation in open air, sprite angle from front and back, 2D mode unchanged |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.

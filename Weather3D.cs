@@ -40,6 +40,26 @@ public static class Weather3D
         return new Color(Vector3.Min(value, Vector3.One));
     }
 
+    // Vanilla dims the sky to a tenth in a full storm and to near black in an eclipse. With depth that
+    // swallows the mountains and trees, so by day the 3D sky, panorama and far fog read the same state
+    // less darkly. Night, Blood Moon and snow keep vanilla's colour.
+    private const float VanillaRainDim = 0.9f, RainDim = 0.55f;
+    private static readonly Vector3 EclipseSky = new(104f, 66f, 46f);
+
+    // 1 where rain falls, 0 in a snow biome.
+    private static float Snowless => Math.Clamp((800 - (Main.SceneMetrics?.SnowTileCount ?? 0)) / 800f, 0f, 1f);
+
+    internal static Color ViewSky(Color sky)
+    {
+        float rain = Cloud * Math.Clamp(Main.atmo, 0f, 1f), eclipse = Math.Clamp(Main.eclipseLight, 0f, 1f);
+        if (!Main.dayTime || (rain <= 0f && eclipse <= 0f))
+            return sky;
+        float lift = (1f - MathHelper.Lerp(VanillaRainDim, RainDim, Snowless) * rain) / (1f - VanillaRainDim * rain);
+        Vector3 value = Vector3.Max(new Vector3(sky.R, sky.G, sky.B) * lift, EclipseSky * eclipse);
+        value = Vector3.Min(value, new Vector3(255f));
+        return new Color((int)(value.X + 0.5f), (int)(value.Y + 0.5f), (int)(value.Z + 0.5f));
+    }
+
     // Main.SetBackColor's moon colour: white, except over a Blood Moon night.
     internal static Color MoonColor()
     {
@@ -81,8 +101,7 @@ public static class Weather3D
     {
         if (Main.atmo < 0.4f || Main.shimmerAlpha > 0f || Sandstorming())
             return 0f;
-        float snowless = Math.Clamp((800 - (Main.SceneMetrics?.SnowTileCount ?? 0)) / 800f, 0f, 1f);
-        return Cloud * snowless * MathF.Pow(Math.Min(1f, Main.atmo), 9f);
+        return Cloud * Snowless * MathF.Pow(Math.Min(1f, Main.atmo), 9f);
     }
 
     // vanilla: Main.snowing falls in snow biomes whatever the weather, thicker in a storm.

@@ -508,12 +508,13 @@ namespace Terrarium3D
             if (_effect == null || _whiteTexture == null)
                 return;
             bool day = Main.dayTime;
+            Color sky = Weather3D.ViewSky(Main.ColorOfTheSkies);
             // Keyed by both ends of the gradient: weather and events change the horizon alone too.
-            Color horizon = SkyHorizon(Main.ColorOfTheSkies);
-            if (_skyDomeVerts == null || _skyTint != Main.ColorOfTheSkies || _skyHorizon != horizon || _skyDay != day)
+            Color horizon = SkyHorizon(sky);
+            if (_skyDomeVerts == null || _skyTint != sky || _skyHorizon != horizon || _skyDay != day)
             {
-                _skyDomeVerts = BuildSkyDome(Main.ColorOfTheSkies, _skyDomeVerts);
-                _skyTint = Main.ColorOfTheSkies;
+                _skyDomeVerts = BuildSkyDome(sky, _skyDomeVerts);
+                _skyTint = sky;
                 _skyHorizon = horizon;
                 _skyDay = day;
             }
@@ -545,7 +546,7 @@ namespace Terrarium3D
             if (clearView)
             {
                 DrawSunMoon(gd, day);
-                Weather3D.DrawOvercast(gd, _effect, Main.ColorOfTheSkies);
+                Weather3D.DrawOvercast(gd, _effect, sky);
             }
             _effect.World = Matrix.Identity;
             if (clearView)
@@ -741,11 +742,8 @@ namespace Terrarium3D
 
         private void DrawSurfaceSky(GraphicsDevice gd, Vector3 eye, float playerX, bool diorama)
         {
-            Color sky = Main.ColorOfTheSkies;
-            // The floor keeps the panorama visible at night (bluish); in an eclipse it must stay warm.
-            bool eclipsed = Main.eclipse && Main.dayTime;
-            Color tint = new(Math.Max(34, (int)sky.R), Math.Max(eclipsed ? 20 : 34, (int)sky.G),
-                Math.Max(eclipsed ? 12 : 48, (int)sky.B));
+            Color sky = Weather3D.ViewSky(Main.ColorOfTheSkies);
+            Color tint = new(Math.Max(34, (int)sky.R), Math.Max(34, (int)sky.G), Math.Max(48, (int)sky.B));
             BackgroundStyle mode = TerrariumConfig.Instance?.BackgroundMode ?? BackgroundStyle.CloseDiorama;
             bool curved = mode == BackgroundStyle.CurvedHorizonMist;
             bool classic = mode == BackgroundStyle.ElevatedClassicParallax;
@@ -954,7 +952,7 @@ namespace Terrarium3D
             }
             else
             {
-                topColor = Main.ColorOfTheSkies;
+                topColor = Weather3D.ViewSky(Main.ColorOfTheSkies);
                 if (!Main.dayTime)
                     topColor *= 0.65f;
                 fogColor = topColor;

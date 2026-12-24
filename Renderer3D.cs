@@ -310,7 +310,7 @@ namespace Terrarium3D
         private Color _skyHorizon;
         private VertexPositionColorTexture[] _starVerts;
 
-        private int _lastVersion = -1;
+        private int _lastVersion = -1, _lastUrgent = -1;
         private readonly List<World3D.EditRegion> _edits = new();
         private readonly HashSet<(int, int)> _overrideColumns = new(); // may hold 3D-placed props
         private int _lastDepth;
@@ -1146,7 +1146,8 @@ namespace Terrarium3D
             if (sunChanged) _lastDaylight = daylight;
             bool edited = World3D.Version != _lastVersion;
             // Terraria propagates light several ticks after a torch edit.
-            if (relit || reshaped || edited)
+            // A conversion changes no light, so background edits schedule no relight.
+            if (relit || reshaped || World3D.UrgentVersion != _lastUrgent)
                 _refreshLightAt = Main.GameUpdateCount + 12;
             else if (_refreshLightAt != ulong.MaxValue && Main.GameUpdateCount >= _refreshLightAt)
             {
@@ -1159,6 +1160,7 @@ namespace Terrarium3D
                 RelightNear(px, py, false);
             }
 
+            _lastUrgent = World3D.UrgentVersion;
             _underground = view.Underground;
             _biomeBg = view.BiomeBg;
             _holdingLight = view.HoldingLight;
@@ -1308,7 +1310,7 @@ namespace Terrarium3D
             Rectangle all = Influence(region);
             Rectangle touching = Inflate(region, 2, 2, 2); // props, doors and tracks look at their neighbours
             // Opening or closing a tile also changes the daylight this far around it.
-            Rectangle sunlit = !_underground && region.MinTy <= Main.worldSurface + 2 * SunReach
+            Rectangle sunlit = !_underground && !region.Background && region.MinTy <= Main.worldSurface + 2 * SunReach
                 ? Inflate(region, SunReach, SunReach, SunReach) : Rectangle.Empty;
             // Sky islands answer to edits much farther away.
             Rectangle footing = region.MinTy < Math.Max(40, Main.spawnTileY - 55) ? all : near;
@@ -1359,7 +1361,9 @@ namespace Terrarium3D
             {
                 for (int x = edit.MinTx/ChunkWidth; x <= edit.MaxTx/ChunkWidth; x++)
                     _surfaceBands.Remove(x);
-                MarkEdited(edit, true);
+                MarkEdited(edit, !edit.Background);
+                if (edit.Background)
+                    continue; // nothing was placed, and it can cover half the world
                 for (int ty = edit.MinTy; ty <= edit.MaxTy; ty++)
                     for (int tx = edit.MinTx; tx <= edit.MaxTx; tx++)
                         _overrideColumns.Add((tx, ty));

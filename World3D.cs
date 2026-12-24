@@ -580,7 +580,17 @@ public static class World3D
 
     // Inclusive rectangle of the tiles one edit changed (any z layer). Voxels
     // around it can change too: widen it by the Influence constants above.
-    public readonly record struct EditRegion(int MinTx, int MinTy, int MaxTx, int MaxTy);
+    // Background: only materials changed, so it can wait for the frame budget.
+    public readonly record struct EditRegion(int MinTx, int MinTy, int MaxTx, int MaxTy, bool Background = false);
+
+    // Version without the background edits.
+    public static int UrgentVersion { get; private set; }
+
+    public static void NotifyBackgroundEdits(int minTx, int minTy, int maxTx, int maxTy)
+    {
+        RecordRegion(new EditRegion(minTx, minTy, maxTx, maxTy, true));
+        LastEditSingleTile = false;
+    }
 
     private const int MaxEditLog = 4096;
     private static readonly List<(int Version, EditRegion Region)> EditLog = new();
@@ -608,6 +618,8 @@ public static class World3D
     {
         lastSkyTx = int.MinValue;
         Version++;
+        if (!region.Background)
+            UrgentVersion++;
         if (EditLog.Count >= MaxEditLog)
         {
             _editLogStart = EditLog[MaxEditLog / 2 - 1].Version;
@@ -621,6 +633,7 @@ public static class World3D
         lastSkyTx = int.MinValue;
         LastEditSingleTile = false;
         Version++;
+        UrgentVersion++;
         EditLog.Clear();
         _editLogStart = Version;
     }
@@ -708,6 +721,29 @@ public static class World3D
             _skyMemoW = 0; // tiles may change before the next call
         }
         GrassCells(e, minTx, minTy, width, height, cells, x0, x1, y0, y1);
+        ConvertCells(e, minTx, minTy, width, cells, x0, x1, y0, y1);
+    }
+
+    // Spread3D's materials over a filled region. Platforms are in no conversion.
+    private static void ConvertCells(in Env e, int minTx, int minTy, int width, ushort[] cells,
+        int x0, int x1, int y0, int y1)
+    {
+        for (int ty = y0; ty < y1; ty++)
+            for (int tx = x0; tx < x1; tx++)
+            {
+                if (!Spread3D.Marked(tx, ty, out ushort[] table))
+                    continue;
+                int i = ((ty - minTy) * width + (tx - minTx)) * e.Depth;
+                bool edited = OverrideColumns.Contains(Key(tx, ty, 0) >> 8);
+                for (int z = 0; z < e.Depth; z++)
+                {
+                    int voxel = cells[i + z] - 1;
+                    if (voxel < 0 || z == e.HomeZ || edited && Overrides.ContainsKey(Key(tx, ty, z)))
+                        continue;
+                    cells[i + z] = (ushort)((table != null ? table[voxel]
+                        : Spread3D.Apply(tx, ty, z, e.HomeZ, (ushort)voxel)) + 1);
+                }
+            }
     }
 
     private static int[] _raise = Array.Empty<int>();
@@ -765,6 +801,7 @@ public static class World3D
         SkyIsland3D.Reset();
         ClearOverrides();
         Natural3D.Reset();
+        Spread3D.Reset();
         LiquidFlow3D.Reset();
         RecordWorldChange();
     }
@@ -997,9 +1034,13 @@ public static class World3D
     {
         int bottom = d.Top + d.Height - 1, right = d.Left + d.Width - 1;
         if (d.Attach is Attach.Floor or Attach.Ceiling)
+        {
+            int ground = d.Attach == Attach.Floor ? bottom + 1 : d.Top - 1;
             for (int x = d.Left; x <= right; x++)
-                if (!SolidAt(e, x, d.Attach == Attach.Floor ? bottom + 1 : d.Top - 1, z))
+                // A converted plant waits for its ground to convert there too.
+                if (!SolidAt(e, x, ground, z) || !Spread3D.Arrived(x, ground, z, e.HomeZ))
                     return false;
+        }
         // Long vines test only their ends: every tile of a vine asks this.
         int step = d.Height > 4 ? d.Height - 1 : 1;
         for (int y = d.Top; y <= bottom; y += step)
@@ -1217,8 +1258,11 @@ public static class World3D
         Env e = ReadEnv();
         if (z >= e.Depth || !TryGetTileType(e, tx, ty, z, out tileType))
             return false;
-        if (tileType == TileID.Mud && !Overrides.ContainsKey(Key(tx, ty, z)))
+        if (Overrides.ContainsKey(Key(tx, ty, z)))
+            return true;
+        if (tileType == TileID.Mud)
             tileType = MudFace(e, tx, ty, z);
+        tileType = Spread3D.Apply(tx, ty, z, e.HomeZ, tileType);
         return true;
     }
 
@@ -2422,7 +2466,7 @@ public static class World3D
         return (h & 0xFFFF) / 65535f;
     }
 
-    private static float SmoothNoise(float fx, float fy, float fz)
+    internal static float SmoothNoise(float fx, float fy, float fz)
     {
         int x0 = (int)MathF.Floor(fx);
         int y0 = (int)MathF.Floor(fy);
@@ -2651,8 +2695,11 @@ public static class World3D
         if (!InBounds(tx, ty, z))
             return false;
         // The bare block: mud drops mud, with or without grass on it.
-        if (!TryGetTileType(ReadEnv(), tx, ty, z, out ushort type))
+        Env e = ReadEnv();
+        if (!TryGetTileType(e, tx, ty, z, out ushort type))
             return false;
+        if (!Overrides.ContainsKey(Key(tx, ty, z)))
+            type = Spread3D.Apply(tx, ty, z, e.HomeZ, type);
 
         KillVoxel(tx, ty, z, type);
 
@@ -2853,11 +2900,13 @@ public static class World3D
                     if (dx * dx + dy * dy + dz * dz > r2)
                         continue;
                     long key = Key(tx, ty, z);
-                    ushort voxel = Overrides.TryGetValue(key, out ushort stored)
-                        ? OverrideVoxel(stored)
+                    bool placed = Overrides.TryGetValue(key, out ushort stored);
+                    ushort voxel = placed ? OverrideVoxel(stored)
                         : entrance.Owned ? entrance.Voxel(z - e.HomeZ) : column.Voxel(e, z);
                     if (voxel == 0)
                         continue;
+                    if (!placed)
+                        voxel = (ushort)(Spread3D.Apply(tx, ty, z, e.HomeZ, (ushort)(voxel - 1)) + 1);
                     carved++;
                     bool vanillaDrops = z == e.HomeZ && Main.tile[tx, ty].HasTile;
                     var (item, stack) = Placing3D.Take(tx, ty, z, vanillaDrops ? -1 : voxel - 1);

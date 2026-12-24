@@ -45,7 +45,7 @@ install: `-p:tML=<folder>\`.
 | hell | Hell is a vast volcanic cavern open at HomeZ ± 40 and sealed at the z edges, ruined towers stand alone (interior ± 10, shell ± 11), lava spans the depth, and HomeZ matches vanilla |
 | sky-islands | round sky islands: watertight bowl water, HomeZ fidelity, house pavilion (DiscWall ± 6 and door jambs ± 2..6 all Sunplate, zero Stone), dig/save-load stability, z-aware swimming |
 | ocean | Ocean seabed varies in 3D relief at shoreline and deep floor, deep water stays open across the depth, HomeZ +/- 1 matches vanilla, no underwater air pockets, liquid cached == full, inland pools untouched |
-| prop-spread | every passive decoration type, and trees, scatter across [12..83] at Depth 96, attached and clear of rock; interactive tiles stay on HomeZ; Ref == World |
+| prop-spread | every passive decoration type, and trees, scatter across [12..83] at Depth 96, attached and clear of rock; interactive tiles stay on HomeZ; Ref == World; cattails, lily pads, bamboo, seaweed, underwater plants, sea oats and oasis plants do too, in their water or on their sand |
 | prop-multi | neighbouring plants, piles, pebbles, sunflowers and vines get their own z while the tiles of one object (by its frames) share it |
 | stalagmite | standing stalagmites scatter on the floor and hanging stalactites from the ceiling, by their frame |
 | jungle-water | no generated voxel hangs over water, inland pools are closed at z = 0 and Depth-1 and open between, Ref == World |

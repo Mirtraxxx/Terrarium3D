@@ -115,6 +115,54 @@ public static class PropAndTerrainChecks
         Spreads("LongMoss", TileID.LongMoss, 1, 1);
         Spreads("CorruptVines", TileID.CorruptVines, 1, 3, hanging: true);
         Spreads("AshVines", TileID.AshVines, 1, 3, hanging: true);
+        // Plants of the water stand or float in it on their own layer, and the
+        // oasis plants stand on their sand.
+        void InWater(string what, ushort type, ushort floor, int depth, int height, int frameX = 0, int width = 1)
+        {
+            FlatGround(10, 200);
+            var zs = new List<int>();
+            for (int x = 16; x <= 96; x++) SyntheticWorld.Set(x, 110, floor);
+            if (depth > 0)
+            {
+                SyntheticWorld.Pool(16, 110 - depth, 96, 109, LiquidID.Water);
+                for (int y = 110 - depth; y <= 109; y++)
+                {
+                    SyntheticWorld.Set(15, y, floor);
+                    SyntheticWorld.Set(97, y, floor);
+                }
+            }
+            bool floating = type == TileID.LilyPad;
+            int top = floating ? 110 - depth : 110 - height;
+            for (int i = 0; i < 8; i++)
+            {
+                int left = 20 + i * 8;
+                Place(type, left, top, width, height, frameX);
+                int z = OneZ(what, left, top, width, height);
+                zs.Add(z);
+                if (z == World3D.HomeZ) continue;
+                Checks.Assert(z >= 12 && z <= 83, $"{what}: z={z} is in the 12-layer edge margin");
+                Checks.Assert(floating || World3D.IsSolid(left, 110, z), $"{what} at {left}, z={z}: no floor");
+                for (int y = Math.Min(top, 110 - depth); y <= (floating ? top + 1 : 109); y++)
+                    Checks.Assert(!World3D.IsSolid(left, y, z), $"{what} at {left}, z={z}: rock at row {y}");
+                Checks.Assert(depth == 0 || Main.tile[left, 110 - depth].LiquidAmount > 0, $"{what}: no water");
+            }
+            if (zs.Count(z => z != World3D.HomeZ) < 6)
+                missing.Add($"{what} [{string.Join(",", zs)}]");
+        }
+
+        InWater("Cattail in a pool", TileID.Cattail, TileID.Grass, 3, 5);
+        InWater("LilyPad", TileID.LilyPad, TileID.JungleGrass, 4, 1);
+        InWater("Bamboo in the shallows", TileID.Bamboo, TileID.JungleGrass, 3, 6);
+        InWater("Seaweed under water", TileID.Seaweed, TileID.Sand, 5, 3);
+        InWater("JunglePlants under water", TileID.JunglePlants, TileID.JungleGrass, 3, 1);
+        InWater("Coral under water", TileID.Coral, TileID.Sand, 4, 1);
+        InWater("SeaOats on sand", TileID.SeaOats, TileID.Sand, 0, 1);
+        foreach (int style in new[] { 0, 3, 8 })
+        {
+            FlatGround(10, 200);
+            for (int x = 16; x <= 96; x++) SyntheticWorld.Set(x, 110, TileID.Sand);
+            InWater($"OasisPlants style {style}", TileID.OasisPlants, TileID.Sand, 0, 2, style * 54, 3);
+        }
         Checks.Assert(missing.Count == 0, "kept on HomeZ: " + string.Join("; ", missing));
 
         // Trees on the same flat ground (root at Grass 110).

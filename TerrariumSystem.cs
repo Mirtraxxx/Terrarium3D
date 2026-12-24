@@ -413,6 +413,7 @@ namespace Terrarium3D
                 {
                     Active3D = false;
                     _skipMouseRecenter = true;
+                    Chest3D.CloseIf3D(local);
                     Minecart3D.Reset();
                     WeaponVfx3D.Reset();
                     MobilityVfx3D.Reset();
@@ -454,6 +455,7 @@ namespace Terrarium3D
                     {
                         Active3D = false;
                         _skipMouseRecenter = true;
+                        Chest3D.CloseIf3D(local);
                         Minecart3D.Reset();
                         AutoBoss2D = true;
                         _announcedBossDead = false;
@@ -842,7 +844,8 @@ namespace Terrarium3D
                     PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
                 }
                 else if (local.HeldItem != null && local.HeldItem.pick > 0
-                    && Crafting3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine))
+                    && (Crafting3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)
+                        || Chest3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)))
                 {
                     _mineCooldown = Math.Clamp(local.HeldItem.useTime / 60f, 0.12f, 0.35f);
                     PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
@@ -947,7 +950,10 @@ namespace Terrarium3D
                     {
                         int chestIndex = Chest.FindChest(h.Tx, h.Ty);
                         if (chestIndex >= 0)
+                        {
+                            Chest3D.BeforeOpenVanilla(local);
                             local.OpenChest(h.Tx, h.Ty, chestIndex);
+                        }
                     }
                     _placeCooldown = 0.25f;
                 }
@@ -1468,6 +1474,10 @@ namespace Terrarium3D
                     }
                 }
             }
+            bool has3DChest = Chest3D.TryFindClosestInCone(eye, dirNorm, bestDist, out Chest3D.StoredChest best3D, out float dist3D);
+            if (has3DChest && (!found || dist3D < bestDist))
+                return Chest3D.OpenOrToggle(local, best3D);
+
             if (!found)
                 return false;
 
@@ -1489,6 +1499,7 @@ namespace Terrarium3D
             int chestIdx = Chest.FindChest(cx, cy);
             if (chestIdx < 0)
                 return false;
+            Chest3D.BeforeOpenVanilla(local);
             local.OpenChest(cx, cy, chestIdx);
             Main.playerInventory = true;
             return true;

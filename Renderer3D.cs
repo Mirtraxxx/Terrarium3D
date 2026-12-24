@@ -61,37 +61,37 @@ namespace Terrarium3D
         {
             public Layer Layer;
             public bool Lid;
-            public int X, Y, Start, Count, Sign; // Start is relative to Bucket, after Pack to the layer
+            public int X, Y, Z, Start, Count, Sign; // Start is relative to Bucket, after Pack to the layer
             public List<VertexPositionColorTexture> Bucket;
             public float Angle;
             public Vector3 Pivot;
         }
 
         private static void Capture(ChunkMesh chunk, List<VertexPositionColorTexture> mesh,
-            int start, PartKind kind, int x, int y, Vector3 pivot = default, int sign = 0)
+            int start, PartKind kind, int x, int y, Vector3 pivot = default, int sign = 0, int z = 0)
         {
             if (start == mesh.Count) return;
             chunk.Parts.Add(new MovingPart
             {
-                X = x, Y = y, Lid = kind == PartKind.Lid, Start = start, Count = mesh.Count - start, Bucket = mesh,
+                X = x, Y = y, Z = z, Lid = kind == PartKind.Lid, Start = start, Count = mesh.Count - start, Bucket = mesh,
                 Layer = kind switch { PartKind.Trunk => Layer.Trunk, PartKind.Crown => Layer.TreeTop, _ => Layer.Models },
                 Pivot = pivot, Sign = sign
             });
         }
 
         // Keep lid progress across chunk replacements caused by lighting and tile edits.
-        private readonly Dictionary<(int X, int Y), float> _lidAngles = new();
+        private readonly Dictionary<(int X, int Y, int Z), float> _lidAngles = new();
         private ulong _animationTick;
         private bool _partsMoving;
         private void AnimateProps()
         {
             int index = Main.LocalPlayer.chest;
-            Chest open = (uint)index < Main.chest.Length ? Main.chest[index] : null;
+            bool hasOpen = (uint)index < Main.chest.Length && Main.chest[index] != null;
             float step = Math.Min(1f, (Main.GameUpdateCount - _animationTick) / 13f);
             _animationTick = Main.GameUpdateCount;
             float timer = SandboxHooks.TreeShakeTimer;
             float wobble = MathF.Sin(timer * 74f) * Math.Clamp(timer * 4f, 0f, 1f) * 0.14f;
-            if (open == null && _lidAngles.Count == 0 && wobble == 0f && !_partsMoving)
+            if (!hasOpen && _lidAngles.Count == 0 && wobble == 0f && !_partsMoving)
                 return;
             _partsMoving = false;
             foreach (var chunk in _chunks.Values)
@@ -100,11 +100,11 @@ namespace Terrarium3D
                 foreach (var part in chunk.Parts)
                 {
                     float target = part.Lid
-                        ? (open != null && open.x == part.X && open.y == part.Y ? 1f : 0f)
+                        ? (hasOpen && Chest3D.IsOpenAt(part.X, part.Y, part.Z) ? 1f : 0f)
                         : (part.X == SandboxHooks.ShakingTreeTx && part.X >= 0 ? wobble : 0f);
                     if (part.Lid)
                     {
-                        var key = (part.X, part.Y);
+                        var key = (part.X, part.Y, part.Z);
                         _lidAngles.TryGetValue(key, out float previous);
                         target = previous + Math.Clamp(target - previous, -step, step);
                         if (target > 0) _lidAngles[key] = target;
@@ -1999,7 +1999,8 @@ namespace Terrarium3D
                     continue; // platform, drawn with the voxels
                 if (oz == World3D.HomeZ && t.HasTile && t.TileType == propType)
                     continue;
-                if (EmitModelAt(chunk, models, propType, 0, 0, tx, ty, oz + 0.5f, 0))
+                int modelFx = Chest3D.TryGetPlaced(tx, ty, oz, out var placedChest) ? placedChest.Style * 36 : 0;
+                if (EmitModelAt(chunk, models, propType, modelFx, 0, tx, ty, oz + 0.5f, 0))
                     continue;
                 if (!TryGetTileTextureCached(propType, out Texture2D overrideTex))
                     continue;
@@ -2551,7 +2552,7 @@ namespace Terrarium3D
                         Part(0, 0.72f, i * 0.69f, 0.08f, 0.15f, 0.03f, bark);
                     }
                     int front = facingSign == 0 ? -1 : facingSign;
-                    Capture(chunk, mesh, lidStart, PartKind.Lid, tx, ty, root + new Vector3(0, 0.89f, -front * 0.61f), front);
+                    Capture(chunk, mesh, lidStart, PartKind.Lid, tx, ty, root + new Vector3(0, 0.89f, -front * 0.61f), front, (int)MathF.Floor(zCenter));
                     break;
                 case TileID.Tables:
                     Part(0, 1.72f, 0, 3, 0.28f, 1.42f, wood);

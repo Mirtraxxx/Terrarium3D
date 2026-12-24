@@ -68,6 +68,7 @@ public static class Checks
         ("craft-mining", CraftingChecks.Mining),
         ("place-consumes", CraftingChecks.PlacingConsumes),
         ("craft-hidden-player", CraftingChecks.HiddenPlayerStaysPut),
+        ("chest-3d", Chest3DChecks.Run),
         ("flight-vanilla", MovementChecks.FlightMatchesVanilla),
         ("boots-vanilla", MovementChecks.BootsMatchVanilla),
         ("fast-collision", MovementChecks.FastMovementCollides),

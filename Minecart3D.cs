@@ -39,54 +39,29 @@ public static class Minecart3D
     // Tile row containing world Y (same convention as Enemy3D/Player3D).
     private static int TileFromY(float y) => -(int)MathF.Floor(y) - 1;
 
-    // Rail edge heights for one track tile, then linear interpolation.
-    // Flat rail sits near the tile bottom + 0.25f; diagonal neighbours
-    // form a seamless 45-degree ramp (0.05f inset at both ends).
+    // The rail's height at both edges of a track tile, shared by the drawn track and the cart. Each
+    // edge follows the neighbour on its own side, so the rails of two joined tiles always meet.
+    internal static void RailEdges(int tx, int ty, out float leftY, out float rightY, out bool left, out bool right)
+    {
+        float Edge(int side, out bool joined)
+        {
+            bool up = HasTrackAt(tx + side, ty - 1);
+            joined = up || HasTrackAt(tx + side, ty) || HasTrackAt(tx + side, ty + 1);
+            return -ty + (up ? 0.18f : -0.82f);
+        }
+        leftY = Edge(-1, out left);
+        rightY = Edge(1, out right);
+    }
+
     private static bool TryGetRail(int tx, int ty, float fracX, out float railY, out float slope)
     {
         railY = 0f;
         slope = 0f;
         if (!HasTrackAt(tx, ty))
             return false;
-
-        bool leftUp = HasTrackAt(tx - 1, ty - 1);
-        bool leftFlat = HasTrackAt(tx - 1, ty);
-        bool leftDown = HasTrackAt(tx - 1, ty + 1);
-        bool rightUp = HasTrackAt(tx + 1, ty - 1);
-        bool rightFlat = HasTrackAt(tx + 1, ty);
-        bool rightDown = HasTrackAt(tx + 1, ty + 1);
-
-        float yL;
-        float yR;
-        if (rightUp || leftDown)
-        {
-            // Rising to the right: connects seamlessly to (tx + 1, ty - 1).
-            yL = -(ty + 1) + 0.05f;
-            yR = -ty + 0.05f;
-        }
-        else if (rightDown || leftUp)
-        {
-            // Falling to the right: connects seamlessly to (tx + 1, ty + 1).
-            yL = -ty + 0.05f;
-            yR = -(ty + 1) + 0.05f;
-        }
-        else
-        {
-            // Flat (also covers leftFlat/rightFlat-only connections).
-            float baseY = -(ty + 1) + 0.25f;
-            yL = baseY;
-            yR = baseY;
-        }
-
-        // leftFlat/rightFlat are intentionally read for clarity: a flat
-        // neighbour alone keeps the rail flat; diagonal neighbours above
-        // take precedence when both kinds of connection exist.
-        _ = leftFlat;
-        _ = rightFlat;
-
-        fracX = Math.Clamp(fracX, 0f, 1f);
-        railY = MathHelper.Lerp(yL, yR, fracX);
-        slope = MathF.Atan2(yR - yL, 1f);
+        RailEdges(tx, ty, out float leftY, out float rightY, out _, out _);
+        railY = MathHelper.Lerp(leftY, rightY, Math.Clamp(fracX, 0f, 1f));
+        slope = MathF.Atan(rightY - leftY);
         return true;
     }
 
@@ -246,6 +221,8 @@ public static class Minecart3D
         int ntx = (int)MathF.Floor(nextX);
         int currentTx = (int)MathF.Floor(player.Position.X);
         int currentTy = TileFromY(player.Position.Y);
+        if (!HasTrackAt(currentTx, currentTy) && HasTrackAt(currentTx, currentTy + 1))
+            currentTy++; // the high end of a ramp rises into the row above
 
         // Prefer the diagonal connected to the current tile, then flat,
         // then the other diagonal. Within the same tile, stay on its row.

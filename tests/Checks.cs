@@ -64,6 +64,8 @@ public static class Checks
         ("boots-vanilla", MovementChecks.BootsMatchVanilla),
         ("fast-collision", MovementChecks.FastMovementCollides),
         ("frame-rate", MovementChecks.FrameRateIndependent),
+        ("teleports", MovementChecks.TeleportsCarryTheBody),
+        ("cart-ramps", MovementChecks.CartRampsJoin),
         ("avatar-facing", PlayerBillboardChecks.Direction),
         ("avatar-walk", PlayerBillboardChecks.Walk),
         ("avatar-wings", PlayerBillboardChecks.Wings),

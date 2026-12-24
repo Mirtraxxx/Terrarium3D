@@ -66,6 +66,84 @@ public static class MovementChecks
         Main.worldSurface = surface;
     }
 
+    // A magic mirror (Player.Spawn) and a teleporter (Player.Teleport), used far off in depth and
+    // high up, through the sync that follows every tick.
+    public static void TeleportsCarryTheBody()
+    {
+        Flat();
+        // Spawning flashes the window's icon and refreshes the lights: there is no window here.
+        // Before the mod's hooks, which would compile these calls inline.
+        foreach (var (type, name) in new[] { (typeof(Main), "NotifyOfEvent"), (typeof(Lighting), "Clear"), (typeof(Player), "ForceUpdateBiomes") })
+            hooks.Add(new ILHook(type.GetMethod(name, Any | System.Reflection.BindingFlags.Instance), il => { il.Body.Instructions.Clear(); il.IL.Emit(Mono.Cecil.Cil.OpCodes.Ret); }));
+        var hooksOf = typeof(TerrariumSystem).Assembly.GetType("Terrarium3D.Teleport3D");
+        if (hooksOf != null) ((Terraria.ModLoader.ModSystem)Activator.CreateInstance(hooksOf)).Load();
+        var active = typeof(TerrariumSystem).GetProperty("Active3D", Any);
+        int me = Main.myPlayer, spawnX = Main.spawnTileX, spawnY = Main.spawnTileY;
+        bool menu = Main.gameMenu;
+        Player3D body = TerrariumSystem.Player;
+        try
+        {
+            active.SetValue(null, true);
+            Main.gameMenu = false;
+            Player p = Main.player[0] = NewPlayer();
+            Main.myPlayer = 0;
+            p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
+            (Main.spawnTileX, Main.spawnTileY) = (300, FloorY);
+            foreach (string way in new[] { "mirror", "teleporter" })
+            {
+                body.Position = new Vector3(100.5f, -FloorY + 90f, World3D.HomeZ + 20.5f);
+                body.Yaw = 1f;
+                body.SyncToTerraria(p);
+                for (int i = 0; i < 10; i++) body.Update(1f / 60f, 0f, 0f, false, false); // falling
+                body.SyncToTerraria(p);
+                if (way == "mirror") p.Spawn(PlayerSpawnContext.RecallFromItem);
+                else p.Teleport(new Vector2(300 * 16, FloorY * 16 - p.height));
+                for (int i = 0; i < 30; i++)
+                {
+                    body.Update(1f / 60f, 0f, 0f, false, false, false, p);
+                    body.SyncToTerraria(p);
+                }
+                Checks.Assert(Math.Abs(body.Position.X - 300.5f) < 1.5f && Math.Abs(body.Position.Y + FloorY) < 0.1f && body.Position.Z == World3D.HomeZ + 0.5f,
+                    $"{way}: the body is at {body.Position}");
+                Checks.Assert(Math.Abs(p.Center.X / 16f - body.Position.X) < 0.01f && body.Yaw == 1f, $"{way}: Terraria's player or the view stayed behind");
+                Checks.Assert(p.statLife == 500, $"{way}: landing cost {500 - p.statLife} life");
+            }
+        }
+        finally
+        {
+            active.SetValue(null, false);
+            Main.gameMenu = menu;
+            (Main.myPlayer, Main.spawnTileX, Main.spawnTileY) = (me, spawnX, spawnY);
+            World3D.Reset();
+        }
+    }
+
+    // A cart over level track, a descent, level track and a climb never jumps where they join.
+    public static void CartRampsJoin()
+    {
+        Flat();
+        int[] steps = { 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, -1, -1, -1, -1, 0, 0, 0, 0 };
+        int y = FloorY - 10, x = 300;
+        foreach (int step in steps)
+            SyntheticWorld.Set(x++, y += step, TileID.MinecartTrack);
+        World3D.Reset();
+        Player3D body = TerrariumSystem.Player;
+        foreach (float dt in new[] { 1f / 60f, 1f / 25f })
+        {
+            body.Position = new Vector3(300.5f, -(FloorY - 10) - 1f, World3D.HomeZ + 0.5f);
+            body.Velocity = Vector3.Zero;
+            Checks.Assert(Minecart3D.TryMountNear(body, body.Position, Vector3.UnitX), "no cart");
+            while (body.Position.X < 318.5f)
+            {
+                Vector3 from = body.Position;
+                Checks.Assert(Minecart3D.Update(dt, null, body, 1f, false, false), $"the cart left the track at {from}");
+                float across = body.Position.X - from.X, rise = Math.Abs(body.Position.Y - from.Y);
+                Checks.Assert(across > 0f && rise <= across + 0.001f, $"the rail jumps {rise} within {across} at {from}");
+            }
+            Minecart3D.Reset();
+        }
+    }
+
     private static void Flat()
     {
         SyntheticWorld.Build();

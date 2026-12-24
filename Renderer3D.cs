@@ -2606,29 +2606,11 @@ namespace Terrarium3D
             return true;
         }
 
-        private static bool HasTrack(int x, int y)
-        {
-            if ((uint)x >= Main.maxTilesX || (uint)y >= Main.maxTilesY)
-                return false;
-            Tile tile = Main.tile[x, y];
-            return tile.HasTile && tile.TileType == TileID.MinecartTrack;
-        }
-
-        private static float TrackProfile(int x, int y, out float leftY, out bool left, out bool right)
-        {
-            bool lu = HasTrack(x - 1, y - 1), ld = HasTrack(x - 1, y + 1);
-            bool ru = HasTrack(x + 1, y - 1), rd = HasTrack(x + 1, y + 1);
-            left = lu || ld || HasTrack(x - 1, y);
-            right = ru || rd || HasTrack(x + 1, y);
-            float slope = ru || ld ? 1f : rd || lu ? -1f : 0f;
-            leftY = -y + (slope > 0 ? -0.95f : slope < 0 ? 0.05f : -0.82f);
-            return slope;
-        }
-
         private void EmitTrack(List<VertexPositionColorTexture> mesh, int tx, int ty, Color tileLight)
         {
             int z = World3D.HomeZ;
-            float slope = TrackProfile(tx, ty, out float leftY, out bool left, out bool right);
+            Minecart3D.RailEdges(tx, ty, out float leftY, out float rightY, out bool left, out bool right);
+            float slope = rightY - leftY;
             Vector3 origin = new(tx, leftY, z + 0.5f);
             Vector3 light = Warm(tileLight, tx, ty, origin.Z).ToVector3();
             Color steel = new(new Color(231, 240, 249).ToVector3() * Vector3.Max(light, new Vector3(0.36f)));
@@ -2713,32 +2695,9 @@ namespace Terrarium3D
                 => EmitQuad(mesh, a, b, c, d, Vector2.Zero, Vector2.Zero, Vector2.Zero, Vector2.Zero, tint, default);
         }
 
-        private static Vector3 CartOrigin(Player3D player)
-        {
-            Vector3 origin = player.Position;
-            int tx = (int)MathF.Floor(origin.X);
-            int ty = (int)MathF.Floor(-origin.Y);
-            float nearest = float.MaxValue;
-            for (int row = ty - 1; row <= ty + 2; row++)
-            {
-                if (!HasTrack(tx, row))
-                    continue;
-                float slope = TrackProfile(tx, row, out float leftY, out _, out _);
-                float railY = leftY + (origin.X - tx) * slope;
-                float distance = MathF.Abs(railY - player.Position.Y);
-                if (distance < nearest)
-                {
-                    nearest = distance;
-                    origin.Y = railY;
-                }
-            }
-
-            return origin;
-        }
-
         private void DrawMinecart(GraphicsDevice gd, Player3D player, bool firstPerson)
         {
-            Vector3 origin = CartOrigin(player);
+            Vector3 origin = player.Position;
             float pitch = Minecart3D.SlopePitch;
             // Keep the camera and aiming ray unchanged. Lift the first-person
             // model so its highest lip stays just below the horizontal sightline.
@@ -3384,7 +3343,7 @@ namespace Terrarium3D
                     {
                         gd.DepthStencilState = DepthStencilState.Default;
                         _propEffect.World = Minecart3D.IsRiding
-                            ? PlayerBillboard3D.CartWorld(feet, CartOrigin(player), Minecart3D.SlopePitch)
+                            ? PlayerBillboard3D.CartWorld(feet, player.Position, Minecart3D.SlopePitch)
                             : Mount3D.BillboardWorld(player);
                         DrawSprite(gd, frame, frame.Bounds, right, feet.X, feet.Y - PlayerBillboard3D.BottomOffset,
                             PlayerBillboard3D.Scale, EntityLight((int)feet.X, (int)-(feet.Y + 0.5f), PropFloor), false, feet.Z);

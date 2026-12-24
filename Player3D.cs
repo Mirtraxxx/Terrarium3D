@@ -119,6 +119,7 @@ public partial class Player3D
     {
         Position = new Vector3(player.Center.X / 16f, -player.Bottom.Y / 16f, World3D.HomeZ + 0.5f);
         ClampToWorld();
+        _fallPeakY = Position.Y;
         Velocity = Vector3.Zero;
         Yaw = -MathF.PI * 0.5f;
         FacingYaw = Yaw;

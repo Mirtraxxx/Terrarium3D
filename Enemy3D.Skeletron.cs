@@ -478,9 +478,19 @@ public static partial class Enemy3D
     {
         Vector3 eye = Matrix.Invert(effect.View).Translation;
         var bone = TextureAssets.BoneArm;
+        SpriteQuad(npc, right, eye, frame, tex.Width, tex.Height, shade, Quads);
+        float lift = GroundLift(Quads);
         if (npc.type == NPCID.SkeletronHand && bone?.IsLoaded == true)
-            Draw(gd, effect, bone.Value, ArmQuads(npc, right, eye, bone.Value.Width, bone.Value.Height, shade, Quads));
-        Draw(gd, effect, tex, SpriteQuad(npc, right, eye, frame, tex.Width, tex.Height, shade, Quads));
+        {
+            int count = ArmQuads(npc, right, eye, bone.Value.Width, bone.Value.Height, shade, Quads);
+            if (count > 0) // the wrist goes up with the hand
+                Quads[0].Position.Y = Quads[3].Position.Y = Quads[1].Position.Y += lift;
+            DrawSolid(gd, effect, bone.Value, count);
+        }
+        SpriteQuad(npc, right, eye, frame, tex.Width, tex.Height, shade, Quads);
+        Lift(6);
+        TurnQuads(Quads, 6, GetWorldCenter(npc), Outward(Quads, eye), Ahead(npc.type == NPCID.SkeletronHand ? Main.npc[(int)npc.ai[1]] : npc));
+        DrawSolid(gd, effect, tex, 6);
     }
 
     private static void Draw(GraphicsDevice gd, AlphaTestEffect effect, Texture2D tex, int vertices)

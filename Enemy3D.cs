@@ -46,6 +46,7 @@ public static partial class Enemy3D
         public Vector3 DashDir; // locked charge vector (Eye) / horizontal heading of the last leap (King Slime)
         public float TeleportZ; // depth of King Slime's teleport; vanilla keeps x and y in localAI
         public bool Summoned; // released by King Slime: fights from the start
+        public bool Struck; // the Brain or a Creeper, since its last tick
         // Mobs running vanilla's ranged AI (Enemy3D.Ranged.cs).
         public float HeadingX, HeadingZ; // last way to the player in X/Z
         public bool CollideX, CollideY;
@@ -66,11 +67,11 @@ public static partial class Enemy3D
     }
 
     public static bool IsBossSupportedIn3D(NPC npc)
-        => npc != null && npc.active && (npc.type is NPCID.KingSlime or NPCID.EyeofCthulhu || IsSkeletron(npc));
+        => npc != null && npc.active && (npc.type is NPCID.KingSlime or NPCID.EyeofCthulhu or NPCID.QueenBee or NPCID.Deerclops || IsSkeletron(npc) || IsBrain(npc) || IsEaterOfWorlds(npc));
 
     // Only single-segment mobs near the player get 3D physics, plus the
     // 3D-supported bosses at any distance (their teleport and despawn are here).
-    // Other bosses, worms (realLife >= 0 / aiStyle 6) and distant mobs keep
+    // Other bosses, other worms (realLife >= 0 / aiStyle 6) and distant mobs keep
     // vanilla AI.
     public static bool IsControlling(NPC npc)
     {
@@ -78,7 +79,7 @@ public static partial class Enemy3D
             return false;
         if (!IsBossSupportedIn3D(npc) && npc.boss)
             return false;
-        if (npc.realLife >= 0 || npc.aiStyle == NPCAIStyleID.Worm)
+        if (npc.realLife >= 0 || (npc.aiStyle == NPCAIStyleID.Worm && !IsEaterOfWorlds(npc)))
             return false;
         // Cursed, or Skeletron is dead: vanilla's AI is what removes him.
         if (npc.type == NPCID.OldMan && (npc.ai[3] == 1f || NPC.downedBoss3))
@@ -128,6 +129,8 @@ public static partial class Enemy3D
             return;
         if (npc.boss || npc.knockBackResist <= 0.01f)
             return; // bosses shouldn't get punted into space
+        if (IsBrain(npc))
+            return; // StrikeBrain has pushed it
         States[npc.whoAmI].Vel += impulse;
         if (impulse.Y > 0.5f)
             States[npc.whoAmI].OnGround = false;
@@ -169,6 +172,12 @@ public static partial class Enemy3D
                 }
                 else if (IsSkeletron(npc))
                     InitSkeletron(ref s, npc, player);
+                else if (npc.type is NPCID.QueenBee or NPCID.Deerclops)
+                    InitQueenBee(ref s, npc, player);
+                else if (IsBrain(npc))
+                    InitBrain(ref s, npc, player);
+                else if (IsEaterOfWorlds(npc))
+                    InitEater(ref s, npc, player);
                 else if (npc.type == NPCID.EyeofCthulhu)
                 {
                     s.Pos = player.Position + new Vector3(12f, 10f, 0f);
@@ -211,6 +220,22 @@ public static partial class Enemy3D
                     continue;
                 }
             }
+            else if (IsBrain(npc))
+            {
+                if (!UpdateBrain(ref s, npc, player))
+                {
+                    s.Active = false;
+                    continue;
+                }
+            }
+            else if (IsEaterOfWorlds(npc))
+            {
+                if (!UpdateEater(ref s, npc, player))
+                {
+                    s.Active = false;
+                    continue;
+                }
+            }
             else if (IsRanged(npc))
                 MoveRanged(ref s, npc, dt, halfW, height, wasOnGround);
             else if (IsFlyer(npc))
@@ -247,7 +272,8 @@ public static partial class Enemy3D
 
             if (Main.maxTilesX > 4)
                 s.Pos.X = Math.Clamp(s.Pos.X, 2f, Main.maxTilesX - 2f);
-            s.Pos.Z = Math.Clamp(s.Pos.Z, halfW + 0.1f, World3D.Depth - halfW - 0.1f);
+            if (!IsEaterOfWorlds(npc)) // a worm turns around in the solid past the edge
+                s.Pos.Z = Math.Clamp(s.Pos.Z, halfW + 0.1f, World3D.Depth - halfW - 0.1f);
             SyncBack(npc, s);
         }
     }
@@ -320,6 +346,7 @@ public static partial class Enemy3D
         s.OldVel = s.Spot = Vector3.Zero;
         s.DoorTimer = s.DoorHits = 0;
         s.ShutDoor = false;
+        s.Struck = false;
     }
 
     // PreAI replaces the vanilla AI, and with it the rule that puts a town NPC back
@@ -1320,7 +1347,9 @@ public class Enemy3DGlobalNPC : GlobalNPC
             return false; // critters/town NPCs never damage the player
         if (TerrariumSystem.Active3D && target == Main.LocalPlayer)
         {
-            if (Enemy3D.IsSkeletron(npc))
+            if (npc.type == NPCID.Deerclops)
+                return true; // its own boxes decide, claws included (Enemy3D.Deerclops.cs)
+            if (Enemy3D.IsHive(npc) || Enemy3D.IsSkeletron(npc) || Enemy3D.IsBrain(npc) || Enemy3D.IsEaterOfWorlds(npc))
                 return Enemy3D.SkeletronTouches(npc);
             float dz = MathF.Abs(Enemy3D.GetZ(npc) - TerrariumSystem.Player.Position.Z);
             float tolerance = npc.boss ? Math.Clamp(npc.width / 32f, 1.0f, 3.6f) + 0.75f : 1.35f;

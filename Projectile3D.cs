@@ -43,6 +43,7 @@ public static class Projectile3D
     // The projectile the 3D update is moving right now, and its depth speed.
     internal static bool Moving(Projectile p) => _moving >= 0 && Main.projectile[_moving] == p;
     internal static ref float MovingVz => ref States[_moving].Vz;
+    internal static ref float MovingZ => ref States[_moving].Z;
 
     private static bool In3D
         => TerrariumSystem.Active3D && !Main.gameMenu && Main.netMode == NetmodeID.SinglePlayer;
@@ -103,6 +104,7 @@ public static class Projectile3D
     private static void Spawned(IEntitySource source, int slot)
     {
         States[slot] = default;
+        Enemy3D.ForgetHand(slot);
         if (!In3D)
             return;
         Projectile p = Main.projectile[slot];
@@ -195,6 +197,7 @@ public static class Projectile3D
         if (!p.hostile)
             return;
         if (p.type == ProjectileID.Skull) return; // homed in Enemy3D.SkullAI
+        if (Enemy3D.IsPlacedHand(p)) return; // turned in Enemy3D.HandAI
         Vector2 after = p.velocity;
         if (after == Vector2.Zero)
         {
@@ -542,11 +545,14 @@ public static class Projectile3D
         // this one (Grapple3D has one), which left the hook dead.
         On_Projectile.VanillaAI += OnVanillaAI;
         On_Projectile.VanillaAI += Enemy3D.SkullAI;
+        On_NPC.StrikeNPC_HitInfo_bool_bool += Enemy3D.StrikeBrain;
         On_Projectile.HandleMovement += OnHandleMovement;
         On_Projectile.UpdatePosition += OnUpdatePosition;
 
         // Every hostile hit on the player asks Colliding first, before any side effect.
         On_Projectile.Colliding += (orig, self, mine, target) =>
+            self.type == ProjectileID.DeerclopsIceSpike && self.hostile && In3D && Owns(self)
+                && target == Main.player[Main.myPlayer].getRect() ? Enemy3D.SpikeTouches(self) :
             !(self.hostile && In3D && Owns(self) && target == Main.player[Main.myPlayer].getRect() && !TouchesPlayer(self))
             && orig(self, mine, target);
         // Your own bombs skip Colliding.

@@ -46,6 +46,8 @@ public static partial class Enemy3D
             410, 423, // the Stardust spider thrown by 409, and the Nebula beast
             101, 260, 261, // the clinger, the giant fungi bulb and its spore
             237, 238, // black recluse and jungle creeper on a wall
+            210, 211, 222, // bees and their queen (Enemy3D.QueenBee.cs)
+            668, // Deerclops (Enemy3D.Deerclops.cs)
         })
             ranged[type] = true;
         return ranged;
@@ -61,7 +63,8 @@ public static partial class Enemy3D
 
     internal static bool RunsVanillaAI(NPC npc)
         => npc.whoAmI >= 0 && npc.whoAmI < States.Length && Main.npc[npc.whoAmI] == npc
-            && States[npc.whoAmI].Active && IsRanged(npc) && Main.LocalPlayer?.dead != true;
+            && States[npc.whoAmI].Active && IsRanged(npc)
+            && (Main.LocalPlayer?.dead != true || npc.type is NPCID.QueenBee or NPCID.Deerclops); // they have to leave
 
     private static void OnVanillaAI(On_NPC.orig_VanillaAI orig, NPC npc)
     {
@@ -221,6 +224,11 @@ public static partial class Enemy3D
         z = vz = 0f;
         if (_frame != npc)
             return false;
+        if (p.type == ProjectileID.InsanityShadowHostile && npc.type == NPCID.Deerclops)
+        {
+            PlaceHand(p, out z, out vz);
+            return true;
+        }
         Vector3 at = Unswung(p.Center.X, p.Center.Y);
         z = Math.Clamp(at.Z, 0f, World3D.Depth - 0.01f);
         p.position.X = at.X * 16f - p.width / 2f;
@@ -341,6 +349,8 @@ public static partial class Enemy3D
     internal static void InstallHooks()
     {
         On_NPC.VanillaAI += OnVanillaAI;
+        On_NPC.VanillaAI += OnQueenBeeAI;
+        InstallDeerclops();
         On_NPC.NewNPC += (orig, source, x, y, type, start, ai0, ai1, ai2, ai3, target) =>
         {
             int i = orig(source, x, y, type, start, ai0, ai1, ai2, ai3, target);

@@ -845,7 +845,8 @@ namespace Terrarium3D
                 }
                 else if (local.HeldItem != null && local.HeldItem.pick > 0
                     && (Crafting3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)
-                        || Chest3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)))
+                        || Chest3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)
+                        || Door3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)))
                 {
                     _mineCooldown = Math.Clamp(local.HeldItem.useTime / 60f, 0.12f, 0.35f);
                     PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
@@ -936,16 +937,20 @@ namespace Terrarium3D
             {
                 Raycast3D.HitResult h = CurrentTarget.Value;
                 ushort tileType = 0;
-                bool interactive = h.Z == World3D.HomeZ && World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out tileType)
-                    && (tileType == TileID.ClosedDoor || tileType == TileID.OpenDoor
-                        || tileType == TileID.Containers || tileType == TileID.Containers2);
+                bool interactive = World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out tileType)
+                    && (Door3D.IsDoorTile(tileType)
+                        || (h.Z == World3D.HomeZ && (tileType == TileID.Containers || tileType == TileID.Containers2)));
 
                 if (interactive)
                 {
-                    if (tileType == TileID.ClosedDoor)
+                    if (h.Z != World3D.HomeZ && Door3D.IsDoorTile(tileType))
+                        Door3D.Toggle(h.Tx, h.Ty, h.Z, dir.X >= 0f ? 1 : -1);
+                    else if (tileType == TileID.ClosedDoor)
                         World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.OpenDoor(h.Tx, h.Ty, 1));
                     else if (tileType == TileID.OpenDoor)
                         World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.CloseDoor(h.Tx, h.Ty));
+                    else if (tileType is TileID.TallGateClosed or TileID.TallGateOpen)
+                        World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.ShiftTallGate(h.Tx, h.Ty, tileType == TileID.TallGateOpen));
                     else
                     {
                         int chestIndex = Chest.FindChest(h.Tx, h.Ty);
@@ -1475,8 +1480,16 @@ namespace Terrarium3D
                 }
             }
             bool has3DChest = Chest3D.TryFindClosestInCone(eye, dirNorm, bestDist, out Chest3D.StoredChest best3D, out float dist3D);
-            bool has3DProp = Interact3D.TryFindClosestOffHome(eye, dirNorm, has3DChest ? dist3D : bestDist,
+            float limitProp = has3DChest ? dist3D : bestDist;
+            bool has3DProp = Interact3D.TryFindClosestOffHome(eye, dirNorm, limitProp,
                 out Interact3D.Target prop3D, out float distProp);
+            float limitDoor = has3DProp ? distProp : limitProp;
+            bool has3DDoor = Door3D.TryFindClosestInCone(eye, dirNorm, limitDoor,
+                out Door3D.DoorRecord door3D, out float distDoor);
+            if (has3DDoor && (!found || distDoor < bestDist)
+                && (!has3DChest || distDoor < dist3D)
+                && (!has3DProp || distDoor < distProp))
+                return Door3D.Toggle(door3D.Tx, door3D.TopY, door3D.Z, dirNorm.X >= 0f ? 1 : -1);
             if (has3DProp && (!found || distProp < bestDist) && (!has3DChest || distProp < dist3D))
                 return Interact3D.UseOffHome(local, prop3D);
             if (has3DChest && (!found || dist3D < bestDist))

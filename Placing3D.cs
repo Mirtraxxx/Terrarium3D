@@ -39,9 +39,11 @@ public static class Placing3D
             || (type < Main.tileSolid.Length && !Main.tileSolid[type]));
         bool placed = Chest3D.IsChestTile(type)
             ? Chest3D.Place(tx, ty, z, type, item.placeStyle, paid.type)
-            : isProp
-                ? World3D.PlaceProp(tx, ty, z, type, item.placeStyle, player.direction)
-                : World3D.PlaceBlock(tx, ty, z, type, item.placeStyle);
+            : Door3D.IsClosedDoorTile(type)
+                ? Door3D.Place(tx, ty, z, type, item.placeStyle, paid.type)
+                : isProp
+                    ? World3D.PlaceProp(tx, ty, z, type, item.placeStyle, player.direction)
+                    : World3D.PlaceBlock(tx, ty, z, type, item.placeStyle);
         if (!placed)
             return false;
 
@@ -49,7 +51,7 @@ public static class Placing3D
             return true;
         Tile tile = Main.tile[tx, ty];
         bool vanillaDrops = z == World3D.HomeZ && tile.HasTile && tile.TileType == type;
-        if (!vanillaDrops && !Crafting3D.IsPlacedObject(type) && !Chest3D.IsChestTile(type))
+        if (!vanillaDrops && !Crafting3D.IsPlacedObject(type) && !Chest3D.IsChestTile(type) && !Door3D.IsClosedDoorTile(type))
             PlacedItems[(tx, ty, z)] = paid.type;
         if (--paid.stack <= 0)
             paid.TurnToAir();

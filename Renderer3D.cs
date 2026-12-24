@@ -1989,7 +1989,19 @@ namespace Terrarium3D
                 if (propType is TileID.ClosedDoor or TileID.OpenDoor)
                 {
                     if (oz != World3D.HomeZ || !t.HasTile || t.TileType is not (TileID.ClosedDoor or TileID.OpenDoor))
-                        EmitDoor(models, tx, ty, oz, propType == TileID.OpenDoor, 0, 0, tileLight);
+                    {
+                        bool below = World3D.TryGetOverride(tx, ty + 1, oz, out ushort belowType) && belowType == propType;
+                        if (!below)
+                        {
+                            int doorStyle = 0, doorFrameX = 0;
+                            if (Door3D.TryFindAt(tx, ty, oz, out var door3D))
+                            {
+                                doorStyle = door3D.Style;
+                                doorFrameX = door3D.SwingDir < 0 ? 36 : 0;
+                            }
+                            EmitDoor(models, tx, ty, oz, propType == TileID.OpenDoor, doorFrameX, doorStyle, tileLight, widthZ: 1f);
+                        }
+                    }
                     continue;
                 }
                 if (propType < Main.tileSolid.Length && propType < Main.tileSolidTop.Length
@@ -2408,10 +2420,10 @@ namespace Terrarium3D
         }
 
         private void EmitDoor(List<VertexPositionColorTexture> mesh, int tx, int ty, int z,
-            bool open, int frameX, int style, Color tileLight)
+            bool open, int frameX, int style, Color tileLight, float widthZ = 3f)
         {
             // Local Z starts at the outer edge of the hinge jamb.
-            Vector3 root = new(tx + 0.5f, -(ty + 1), z - 1f);
+            Vector3 root = new(tx + 0.5f, -(ty + 1), widthZ > 1.5f ? z - 1f : z);
             Vector3 light = Warm(tileLight, tx, ty, z + 0.5f).ToVector3();
             bool MatchesStyle(string itemName) => ItemID.Search.TryGetId(itemName, out int id)
                 && ContentSamples.ItemsByType.TryGetValue(id, out var item) && item.placeStyle == style;
@@ -2435,22 +2447,25 @@ namespace Terrarium3D
             void Part(float x, float y, float dz, float w, float h, float d, Color color) =>
                 Box(mesh, root, x, y, dz, w, h, d, new Color(color.ToVector3() * light));
 
-            Part(0, 0, 0.11f, 0.48f, 2.78f, 0.22f, timber);
-            Part(0, 0, 2.89f, 0.48f, 2.78f, 0.22f, timber);
-            Part(0, 2.78f, 1.5f, 0.48f, 0.22f, 3f, timber);
+            float jamb = widthZ > 1.5f ? 0.22f : 0.12f;
+            Part(0, 0, jamb * 0.5f, 0.48f, 2.78f, jamb, timber);
+            Part(0, 0, widthZ - jamb * 0.5f, 0.48f, 2.78f, jamb, timber);
+            Part(0, 2.78f, widthZ * 0.5f, 0.48f, 0.22f, widthZ, timber);
             if (style == 7)
-                Part(0, 2.91f, 1.5f, 0.51f, 0.07f, 2.94f, new(109, 144, 64));
+                Part(0, 2.91f, widthZ * 0.5f, 0.51f, 0.07f, widthZ - 0.06f, new(109, 144, 64));
 
             // Rotate the leaf and all its fittings together about the left post.
-            float span = open ? 2.4f : 2.6f;
+            float span = open ? widthZ - 0.6f : widthZ - 0.4f;
+            if (widthZ <= 1.5f)
+                span = open ? 0.85f : 0.8f;
             float thickness = open ? 0.22f : 0.24f;
             float swing = frameX >= 36 ? -1f : 1f;
             void Leaf(float along, float y, float normal, float width, float height, float depth, Color color)
             {
                 if (open)
-                    Part(swing * along, y, 0.2f + normal, width, height, depth, color);
+                    Part(swing * along, y, jamb + normal, width, height, depth, color);
                 else
-                    Part(normal, y, 0.2f + along, depth, height, width, color);
+                    Part(normal, y, jamb + along, depth, height, width, color);
             }
 
             Leaf(span / 2, 0, 0, span, 2.8f, thickness, panel);

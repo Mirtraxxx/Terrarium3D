@@ -2769,6 +2769,8 @@ public static class World3D
     {
         if (!InBounds(tx, ty, z) || Chest3D.ProtectsCell(tx, ty, z))
             return false;
+        if (Door3D.BreakAt(tx, ty, z))
+            return true;
         // The bare block: mud drops mud, with or without grass on it.
         Env e = ReadEnv();
         if (!TryGetTileType(e, tx, ty, z, out ushort type))
@@ -2836,7 +2838,7 @@ public static class World3D
         if (Crafting3D.IsPlacedObject(tileType))
             return Crafting3D.Place(tx, ty, z, tileType, style, direction);
         if (IsSolid(tx, ty, z) || TryGetOverride(tx, ty, z, out _) || Crafting3D.TryFindAt(tx, ty, z, out _)
-            || Chest3D.TryFindAt(tx, ty, z, out _))
+            || Chest3D.TryFindAt(tx, ty, z, out _) || Door3D.TryFindAt(tx, ty, z, out _))
             return false;
 
         SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));
@@ -2875,6 +2877,8 @@ public static class World3D
     {
         if (Chest3D.TryFindAt(tx, ty, z, out var chest))
             return Chest3D.TryBreak(chest);
+        if (Door3D.BreakAt(tx, ty, z))
+            return true;
         if (!TryGetOverride(tx, ty, z, out ushort type))
             return false;
         if (type >= Main.tileSolid.Length || type >= Main.tileSolidTop.Length)
@@ -3026,8 +3030,10 @@ public static class World3D
     {
         if (!InBounds(tx, ty, z) || tileType < 0 || tileType > ushort.MaxValue - 1)
             return false;
+        if (Door3D.IsClosedDoorTile(tileType))
+            return Door3D.Place(tx, ty, z, tileType, style);
         if (TryGetTileType(tx, ty, z, out _) || Crafting3D.TryFindAt(tx, ty, z, out _)
-            || Chest3D.TryFindAt(tx, ty, z, out _))
+            || Chest3D.TryFindAt(tx, ty, z, out _) || Door3D.TryFindAt(tx, ty, z, out _))
             return false;
 
         bool placeTile = z == HomeZ && !Main.tile[tx, ty].HasTile;

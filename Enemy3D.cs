@@ -245,11 +245,12 @@ public static partial class Enemy3D
     private static void Initialize(ref MobState s, NPC npc, int i)
     {
         float homeZ = World3D.HomeZ + 0.5f;
-        float z = IsPassive(npc)
+        bool rooted = IsAnchored(npc); // to a tile of the 2D map
+        float z = rooted ? homeZ : IsPassive(npc)
             ? Math.Clamp(homeZ + (Hash01(i, 7) * 12f - 6f), MinZ, World3D.Depth - MinZ)
             : Math.Clamp(homeZ + (Hash01(i, 9) * 8f - 4f), MinZ, World3D.Depth - MinZ);
         bool isServant = npc.type == NPCID.ServantofCthulhu;
-        if (!isServant && !npc.townNPC && !npc.boss && !IsPassive(npc))
+        if (!rooted && !isServant && !npc.townNPC && !npc.boss && !IsPassive(npc))
         {
             // Hostile mobs spawn around the player's Z band, not HomeZ, so
             // they engage across the 96-block valley instead of sitting
@@ -270,7 +271,7 @@ public static partial class Enemy3D
         }
         s.Active = true;
         s.Pos = new Vector3(npc.Center.X / 16f, -npc.Bottom.Y / 16f, z);
-        if (!isServant && !npc.townNPC && !npc.boss && !IsPassive(npc))
+        if (!rooted && !isServant && !npc.townNPC && !npc.boss && !IsPassive(npc))
         {
             // Clamp the player's-band Z into the walkable band for this depth.
             if (-s.Pos.Y < Main.worldSurface + 2 && World3D.Depth >= 60)

@@ -67,6 +67,7 @@ public static class Checks
         ("shot-following", RangedChecks.ShotFollowing),
         ("walker-doors", DoorChecks.Steered),
         ("ranged-doors", DoorChecks.Ranged),
+        ("anchored-attacks", RangedChecks.Anchored),
         ("hell", Hell),
         ("dungeon-entrance", DungeonEntranceChecks.Run),
         ("sky-islands", SkyIslandChecks.Run),

@@ -170,7 +170,7 @@ public static class Projectile3D
     private static void Drift(On_Projectile.orig_VanillaAI orig, Projectile p, ref State s)
     {
         var at = new Vector3(p.Center.X / 16f, -p.Bottom.Y / 16f, s.Z);
-        Vector2 real = Enemy3D.EnterPlane(p, at, ref s.HeadingX, ref s.HeadingZ);
+        Vector2 real = Enemy3D.EnterPlane(p, at, p.Center.X, ref s.HeadingX, ref s.HeadingZ);
         float along = p.velocity.X * s.HeadingX + s.Vz * s.HeadingZ;
         var across = new Vector2(p.velocity.X - along * s.HeadingX, s.Vz - along * s.HeadingZ);
         p.velocity.X = along;

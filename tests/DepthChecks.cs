@@ -280,6 +280,35 @@ public static class DepthChecks
         }
     }
 
+    // One tile of ore in a lawn, and a vein's tip under it, stay a small vein in depth.
+    public static void SurfaceOre()
+    {
+        SyntheticWorld.Build();
+        for (int x = 190; x <= 210; x++)
+            for (int y = 60; y < 108; y++)
+            {
+                SyntheticWorld.Clear(x, y);
+                SyntheticWorld.Wall(x, y, 0);
+            }
+        SyntheticWorld.Fill(190, 108, 210, 108, TileID.Grass);
+        SyntheticWorld.Fill(190, 109, 210, 118, TileID.Dirt);
+        SyntheticWorld.Set(200, 108, TileID.Iron);
+        SyntheticWorld.Set(200, 109, TileID.Iron);
+        World3D.Reset();
+        int home = World3D.HomeZ, ore = 0, lawn = 0;
+        for (int z = 0; z < World3D.Depth; z++)
+        {
+            Checks.Assert(World3D.TryGetTileType(200, 108, z, out ushort type) & World3D.TryGetTileType(201, 108, z, out ushort beside),
+                $"hole in the lawn at depth {z}");
+            if (type == TileID.Iron) ore++;
+            else if (type == beside) lawn++;
+            Checks.Assert(type == TileID.Iron || type == beside, $"depth {z}: tile {type} beside {beside}");
+        }
+        Console.WriteLine($"  {ore} layers of ore, {lawn} of lawn");
+        Checks.Assert(World3D.TryGetTileType(200, 108, home, out ushort middle) && middle == TileID.Iron, "the middle lost its ore");
+        Checks.Assert(ore <= 24, $"ore on {ore} of {World3D.Depth} layers");
+    }
+
     public static void CabinWalls()
     {
         SyntheticWorld.Build();

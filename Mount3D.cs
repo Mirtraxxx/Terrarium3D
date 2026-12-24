@@ -358,11 +358,11 @@ public static partial class Mount3D
     }
 
     // Called by Player3D.MoveMounted once collision has been resolved.
-    public static void AfterMove(Player3D body, Player local, bool wasOnGround)
+    public static void AfterMove(Player3D body, Player local, bool wasOnGround, bool onLiquid)
     {
         Mount mount = local.mount;
         _lastVy = -body.Velocity.Y / UnitsPerPx;
-        if (_wet || mount.CanFly())
+        if (_wet || onLiquid || mount.CanFly())
             _fallPeak = body.Position.Y;
         if (body.OnGround)
         {
@@ -884,7 +884,7 @@ public partial class Player3D
         _stepCooldown = MathF.Max(0f, _stepCooldown - dt);
         _steppedThisTick = false;
 
-        bool wasOnGround = OnGround;
+        bool wasOnGround = OnGround, onLiquid = false;
         float move = dt * ride.MoveScale;
         Move(ref Velocity.X, move, axis: 0, wasOnGround && ride.AutoStep);
         Move(ref Velocity.Z, move, axis: 2, wasOnGround && ride.AutoStep);
@@ -893,7 +893,7 @@ public partial class Player3D
             float prevY = Position.Y;
             Move(ref Velocity.Y, move, axis: 1, wasOnGround);
             if (!ride.DropThrough && Velocity.Y <= 0f && !OnGround)
-                TryLandOnPlatform(prevY);
+                onLiquid = Land(prevY, local);
         }
         // A hovering mount parked on the floor has no downward speed to land with.
         if (!OnGround && Velocity.Y <= 0f && Position.Y - MathF.Floor(Position.Y) < 0.02f && HasSolidSupportAt(Position.Y))
@@ -905,6 +905,6 @@ public partial class Player3D
             Position.X = Math.Clamp(Position.X, HalfWidth, Main.maxTilesX - HalfWidth);
         Position.Z = Math.Clamp(Position.Z, HalfWidth, World3D.Depth - HalfWidth);
         _fallPeakY = Position.Y;
-        Mount3D.AfterMove(this, local, wasOnGround);
+        Mount3D.AfterMove(this, local, wasOnGround, onLiquid);
     }
 }

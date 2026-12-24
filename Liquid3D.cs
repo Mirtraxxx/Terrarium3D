@@ -135,26 +135,20 @@ public static class Liquid3D
         int x = (int)MathF.Floor(worldPos.X);
         int y = (int)MathF.Floor(-worldPos.Y);
         int z = (int)MathF.Floor(worldPos.Z);
+        return TryGetFill(x, y, z, out liquidType, out float fill) && worldPos.Y <= -y - 1f + fill;
+    }
+
+    // The liquid in one open voxel, whichever source it comes from.
+    internal static bool TryGetFill(int x, int y, int z, out int liquidType, out float fill)
+    {
         if (z != World3D.HomeZ && LiquidFlow3D.ColumnHasAnyOverride(x, y))
-        {
-            liquidType = LiquidID.Water;
-            return LiquidFlow3D.TryGet(x, y, z, out liquidType, out float flowFill)
-                && worldPos.Y <= -y - 1f + flowFill && !World3D.IsSolid(x, y, z);
-        }
+            return LiquidFlow3D.TryGet(x, y, z, out liquidType, out fill) && !World3D.IsSolid(x, y, z);
         if (SkyIsland3D.IsInsideIsland(x, y))
-            return SkyIsland3D.TryGetWater(x, y, z, out liquidType, out float skyFill)
-                && worldPos.Y <= -y - 1f + skyFill && !World3D.IsSolid(x, y, z);
-        if (TryGetLiquidAt(x, y, out liquidType, out float fill)
-            && worldPos.Y <= -y - 1f + fill && !World3D.IsSolid(x, y, z))
+            return SkyIsland3D.TryGetWater(x, y, z, out liquidType, out fill) && !World3D.IsSolid(x, y, z);
+        if (TryGetLiquidAt(x, y, out liquidType, out fill) && !World3D.IsSolid(x, y, z))
             return true;
-        if (TryGetOceanDipWater(x, y, z, out float dipFill)
-            && worldPos.Y <= -y - 1f + dipFill)
-        {
-            liquidType = LiquidID.Water;
-            return true;
-        }
         liquidType = LiquidID.Water;
-        return false;
+        return TryGetOceanDipWater(x, y, z, out fill);
     }
 
     public static bool IsPlayerInLiquid(Player3D player, out int liquidType)

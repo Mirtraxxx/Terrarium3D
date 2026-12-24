@@ -84,6 +84,7 @@ install: `-p:tML=<folder>\`.
 | living-pass | a player gets past a Living Tree without mining and reaches its room's chest; HomeZ is the original map and the room is closed in depth |
 | living-tree | trunk and canopy are finite and round (a mother tree's crown as deep as it is wide), the hollow is not a full-depth slab, HomeZ±4 shaft preserved; nothing but the mother tree sprouts off a crown and the entrance platform ends at the trunk |
 | grapple | every vanilla hook item against the game's own 2D code (range, speeds, pull, hooks attached), then in 3D: aiming off HomeZ, pull without entering blocks, jump release, mined anchor, platforms and rails, mount and cart, death / teleport / 2D switch, key clash |
+| water-walking | off the middle layer, Water Walking Boots stand and walk on water and honey, not lava; Lava Waders on lava too; down drops through, and without boots the player sinks |
 | liquid-flow | gravity liquid flow off HomeZ: bottom and side breaks, platforms, sky-lake drain, settled = 0 work, save/load |
 | liquid-range | water at dx 120 / dy 80, 8-tile walk cached == full, pools 128 apart do not alias, cache tables are powers of two with headroom |
 | ranged-mobs | real `NPC.UpdateNPC`: a Skeleton Archer, Necromancer, Hornet and Spiked Slime off HomeZ fire vanilla's projectile and hurt the player at vanilla damage (the archer at vanilla arrow speed, standing still), none hurts through a wall across the depth, a Goblin Sorcerer casts and teleports, a Zombie keeps 3D steering and 2D is vanilla |
@@ -91,6 +92,7 @@ install: `-p:tML=<folder>\`.
 | shot-following | a Desert Djinn's curse and a dandelion seed drift after a player 6 layers deeper as they do after one 6 tiles to the side |
 | depth-rules | against today's rules on three rocks: HomeZ ±1 identical, ore never above today and under 16x the 2D tiles, nothing opened next to liquid or through the glass, no more floating blocks, grass on every open jungle mud face, single queries equal to filled regions |
 | depth-edits | dig from the middle into a deep cave, build a room off the middle with torch and chest, edit and flood the middle beside it, save and reload: only the edited voxels differ, and no load order changes that |
+| surface-ore | a tile of ore in the lawn is a small vein in depth with grass beside it, not a line from glass to glass |
 | cabin-walls | a buried cabin is closed in depth by its own wood everywhere: behind platforms, furniture and the holes vanilla leaves in its wall; a cave platform ends where its cave does |
 | depth-chests | the world's cave chests sit 6+ layers off the middle in a niche, can be walked to and right-clicked open on any of their tiles with their items; chests put down by someone stay on the middle, also after a reload |
 | depth-spread | vanilla's GERunner, random and grass spread and Convert: stripes go through every layer, later spread works outwards from the middle with a ragged front, purification cleans the depth, mined shafts leave no clean strip, placed evil blocks and mining stay on the middle, shape unchanged, save/load, old Hardmode saves catch up |

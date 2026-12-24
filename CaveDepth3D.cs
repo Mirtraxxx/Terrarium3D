@@ -40,6 +40,9 @@ public static class CaveDepth3D
         int d = z - depth / 2, f = Math.Abs(d);
         if (f <= 1)
             return solid;
+        // Above ground only ore is shaped: a lone tile of it would run from glass to glass.
+        if (ty < surface && !(solid && IsOre(type)))
+            return solid;
         if (!p.Ready)
             Load(ref p, tx, ty, depth, surface, underworld, organic);
         if (!p.Active)
@@ -119,12 +122,12 @@ public static class CaveDepth3D
     {
         p.Ready = true;
         p.A0 = p.B0 = p.C0 = p.S0 = p.T0 = p.PillarLo = NoLo;
-        if (ty < surface || depth < 60)
+        if (depth < 60)
             return;
         NaturalTile t = Natural3D.At(tx, ty);
         int home = depth / 2;
         p.Active = true;
-        p.Host = HostRock(tx, ty);
+        p.Host = ty < surface && LawnAt(tx, ty, out ushort lawn) ? lawn : HostRock(tx, ty);
         if (t.HasTile && IsOre(t.TileType))
         {
             p.Ore = t.TileType;
@@ -403,6 +406,35 @@ public static class CaveDepth3D
             WallID.DirtUnsafe => TileID.Dirt,
             _ => ty >= World3D.UnderworldY ? TileID.Ash : TileID.Stone,
         };
+    }
+
+    // The lawn that takes over from surface ore off the middle.
+    internal static bool OreLawn(int tx, int ty, int surface, ushort type, out ushort grass)
+    {
+        grass = 0;
+        return ty < surface && IsOre(type) && LawnAt(tx, ty, out grass);
+    }
+
+    // The grass beside a bare tile, up to 4 across and one step up or down.
+    private static bool LawnAt(int tx, int ty, out ushort grass)
+    {
+        grass = 0;
+        if (ty < 1 || IsSolidTile(Natural3D.At(tx, ty - 1)))
+            return false;
+        for (int d = 1; d <= 4; d++)
+            for (int i = 0; i < 6; i++)
+            {
+                int x = tx + (i % 2 == 0 ? d : -d), y = ty + (i / 2 == 2 ? -1 : i / 2);
+                if (x < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY)
+                    continue;
+                NaturalTile n = Natural3D.At(x, y);
+                if (IsSolidTile(n) && GrassTop3D.IsGrass(n.TileType))
+                {
+                    grass = n.TileType;
+                    return true;
+                }
+            }
+        return false;
     }
 
     private static Biome BiomeOf(NaturalTile t, ushort host)

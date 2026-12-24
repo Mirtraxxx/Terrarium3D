@@ -307,7 +307,7 @@ public partial class Player3D
         if (rise > 0f && Velocity.Y == 0f)
             _jumpTicks = 0; // head hit a ceiling
         if (!dropThrough && Velocity.Y <= 0f)
-            TryLandOnPlatform(prevY);
+            Land(prevY, local);
 
         if (!wasOnGround && OnGround)
         {
@@ -895,10 +895,14 @@ public partial class Player3D
             FacingYaw += MathHelper.TwoPi;
     }
 
-    // One-way platform landing: while falling, snap feet to the highest platform
-    // top they crossed, only if they were already at or above it (no side teleport).
-    private void TryLandOnPlatform(float prevY)
+    // One-way landing: while falling, snap feet to the highest platform top they crossed,
+    // only if they were already at or above it (no side teleport). With water walking
+    // (Collision.WaterCollision) the surface of a liquid is one too, and breaks the fall.
+    // True on a liquid.
+    private bool Land(float prevY, Player local)
     {
+        bool lavaWalk = local is { waterWalk: true, gravDir: not -1f };
+        bool waterWalk = lavaWalk || local is { waterWalk2: true, gravDir: not -1f };
         float minX = Position.X - HalfWidth;
         float maxX = Position.X + HalfWidth;
         float minZ = Position.Z - HalfWidth;
@@ -913,24 +917,38 @@ public partial class Player3D
         int iyBot = (int)MathF.Floor(Position.Y);
 
         float bestTop = float.MinValue;
+        bool onLiquid = false;
         for (int ix = x0; ix <= x1; ix++)
         for (int iy = iyBot; iy <= iyTop; iy++)
         for (int iz = z0; iz <= z1; iz++)
         {
-            if (!World3D.TryGetPlatformType(ix, -iy - 1, iz, out _))
-                continue;
-
             float top = iy + 1f;
+            bool liquid = false;
+            if (!World3D.TryGetPlatformType(ix, -iy - 1, iz, out _))
+            {
+                if (!waterWalk || !Liquid3D.TryGetFill(ix, -iy - 1, iz, out int type, out float fill)
+                    || type == LiquidID.Lava && !lavaWalk
+                    || Liquid3D.TryGetFill(ix, -iy - 2, iz, out _, out _))
+                    continue;
+                top = iy + fill;
+                liquid = true;
+            }
             if (prevY >= top - 0.1f && Position.Y < top && top > bestTop)
+            {
                 bestTop = top;
+                onLiquid = liquid;
+            }
         }
 
         if (bestTop > float.MinValue)
         {
+            if (onLiquid)
+                _fallPeakY = bestTop;
             Position.Y = bestTop;
             Velocity.Y = 0f;
             OnGround = true;
         }
+        return onLiquid;
     }
 
     // Scans the player AABB for solid voxels.

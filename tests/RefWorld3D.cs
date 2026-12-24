@@ -1697,12 +1697,13 @@ public static class RefWorld3D
         }
         // A rim hill sitting on a surface grass tile buries it: return
         // subsurface instead of a green stripe inside the hillside.
-        if ((type is TileID.Grass or TileID.JungleGrass or TileID.CorruptGrass
+        ushort turf = Math.Abs(z - HomeZ) >= 2 && CaveDepth3D.OreLawn(tx, ty, (int)Main.worldSurface, type, out ushort lawn) ? lawn : type;
+        if ((turf is TileID.Grass or TileID.JungleGrass or TileID.CorruptGrass
             or TileID.CrimsonGrass or TileID.HallowedGrass)
             && !IsSkyZone(tx, ty) && ty < (int)Main.worldSurface + 2 && GetValleyRimRaise(tx, z) > 0
             && ty > 0 && !IsRoomWallTile(tx, ty - 1) && !InLiquid(tx, ty - 1) && BankRise(tx, ty) >= 1)
         {
-            tileType = type == TileID.JungleGrass ? TileID.Mud : TileID.Dirt;
+            tileType = turf == TileID.JungleGrass ? TileID.Mud : TileID.Dirt;
             return true;
         }
 

@@ -299,6 +299,44 @@ public static class MovementChecks
         Close(9f, walk.Top, 0.05f, "walk without boots");
     }
 
+    // Water Walking Boots and Lava Waders off the middle layer: fall on a pool, walk on it,
+    // drop through it with down.
+    public static void WaterWalking()
+    {
+        const int Drop = 20;
+        float z = World3D.HomeZ + 4.5f;
+        Vector3 Cross(int item, int liquid, bool down)
+        {
+            Flat();
+            SyntheticWorld.Pool(150, FloorY - 4, 200, FloorY - 1, liquid);
+            World3D.Reset();
+            Liquid3D.Reset();
+            var local = item == 0 ? NewPlayer() : NewPlayer(item);
+            local.position = new Vector2(400 * 16, FloorY * 16 - Player.defaultHeight);
+            Tick(local, false, false);
+            var p = new Player3D { Position = new Vector3(160f, -FloorY + 4 + Drop, z) };
+            for (int t = 0; t < 240; t++)
+                p.UpdateDiorama(1f / 60f, t < 150 ? 0f : 1f, 0f, false, false, down, local);
+            return p.Position;
+        }
+        float surface = -FloorY + 4;
+        foreach (var (name, item, liquid, down, floats) in new[]
+        {
+            ("boots on water", (int)ItemID.WaterWalkingBoots, (int)LiquidID.Water, false, true),
+            ("boots on honey", ItemID.WaterWalkingBoots, LiquidID.Honey, false, true),
+            ("boots on lava", ItemID.WaterWalkingBoots, LiquidID.Lava, false, false),
+            ("waders on lava", ItemID.LavaWaders, LiquidID.Lava, false, true),
+            ("boots holding down", ItemID.WaterWalkingBoots, LiquidID.Water, true, false),
+            ("no boots", 0, LiquidID.Water, false, false),
+        })
+        {
+            Vector3 end = Cross(item, liquid, down);
+            Console.WriteLine($"  {name}: {end.Y - surface:F2} from the surface, walked {end.X - 160f:F1}");
+            Checks.Assert(floats ? end.Y == surface : end.Y < surface - 3f, $"{name}: feet at {end.Y}, surface {surface}");
+            Checks.Assert(end.X > 165f, $"{name}: did not walk ({end.X})");
+        }
+    }
+
     public static void FastMovementCollides()
     {
         Flat();

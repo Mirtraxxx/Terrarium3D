@@ -215,17 +215,17 @@ Configs: {
 		Tooltip: ""
 
 		Skin: {
-			Label: "A: grass all over"
+			Label: A: grass all over
 			Tooltip: ""
 		}
 
 		Rim: {
-			Label: "B: grass on the edges"
+			Label: B: grass on the edges
 			Tooltip: ""
 		}
 
 		Stripes: {
-			Label: "Old: stripes on every block"
+			Label: Old: stripes on every block
 			Tooltip: ""
 		}
 	}

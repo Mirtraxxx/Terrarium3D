@@ -77,7 +77,8 @@ install: `-p:tML=<folder>\`.
 | living-buried | underground LivingWood and buried roots and root rooms leave no voids around them |
 | living-cost | `FillVoxels` under a wide crown costs about the same as under a narrow one |
 | living-edits | an edit changes living voxels only within the `Influence` constants |
-| living-tree | LivingWood/LivingMahogany trunk and LeafBlock/LivingMahoganyLeaves canopy are rounded (thin edges, thick centre), the hollow is not a full-depth slab, HomeZ±4 shaft preserved; nothing sprouts off a crown and the entrance platform ends at the trunk |
+| living-pass | a player gets past a Living Tree without mining and reaches its room's chest; HomeZ is the original map and the room is closed in depth |
+| living-tree | trunk and canopy are finite and round (a mother tree's crown as deep as it is wide), the hollow is not a full-depth slab, HomeZ±4 shaft preserved; nothing but the mother tree sprouts off a crown and the entrance platform ends at the trunk |
 | grapple | every vanilla hook item against the game's own 2D code (range, speeds, pull, hooks attached), then in 3D: aiming off HomeZ, pull without entering blocks, jump release, mined anchor, platforms and rails, mount and cart, death / teleport / 2D switch, key clash |
 | liquid-flow | gravity liquid flow off HomeZ: bottom and side breaks, platforms, sky-lake drain, settled = 0 work, save/load |
 | liquid-range | water at dx 120 / dy 80, 8-tile walk cached == full, pools 128 apart do not alias, cache tables are powers of two with headroom |

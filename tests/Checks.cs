@@ -23,6 +23,7 @@ public static class Checks
         ("living-buried", PropAndTerrainChecks.LivingBuried),
         ("living-cost", PropAndTerrainChecks.LivingCost),
         ("living-edits", PropAndTerrainChecks.LivingEdits),
+        ("living-pass", PropAndTerrainChecks.LivingPass),
         ("living-tree", PropAndTerrainChecks.LivingTree),
         ("match-config", MatchConfig),
         ("match-edits", MatchEdits),

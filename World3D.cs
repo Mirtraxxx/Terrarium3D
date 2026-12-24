@@ -1872,7 +1872,30 @@ public static class World3D
         {
             bool solid = Shape(e, z, out tileType);
             return CaveDepth3D.Apply(ref _depth, tx, ty, z,
-                e.Depth, e.Surface, e.Underworld, e.Organic, solid, ref tileType);
+                e.Depth, e.Surface, e.Underworld, e.Organic, solid, ref tileType)
+                || e.Depth >= 60 && z != e.HomeZ && LivingTree(z, ref tileType);
+        }
+
+        // What a mother tree adds to the air off the middle.
+        private bool _treeRead, _treeHere;
+        private UInt128 _treeWood, _treeLeaves;
+        private ushort _woodType, _leafType;
+
+        private bool LivingTree(int z, ref ushort tileType)
+        {
+            if (!_treeRead)
+            {
+                _treeRead = true;
+                LivingTree3D.Column(tx, ty, out _treeWood, out _treeLeaves, out _woodType, out _leafType);
+                _treeHere = (_treeWood | _treeLeaves) != 0;
+            }
+            if (!_treeHere) // UInt128 shifts are too slow to pay for in every column
+                return false;
+            UInt128 bit = UInt128.One << z;
+            if (((_treeWood | _treeLeaves) & bit) == 0)
+                return false;
+            tileType = (_treeWood & bit) != 0 ? _woodType : _leafType;
+            return true;
         }
 
         private bool Shape(in Env e, int z, out ushort tileType)

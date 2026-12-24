@@ -20,7 +20,7 @@ namespace Terrarium3D
     /// clockwise when viewed from outside, which is what
     /// RasterizerState.CullCounterClockwise keeps.
     /// </summary>
-    public sealed class Renderer3D : IDisposable
+    public sealed partial class Renderer3D : IDisposable
     {
         private const float GlassTileRepeat = 8f; // glass texture covers 8 tiles
         // Long-range view: 360 tiles wide, 224 tall. X-strip chunks keep
@@ -160,7 +160,7 @@ namespace Terrarium3D
 
         // Everything one mesh build reads and writes. The main thread fills it (tiles,
         // light, props); a worker then adds the voxel faces without touching the game.
-        internal sealed class ChunkMesh
+        internal sealed partial class ChunkMesh
         {
             public Chunk Owner;
             public int Serial;
@@ -1810,6 +1810,7 @@ namespace Terrarium3D
                         LearnCell(cell);
                 }
             mesh.Cells = _cells;
+            ReadTrees(mesh);
 
             for (int ty = chunk.Core.Top; ty < chunk.Core.Bottom; ty++)
                 for (int tx = chunk.Core.Left; tx < chunk.Core.Right; tx++)
@@ -2147,6 +2148,8 @@ namespace Terrarium3D
                                 mesh.HoldingLight, mesh.LightOrigin, mesh.PlacedLights)
                             : plainLight;
                         ushort type = (ushort)(cell - 1);
+                        if (mesh.Trees != null)
+                            lit = TreeVoxel(mesh, lit, type, tx, ty, z, occ, i, stepX, stepY);
                         if ((flags & CellFlags.Spikes) != 0)
                         {
                             EmitSpikes(mesh.Bucket(Layer.Models), tx, ty, z, type == TileID.WoodenSpikes, lit,

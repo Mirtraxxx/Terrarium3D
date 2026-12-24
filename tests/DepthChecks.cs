@@ -131,7 +131,8 @@ public static class DepthChecks
                     int a = before[i], b = now[i];
                     if (Ore(a)) oreBefore++;
                     if (Ore(b)) oreNow++;
-                    Checks.Assert(Math.Abs(z - home) > 1 || a == b, $"HomeZ +/- 1 changed at {x},{y},{z}: {a} -> {b}");
+                    Checks.Assert(Math.Abs(z - home) > 1 || a == b || a == 0 && PropAndTerrainChecks.InTree(x, y, z), // the mother tree is round
+                        $"HomeZ +/- 1 changed at {x},{y},{z}: {a} -> {b}");
                     Checks.Assert(!(wet && Solid(a) && !Solid(b)), $"opened next to liquid at {x},{y},{z}");
                     Checks.Assert(y < surface || z != 0 && z != depth - 1 || !Solid(a) || Solid(b),
                         $"hole in the glass at {x},{y},{z}");

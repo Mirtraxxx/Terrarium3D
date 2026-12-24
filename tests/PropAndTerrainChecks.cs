@@ -445,6 +445,80 @@ public static class PropAndTerrainChecks
         Checks.Assert(failures.Count == 0, string.Join("; ", failures));
     }
 
+    // The mother tree is an obstacle, not a wall: a player gets past it without
+    // mining, and the way into the room stays, with the room closed in depth.
+    public static void LivingPass()
+    {
+        Fresh();
+        int g = SyntheticWorld.GroundY(320), floor = SyntheticWorld.GroundY(315), home = World3D.HomeZ;
+        for (int x = 315; x <= 317; x++)
+            for (int y = floor - 4; y < floor; y++)
+            {
+                SyntheticWorld.Clear(x, y);
+                SyntheticWorld.Wall(x, y, WallID.LivingWoodUnsafe);
+            }
+        World3D.Reset();
+
+        // A 2x3 player: walks, jumps 5 tiles, falls.
+        const int X0 = 250, Y0 = 40, W = 140, H = 100;
+        var air = new bool[W, H, World3D.Depth];
+        for (int x = 0; x < W; x++)
+            for (int y = 0; y < H; y++)
+                for (int z = 0; z < World3D.Depth; z++)
+                    air[x, y, z] = !World3D.IsSolid(X0 + x, Y0 + y, z);
+        bool Free(int x, int y, int z) // y: the feet
+        {
+            if (x < 0 || x + 1 >= W || y < 2 || y >= H || z < 0 || z >= World3D.Depth) return false;
+            for (int dy = 0; dy < 3; dy++)
+                if (!air[x, y - dy, z] || !air[x + 1, y - dy, z]) return false;
+            return true;
+        }
+        var seen = new HashSet<(int X, int Y, int Z, int Rise)>();
+        var queue = new Queue<(int X, int Y, int Z, int Rise)>();
+        void Visit(int x, int y, int z, int rise)
+        {
+            if (!Free(x, y, z)) return;
+            if (y + 1 < H && (!air[x, y + 1, z] || !air[x + 1, y + 1, z])) rise = 0;
+            if (seen.Add((x, y, z, rise))) queue.Enqueue((x, y, z, rise));
+        }
+        Visit(270 - X0, SyntheticWorld.GroundY(270) - 1 - Y0, home, 0);
+        bool past = false, chest = false;
+        while (queue.Count > 0)
+        {
+            var (x, y, z, rise) = queue.Dequeue();
+            past |= x + X0 >= 370;
+            chest |= x + X0 is 319 or 320 && y + Y0 == g + 10 && z == home;
+            if (rise < 5) Visit(x, y - 1, z, rise + 1);
+            Visit(x, y + 1, z, 5);
+            Visit(x - 1, y, z, rise);
+            Visit(x + 1, y, z, rise);
+            Visit(x, y, z - 1, rise);
+            Visit(x, y, z + 1, rise);
+        }
+        Checks.Assert(past, "the tree is a wall: no way past it without mining");
+        Checks.Assert(chest, "the room's chest cannot be reached from outside");
+
+        for (int x = 303; x <= 337; x++)
+            for (int y = g - 46; y <= g + 14; y++)
+            {
+                Tile tile = Main.tile[x, y];
+                if (tile.HasTile && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType])
+                    Checks.Assert(World3D.TryGetTileType(x, y, home, out ushort type) && type == tile.TileType,
+                        $"middle layer changed at {x},{y}");
+                else
+                    Checks.Assert(!World3D.IsSolid(x, y, home), $"middle layer filled at {x},{y}");
+                if (x is >= 318 and <= 322 && y > g - 23 && y < g + 11)
+                    Checks.Assert(World3D.IsSolid(x, y, World3D.RoomZMin - 1) && World3D.IsSolid(x, y, World3D.RoomZMax + 1),
+                        $"the room is open in depth at {x},{y}");
+            }
+    }
+
+    internal static bool InTree(int x, int y, int z)
+    {
+        LivingTree3D.Column(x, y, out UInt128 wood, out UInt128 leaves, out _, out _);
+        return ((wood | leaves) >> z & 1) != 0;
+    }
+
     private static int SolidCount(int x, int y)
     {
         int n = 0;
@@ -459,23 +533,23 @@ public static class PropAndTerrainChecks
         int g = SyntheticWorld.GroundY(320);
         Checks.Assert(World3D.Depth == 96, $"fixture needs Depth 96, got {World3D.Depth}");
 
-        // Forest Living Tree (SyntheticWorld.LivingTree): finite rounded
+        // Forest Living Tree (SyntheticWorld.LivingTree): finite round
         // trunk and canopy, not a 96-deep slab.
         int centreTrunk = SolidCount(317, g - 20);
         int edgeTrunk = SolidCount(315, g - 20);
         Checks.Assert(centreTrunk >= 10 && centreTrunk <= 40,
             $"centre trunk solid at {centreTrunk} z layers (want finite ~21)");
-        Checks.Assert(edgeTrunk <= 3, $"edge trunk solid at {edgeTrunk} z layers (want thin)");
+        Checks.Assert(edgeTrunk <= 30, $"edge trunk solid at {edgeTrunk} z layers (want finite)");
         Checks.Assert(!World3D.IsSolid(317, g - 20, 0) && !World3D.IsSolid(317, g - 20, World3D.Depth - 1),
             "trunk must not reach z edges");
         Checks.Assert(World3D.IsSolid(317, g - 20, World3D.HomeZ), "trunk must be solid at HomeZ");
         int centreLeaf = SolidCount(320, g - 36);
         int edgeLeaf = SolidCount(337, g - 36);
         int topLeaf = SolidCount(320, g - 46);
-        Checks.Assert(centreLeaf >= 5 && centreLeaf <= 30,
-            $"centre canopy solid at {centreLeaf} z layers (want finite dome)");
+        Checks.Assert(centreLeaf >= 24 && centreLeaf <= 40,
+            $"centre canopy solid at {centreLeaf} z layers (want as deep as it is wide)");
         Checks.Assert(edgeLeaf <= 2, $"edge canopy solid at {edgeLeaf} z layers");
-        Checks.Assert(topLeaf <= 2, $"top canopy solid at {topLeaf} z layers");
+        Checks.Assert(topLeaf <= 24, $"top canopy solid at {topLeaf} z layers");
         Checks.Assert(World3D.IsSolid(320, g - 36, World3D.HomeZ), "canopy centre must be solid at HomeZ");
 
         // Hollow interior shaft stays playable around HomeZ.
@@ -528,7 +602,7 @@ public static class PropAndTerrainChecks
             Checks.Assert(!World3D.IsSolid(404, 90, World3D.HomeZ + dz),
                 $"LivingMahogany hollow shaft blocked at HomeZ{dz:+0;-0;+0}");
 
-        // Nothing sprouts on a crown: open air of the 2D map is open on every
+        // Nothing but the mother tree sprouts: open air of the 2D map is open on every
         // layer, both on the fixture's tree and on a broad flat leaf clump.
         for (int x = 430; x <= 475; x++)
             for (int y = 70; y <= 72; y++)
@@ -539,7 +613,7 @@ public static class PropAndTerrainChecks
             for (int x = x0; x <= x1; x++)
                 for (int y = y0; y <= y1; y++)
                     if (!Main.tile[x, y].HasTile && Main.tile[x, y].WallType == 0 // rim hills keep the outer 12 layers
-                        && Enumerable.Range(12, 72).Any(z => World3D.IsSolid(x, y, z)))
+                        && Enumerable.Range(12, 72).Any(z => World3D.IsSolid(x, y, z) && !InTree(x, y, z)))
                         sprouted.Add($"{x},{y}");
         Checks.Assert(sprouted.Count == 0, $"{sprouted.Count} open cells have blocks off HomeZ, first {sprouted.FirstOrDefault()}");
     }

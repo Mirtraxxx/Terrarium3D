@@ -3,6 +3,7 @@
 // Updated for depth-varied caves: rules read the remembered tiles (Natural3D) off
 // the middle layer, CaveDepth3D changes the result, bare jungle mud grows grass,
 // and edits no longer copy the other layers into overrides.
+// Mother trees (LivingTree3D) stand in the air off the middle layer.
 using System;
 using System.Collections.Generic;
 using Terraria;
@@ -1682,7 +1683,17 @@ public static class RefWorld3D
         bool solid = Shape(tx, ty, z, natural, out tileType);
         var profile = new CaveDepth3D.Profile();
         return CaveDepth3D.Apply(ref profile, tx, ty, z, Depth, (int)Main.worldSurface, UnderworldY,
-            TerrariumConfig.Instance?.OrganicDepth ?? true, solid, ref tileType);
+            TerrariumConfig.Instance?.OrganicDepth ?? true, solid, ref tileType)
+            || Depth >= 60 && z != HomeZ && LivingTree(tx, ty, z, ref tileType);
+    }
+
+    private static bool LivingTree(int tx, int ty, int z, ref ushort tileType)
+    {
+        LivingTree3D.Column(tx, ty, out UInt128 wood, out UInt128 leaves, out ushort woodType, out ushort leafType);
+        if (((wood | leaves) >> z & 1) == 0)
+            return false;
+        tileType = (wood >> z & 1) != 0 ? woodType : leafType;
+        return true;
     }
 
     private static ushort MudFace(int tx, int ty, int z)

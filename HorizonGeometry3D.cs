@@ -200,6 +200,7 @@ internal static class HorizonGeometry3D
             }
             cells.Sort(static (a, b) => a.Band.CompareTo(b.Band));
             I = start;
+            if (cells.Count == 0) return; // only slivers without area
             int from = start, current = cells[0].Band;
             foreach (var t in cells)
             {

@@ -139,6 +139,21 @@ public static class RendererChecks
         Checks.Assert(total > 100_000 && beyond > 1000, $"too little geometry checked ({total}, {beyond} deep cave faces)");
     }
 
+    // The cave background picture never hangs in the middle of a cave, hiding what is behind it.
+    public static void MeshBackdrop()
+    {
+        Fresh();
+        var renderer = NewRenderer();
+        Settle(renderer, View(140, 130, true) with { BiomeBg = FakeTexture(160, 96) });
+        foreach (var chunk in renderer.Chunks)
+            foreach (var range in chunk.Ranges)
+                for (int i = range.Start; range.Layer is Layer.BiomeBack or Layer.BiomeFront && i < range.Start + range.Count; i += 6)
+                {
+                    Vector3 at = chunk.CpuVertices[i].Position;
+                    Checks.Assert(at.Z <= 0f || at.Z >= World3D.Depth, $"a background picture hangs in the cave at {at}");
+                }
+    }
+
     private static HashSet<Renderer3D.Chunk> Rebuilt(Renderer3D renderer, Dictionary<Renderer3D.Chunk, int> before)
         => renderer.Chunks.Where(c => before.TryGetValue(c, out int serial) && c.MeshSerial != serial).ToHashSet();
 

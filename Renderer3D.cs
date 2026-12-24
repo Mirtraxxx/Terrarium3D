@@ -1867,9 +1867,9 @@ namespace Terrarium3D
                 UVRect biomeUv = new(
                     tx * 16f / biomeBg.Width, ty * 16f / biomeBg.Height,
                     (tx + 1) * 16f / biomeBg.Width, (ty + 1) * 16f / biomeBg.Height);
-                int bBackZ = depth > 40 ? World3D.HomeZ + 16 : depth;
-                float zBackBiome = bBackZ + 0.03f;
-                if (!IsSolid(bBackZ - 1))
+                // On the glass, behind every block: caves reach any depth.
+                float zBackBiome = depth + 0.03f;
+                if (!IsSolid(depth - 1))
                 {
                     Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * 0.48f;
                     shade = Warm(shade, tx, ty, zBackBiome);
@@ -1878,9 +1878,8 @@ namespace Terrarium3D
                         new(tx + 1, -ty, zBackBiome), new(tx, -ty, zBackBiome),
                         Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, biomeUv);
                 }
-                int bFrontZ = depth > 40 ? World3D.HomeZ - 16 : 0;
-                float zFrontBiome = bFrontZ - 0.03f;
-                if (!IsSolid(bFrontZ))
+                const float zFrontBiome = -0.03f;
+                if (!IsSolid(0))
                 {
                     Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * 0.48f;
                     shade = Warm(shade, tx, ty, zFrontBiome);

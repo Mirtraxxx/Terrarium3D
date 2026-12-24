@@ -26,6 +26,7 @@ install: `-p:tML=<folder>\`.
 | edit-log | craters and single edits are one `TryGetEditsSince` region; every changed voxel is within it plus the `Influence` constants; `Reset` returns false |
 | packaging | `build.txt` keeps `tests/` out of the mod |
 | bench-fill, bench-crater | ms, reference and current |
+| mesh-backdrop | the cave background picture is only ever on the glass, never inside a cave |
 | mesh-faces | every open block face near the crimson chasm is meshed exactly once at every depth (no holes in cave walls) |
 | mesh-bomb | a crater shows in the same frame, rebuilds only chunks around it, and ends equal to a fresh build |
 | mesh-stations | a crafting station off HomeZ is drawn over its whole footprint with the frames vanilla gives it; one without a record stays 1x1 |

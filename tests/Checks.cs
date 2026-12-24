@@ -31,6 +31,7 @@ public static class Checks
         ("bench-fill", BenchFill),
         ("bench-crater", BenchCrater),
         ("mesh-faces", RendererChecks.MeshFaces),
+        ("mesh-backdrop", RendererChecks.MeshBackdrop),
         ("mesh-bomb", RendererChecks.MeshBomb),
         ("mesh-stations", RendererChecks.MeshStations),
         ("mesh-palms", RendererChecks.MeshPalms),

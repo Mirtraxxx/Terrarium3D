@@ -1,6 +1,7 @@
 using System;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
+using ReLogic.Content;
 using Terraria;
 using Terraria.Audio;
 using Terraria.ID;
@@ -23,7 +24,7 @@ public static partial class Enemy3D
         for (int i = 0; i < Main.maxNPCs && Main.npc[first].ai[1] > 0f; i++)
         {
             int ahead = (int)Main.npc[first].ai[1];
-            if (ahead >= Main.maxNPCs || !Main.npc[ahead].active || !IsEaterOfWorlds(Main.npc[ahead]))
+            if (ahead >= Main.maxNPCs || !Main.npc[ahead].active || !IsBossWorm(Main.npc[ahead]))
                 break;
             first = ahead;
         }
@@ -67,16 +68,8 @@ public static partial class Enemy3D
         int ahead = (int)npc.ai[1];
         if (ahead > 0 && ahead < Main.maxNPCs)
         {
-            NPC leader = Main.npc[ahead];
-            ref MobState l = ref States[ahead];
-            Vector3 to = (l.Active ? CenterPx(l, leader) : new Vector3(leader.Center, center.Z)) - center;
-            float distance = to.Length();
-            int gap = Main.getGoodWorld ? 62 : (int)(npc.width * npc.scale);
-            step = distance > 0.01f ? to * ((distance - gap) / distance) : Vector3.Zero;
-            if (distance > 0.01f)
-                s.DashDir = new Vector3(to.X, -to.Y, to.Z) / distance;
+            step = PullSegment(ref s, npc, center, ahead, Main.getGoodWorld ? 62 : (int)(npc.width * npc.scale));
             moved = step.LengthSquared();
-            s.Vel = Vector3.Zero; // as vanilla's: a head it turns into starts from rest
         }
         else
         {
@@ -88,15 +81,34 @@ public static partial class Enemy3D
             if (step.LengthSquared() > 0.0001f)
                 s.DashDir = Vector3.Normalize(s.Vel);
         }
+        MoveWorm(ref s, npc, step);
+        // Each fades in once it moves and the one ahead shows.
+        if ((npc.type == NPCID.EaterofWorldsHead || Main.npc[ahead].alpha < 85) && (born || moved > 4f))
+            npc.alpha = Math.Max(0, npc.alpha - 42);
+        return true;
+    }
+
+    // A segment follows the one ahead, `gap` px from it, along the 3D line between them.
+    private static Vector3 PullSegment(ref MobState s, NPC npc, Vector3 center, int ahead, int gap)
+    {
+        NPC leader = Main.npc[ahead];
+        ref MobState l = ref States[ahead];
+        Vector3 to = (l.Active ? CenterPx(l, leader) : new Vector3(leader.Center, center.Z)) - center;
+        float distance = to.Length();
+        s.Vel = Vector3.Zero; // as vanilla's: a head it turns into starts from rest
+        if (distance <= 0.01f)
+            return Vector3.Zero;
+        s.DashDir = new Vector3(to.X, -to.Y, to.Z) / distance;
+        return to * ((distance - gap) / distance);
+    }
+
+    private static void MoveWorm(ref MobState s, NPC npc, Vector3 step)
+    {
         s.Pos += new Vector3(step.X, -step.Y, step.Z) / 16f;
         s.OnGround = false;
         npc.rotation = MathF.Atan2(-s.DashDir.Y, s.DashDir.X) + 1.57f;
         if (MathF.Abs(s.DashDir.X) + MathF.Abs(s.DashDir.Z) > 0.01f)
             s.Yaw = YawFromVector(s.DashDir.X, s.DashDir.Z);
-        // Each fades in once it moves and the one ahead shows.
-        if ((npc.type == NPCID.EaterofWorldsHead || Main.npc[ahead].alpha < 85) && (born || moved > 4f))
-            npc.alpha = Math.Max(0, npc.alpha - 42);
-        return true;
     }
 
     private static void GrowEater(in MobState s, NPC npc)
@@ -183,28 +195,14 @@ public static partial class Enemy3D
             if (Main.getGoodWorld)
                 (max, gain) = (max + 4f, gain + 0.05f);
         }
-        // The line through it and the player. It keeps its sense, so passing the player
-        // leaves them at -X as in 2D; right over or under them it stays as it was.
-        Vector3 way = target - center;
-        float flat = Flat(way);
-        if (s.HeadingX == 0f && s.HeadingZ == 0f)
-            s.HeadingX = 1f;
-        if (flat > 16f)
-        {
-            float sign = way.X * s.HeadingX + way.Z * s.HeadingZ < 0f ? -1f : 1f;
-            (s.HeadingX, s.HeadingZ) = (sign * way.X / flat, sign * way.Z / flat);
-        }
-        float hx = s.HeadingX, hz = s.HeadingZ;
-        // Vanilla measures from tile to tile.
-        float toX = (Whole(target.X) - Whole(center.X)) * hx + (Whole(target.Z) - Whole(center.Z)) * hz;
-        float toY = Whole(target.Y) - Whole(center.Y);
+        (float toX, float toY) = WormWay(ref s, center, target);
 
         bool digs = InGround(s.Pos, npc) || (npc.type == NPCID.EaterofWorldsHead && FarFrom(center, target, npc));
         if (npc.type == NPCID.EaterofWorldsHead)
             npc.localAI[0] = digs ? 1f : 0f;
         if (!digs)
         {
-            FallEater(ref v, toX, hx, hz, max, gain);
+            FallEater(ref v, toX, s.HeadingX, s.HeadingZ, max, gain, 0.11f);
             return true;
         }
 
@@ -234,24 +232,55 @@ public static partial class Enemy3D
             toY = max;
         }
 
+        Burrow(ref s, ref v, toX, toY, farX > farY, max, gain, 0f);
+        return true;
+    }
+
+    // From it to the player along the line through both, and down. The line keeps its sense, so
+    // passing the player leaves them at -X as in 2D; right over or under them it stays as it was.
+    private static (float X, float Y) WormWay(ref MobState s, Vector3 center, Vector3 target)
+    {
+        Vector3 way = target - center;
+        float flat = Flat(way);
+        if (s.HeadingX == 0f && s.HeadingZ == 0f)
+            s.HeadingX = 1f;
+        if (flat > 16f)
+        {
+            float sign = way.X * s.HeadingX + way.Z * s.HeadingZ < 0f ? -1f : 1f;
+            (s.HeadingX, s.HeadingZ) = (sign * way.X / flat, sign * way.Z / flat);
+        }
+        // Vanilla measures from tile to tile.
+        return ((Whole(target.X) - Whole(center.X)) * s.HeadingX + (Whole(target.Z) - Whole(center.Z)) * s.HeadingZ,
+            Whole(target.Y) - Whole(center.Y));
+    }
+
+    // `both` is what the Destroyer adds while it goes the right way on both axes.
+    private static void Burrow(ref MobState s, ref Vector3 v, float toX, float toY, bool wide, float max, float gain, float both)
+    {
+        float hx = s.HeadingX, hz = s.HeadingZ;
         // Vanilla has no speed across the line: brake it as hard as it steers.
         float along = v.X * hx + v.Z * hz;
         float sideX = v.X - along * hx, sideZ = v.Z - along * hz;
         float aside = MathF.Sqrt(sideX * sideX + sideZ * sideZ);
         float keep = aside > gain ? (aside - gain) / aside : 0f;
-        DigEater(ref along, ref v.Y, toX, toY, farX > farY, max, gain);
+        if (both > 0f && along * toX > 0f && v.Y * toY > 0f)
+        {
+            along = Push(along, toX, both);
+            v.Y = Push(v.Y, toY, both);
+        }
+        DigEater(ref along, ref v.Y, toX, toY, wide, max, gain);
         v.X = along * hx + sideX * keep;
         v.Z = along * hz + sideZ * keep;
         // Nobody can reach it past the edge: back in as fast as it can turn.
         if (s.Pos.Z < 0f || s.Pos.Z > World3D.Depth)
             v.Z += (s.Pos.Z < 0f ? 3f : -3f) * gain;
-        return true;
     }
+
+    private static float Push(float speed, float goal, float by) => speed < goal ? speed + by : speed > goal ? speed - by : speed;
 
     // Vanilla's thrust underground: each axis toward its share of the top speed.
     private static void DigEater(ref float x, ref float y, float toX, float toY, bool wide, float max, float gain)
     {
-        static float Push(float speed, float goal, float by) => speed < goal ? speed + by : speed > goal ? speed - by : speed;
         static float Away(float speed, float by) => speed > 0f ? speed + by : speed - by;
 
         if ((x > 0f && toX > 0f) || (x < 0f && toX < 0f) || (y > 0f && toY > 0f) || (y < 0f && toY < 0f))
@@ -278,9 +307,9 @@ public static partial class Enemy3D
     }
 
     // In the open it falls, on along its own horizontal way.
-    private static void FallEater(ref Vector3 v, float toX, float hx, float hz, float max, float gain)
+    private static void FallEater(ref Vector3 v, float toX, float hx, float hz, float max, float gain, float fall)
     {
-        v.Y = MathF.Min(v.Y + 0.11f, max);
+        v.Y = MathF.Min(v.Y + fall, max);
         float speed = Flat(v);
         float x = speed > 0f ? v.X / speed : hx, z = speed > 0f ? v.Z / speed : hz;
         float push = 0f;
@@ -337,7 +366,7 @@ public static partial class Enemy3D
         public float FleshRow; // the row the end caps are cut from
     }
 
-    private static readonly Outline[] Outlines = new Outline[3];
+    private static readonly Outline[] Outlines = new Outline[10]; // each segment picture of the Eater, the Destroyer and leeches
 
     // pixels null: unreadable, so a plain body as wide as the frame.
     internal static Outline ReadOutline(Color[] pixels, int width, int height)
@@ -486,7 +515,13 @@ public static partial class Enemy3D
             Draw(gd, effect, tex, SpriteQuad(npc, right, eye, frame, tex.Width, tex.Height, shade, Quads));
             return;
         }
-        Outline o = OutlineOf(tex, frame, npc.type - NPCID.EaterofWorldsHead);
+        DrawWorm(gd, effect, npc, tex, OutlineOf(tex, frame, npc.type - NPCID.EaterofWorldsHead), frame, right, shade);
+    }
+
+    private static void DrawWorm(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex, Outline o,
+        Rectangle frame, Vector3 right, Color shade, Asset<Texture2D> glow = null)
+    {
+        Vector3 eye = Matrix.Invert(effect.View).Translation;
         shade *= Clearness(eye, TerrariumSystem.Player.Position, Vector3.Distance(eye, GetWorldCenter(npc)) - npc.width / 32f);
         int count = EaterBody(npc, o, right, eye, frame, tex.Width, tex.Height, shade, EaterMesh);
         DepthStencilState depth = gd.DepthStencilState;
@@ -497,6 +532,17 @@ public static partial class Enemy3D
         {
             pass.Apply();
             gd.DrawUserPrimitives(PrimitiveType.TriangleList, EaterMesh, 0, count / 3);
+        }
+        if (glow is { IsLoaded: true } && glow.Value.Width == tex.Width && glow.Value.Height == tex.Height)
+        {
+            for (int i = 0; i < count; i++)
+                EaterMesh[i].Color = Color.White * (shade.A / 255f);
+            effect.Texture = glow.Value;
+            foreach (EffectPass pass in effect.CurrentTechnique.Passes)
+            {
+                pass.Apply();
+                gd.DrawUserPrimitives(PrimitiveType.TriangleList, EaterMesh, 0, count / 3);
+            }
         }
         gd.DepthStencilState = depth;
     }

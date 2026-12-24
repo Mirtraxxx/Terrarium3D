@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
+using ReLogic.Content;
 using Terraria;
 using Terraria.GameContent;
 using Terraria.ID;
@@ -17,6 +18,9 @@ public static partial class Enemy3D
     private const int Texel = 2; // vanilla's sprites are drawn in dots of 2 x 2 px
     private const float MaxTurn = 0.6f; // a sprite shows one side only: never seen from its edge
 
+    // How a picture becomes a body: blown up, or spun about its middle with the end it looks to closed.
+    private enum Spin { None, Down, Left }
+
     internal sealed class Solid
     {
         public VertexPositionColorTexture[] Vertices; // x, y in px from the frame's top left, z out of the picture
@@ -25,7 +29,7 @@ public static partial class Enemy3D
         public IndexBuffer IndexBuffer;
     }
 
-    private static readonly Dictionary<(Texture2D, Rectangle, bool Round), Solid> Solids = new();
+    private static readonly Dictionary<(Texture2D, Rectangle, Spin), Solid> Solids = new();
 
     internal static void DisposeSolids()
     {
@@ -37,9 +41,9 @@ public static partial class Enemy3D
         Solids.Clear();
     }
 
-    private static Solid SolidOf(GraphicsDevice gd, Texture2D texture, Rectangle frame, bool round)
+    private static Solid SolidOf(GraphicsDevice gd, Texture2D texture, Rectangle frame, Spin spin)
     {
-        if (Solids.TryGetValue((texture, frame, round), out Solid solid))
+        if (Solids.TryGetValue((texture, frame, spin), out Solid solid))
             return solid;
         if (Solids.Count > 200) // textures were reloaded over and over
             DisposeSolids();
@@ -47,7 +51,12 @@ public static partial class Enemy3D
         {
             var pixels = new Color[frame.Width * frame.Height];
             texture.GetData(0, frame, pixels, 0, pixels.Length);
-            solid = round ? BuildRound(pixels, frame, texture.Width, texture.Height) : BuildSolid(pixels, frame, texture.Width, texture.Height);
+            solid = spin switch
+            {
+                Spin.Down => BuildRound(pixels, frame, texture.Width, texture.Height),
+                Spin.Left => BuildRoundLeft(pixels, frame, texture.Width, texture.Height),
+                _ => BuildSolid(pixels, frame, texture.Width, texture.Height),
+            };
             if (solid != null)
             {
                 solid.VertexBuffer = new VertexBuffer(gd, VertexPositionColorTexture.VertexDeclaration, solid.Vertices.Length, BufferUsage.WriteOnly);
@@ -58,7 +67,7 @@ public static partial class Enemy3D
             }
         }
         catch { solid = null; } // drawn flat
-        return Solids[(texture, frame, round)] = solid;
+        return Solids[(texture, frame, spin)] = solid;
     }
 
     // Null when there is nothing to blow up, or too much for one mesh.
@@ -166,11 +175,13 @@ public static partial class Enemy3D
         int trail = first;
         for (first = widest; first > trail && solid[first - 1] > solid[widest] / 5f; first--)
             half[first - 1] = solid[first - 1];
-        int arch = last + 1;
-        while (arch > first && Dot((int)middle, arch - 1).A == 0)
-            arch--;
+        int arch = widest; // looked for from the ball: teeth may reach across the mouth
+        while (arch <= last && Dot((int)middle, arch).A > 0)
+            arch++;
         float bottom = Math.Min((last + 1) * Texel, frame.Height), most = half[first..(last + 1)].Max(), lip = half[last] - 3 * Texel;
         bool mouth = last + 1 - arch > 6 && lip > 4 * Texel;
+        // Jaws are not drawn alike: the longer one is shown all around.
+        float jaw = mouth && Dot((int)(middle - half[last] * 0.9f), last).A > 0 ? -1f : 1f;
         float Hollow(float y) // the mouth's radius
             => mouth && y > arch * Texel ? lip * MathF.Sqrt(MathF.Max(0f, 1f - MathF.Pow((bottom - y) / (bottom - arch * Texel), 2f))) : 0f;
 
@@ -187,7 +198,15 @@ public static partial class Enemy3D
             // toward the tip, or from there one sees little but the pupil.
             float from = Hollow(at), to = r * 0.88f;
             if (from > 0f)
+            {
                 from = MathF.Min(to, MathHelper.Lerp(from, r, 0.65f)); // past the gums
+                int shown = Math.Min(y, last);
+                while (to > from && Dot((int)(middle + jaw * to), shown).A == 0)
+                    to--;
+                for (float x = to; x > from; x--)
+                    if (Dot((int)(middle + jaw * x), shown).A == 0)
+                        from = MathF.Min(to, x + 1f);
+            }
             if (!mouth)
             {
                 to = r * MathHelper.Lerp(0.12f, 0.88f, Math.Clamp(end * 1.6f - 0.6f, 0f, 1f));
@@ -215,8 +234,8 @@ public static partial class Enemy3D
             {
                 var ring = rings[i];
                 (float sin, float cos) = MathF.SinCos(k * MathHelper.TwoPi / RoundSides);
-                // Both sides of a mouth show the picture's right one: between them there is nothing.
-                float x = middle + (mouth ? MathHelper.Lerp(ring.In, ring.Out, MathF.Abs(cos)) : ring.Out * cos);
+                // Both sides of a mouth show the same one of the picture: between them there is nothing.
+                float x = middle + (mouth ? jaw * MathHelper.Lerp(ring.In, ring.Out, MathF.Abs(cos)) : ring.Out * cos);
                 vertices[i * turn + k] = At(new Vector3(middle + ring.R * cos, ring.Y, ring.R * sin), ring.Light + ring.Side * sin, x, ring.Row);
             }
 
@@ -241,7 +260,7 @@ public static partial class Enemy3D
             {
                 for (int k = 0; k < 4; k++)
                 {
-                    float reach = (k & 1) * middle, y = (k < 2 ? trail : widest) * Texel;
+                    float reach = (k & 1) * middle, y = (k < 2 ? trail : Math.Min(widest, arch)) * Texel;
                     vertices[v + k] = At(new Vector3(middle, y, 0f) + way * reach, 0.9f, middle + (way.X + way.Z) * reach, y);
                 }
                 foreach (int k in new[] { 0, 1, 2, 1, 3, 2 })
@@ -265,6 +284,23 @@ public static partial class Enemy3D
             }
         }
         return new Solid { Vertices = vertices, Indices = indices };
+    }
+
+    // The same for one that looks to its left: turned to look down, built, and turned back.
+    internal static Solid BuildRoundLeft(Color[] pixels, Rectangle frame, int width, int height)
+    {
+        var turned = new Color[pixels.Length];
+        for (int y = 0; y < frame.Height; y++)
+            for (int x = 0; x < frame.Width; x++)
+                turned[(frame.Width - 1 - x) * frame.Height + y] = pixels[y * frame.Width + x];
+        Solid solid = BuildRound(turned, new Rectangle(0, 0, frame.Height, frame.Width), 1, 1);
+        for (int i = 0; i < solid?.Vertices.Length; i++)
+        {
+            ref VertexPositionColorTexture v = ref solid.Vertices[i];
+            v.Position = new Vector3(frame.Width - v.Position.Y, v.Position.X, v.Position.Z);
+            v.TextureCoordinate = new Vector2((frame.X + frame.Width - v.TextureCoordinate.Y) / width, (frame.Y + v.TextureCoordinate.X) / height);
+        }
+        return solid;
     }
 
     // Half the depth of every dot, in dots: the ball that fills the picture there.
@@ -380,8 +416,10 @@ public static partial class Enemy3D
             + y * Math.Clamp(Vector3.Dot(to, y) / y.LengthSquared(), -1f, 1f));
     }
 
-    // Draws the quads in Quads as solid bodies.
-    private static void DrawSolid(GraphicsDevice gd, AlphaTestEffect effect, Texture2D tex, int count, bool round = false, float depth = 1f)
+    // Draws the quads in Quads as solid bodies. `glow` is what shines on them: a sheet laid out as
+    // `tex` is.
+    private static void DrawSolid(GraphicsDevice gd, AlphaTestEffect effect, Texture2D tex, int count, Spin spin = Spin.None, float depth = 1f,
+        Asset<Texture2D> glow = null)
     {
         Vector3 eye = Matrix.Invert(effect.View).Translation;
         DepthStencilState before = gd.DepthStencilState;
@@ -389,7 +427,7 @@ public static partial class Enemy3D
         {
             Color shade = Quads[first].Color * Clearness(eye, TerrariumSystem.Player.Position, DistanceTo(Quads.AsSpan(first, 6), eye));
             Matrix world = SolidWorld(Quads.AsSpan(first, 6), tex.Width, tex.Height, out Rectangle frame);
-            Solid solid = shade.A == 0 ? null : SolidOf(gd, tex, frame, round);
+            Solid solid = shade.A == 0 ? null : SolidOf(gd, tex, frame, spin);
             effect.Texture = tex;
             if (solid == null)
             {
@@ -418,6 +456,16 @@ public static partial class Enemy3D
             {
                 pass.Apply();
                 gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, solid.VertexBuffer.VertexCount, from, triangles);
+            }
+            if (glow is { IsLoaded: true } && glow.Value.Width == tex.Width && glow.Value.Height == tex.Height)
+            {
+                effect.Texture = glow.Value;
+                effect.DiffuseColor = Vector3.One;
+                foreach (EffectPass pass in effect.CurrentTechnique.Passes)
+                {
+                    pass.Apply();
+                    gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, solid.VertexBuffer.VertexCount, from, triangles);
+                }
             }
             gd.DepthStencilState = before;
             effect.World = outer;
@@ -541,10 +589,13 @@ public static partial class Enemy3D
         ref MobState s = ref States[npc.whoAmI];
         Vector3 center = GetWorldCenter(npc);
         Vector3 look = TerrariumSystem.Player.Position + Vector3.Up * (Player3D.Height / 2f) - center;
-        if (npc.type == NPCID.ServantofCthulhu ? s.Vel.LengthSquared() > 1f : s.BossPhase == 2)
-            look = npc.type == NPCID.ServantofCthulhu ? s.Vel : s.DashDir;
+        if (npc.type == NPCID.EyeofCthulhu ? s.BossPhase == 2 : (npc.type == NPCID.ServantofCthulhu || Coasts(npc)) && s.Vel.LengthSquared() > 1f)
+            look = npc.type == NPCID.EyeofCthulhu ? s.DashDir : s.Vel;
         look = look.LengthSquared() > 1e-4f ? Vector3.Normalize(look) : Vector3.Down;
-        Vector3 turned = Vector3.Lerp(Gaze[npc.whoAmI], look, 0.2f); // it swings around, it does not snap
+        bool spins = IsTwin(npc) && npc.ai[0] is 1f or 2f; // vanilla's change of phase
+        if (spins)
+            look = Vector3.TransformNormal(look, Matrix.CreateRotationY(npc.rotation));
+        Vector3 turned = spins ? look : Vector3.Lerp(Gaze[npc.whoAmI], look, 0.2f); // it swings around, it does not snap
         look = Gaze[npc.whoAmI] = turned.LengthSquared() > 0.01f ? Vector3.Normalize(turned) : look;
         // Its light side, out of the picture, stays on top.
         Vector3 across = Vector3.Cross(look, Vector3.Up);
@@ -557,9 +608,9 @@ public static partial class Enemy3D
     }
 
     public static void DrawEye(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex, Rectangle frame, Vector3 right, Color shade)
-        => DrawSolid(gd, effect, tex, EyeQuad(npc, right, frame, tex.Width, tex.Height, shade, Quads), true);
+        => DrawSolid(gd, effect, tex, EyeQuad(npc, right, frame, tex.Width, tex.Height, shade, Quads), Spin.Down);
 
     // What belongs to a boss is drawn as brightly as it is: night must not hide what kills.
     internal static bool IsBossPart(NPC npc)
-        => npc.boss || npc.type is NPCID.ServantofCthulhu || IsSkeletron(npc) || IsBrain(npc) || IsEaterOfWorlds(npc);
+        => npc.boss || npc.type is NPCID.ServantofCthulhu || IsSkeletron(npc) || IsBrain(npc) || IsBossWorm(npc) || IsSwungBoss(npc) || IsWallPart(npc);
 }

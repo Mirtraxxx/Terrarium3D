@@ -3435,7 +3435,7 @@ namespace Terrarium3D
 
                 float dx = nx - px;
                 float dy = ny - py;
-                bool boss = npc.boss || Enemy3D.IsEaterOfWorlds(npc); // vanilla marks only its last segment
+                bool boss = npc.boss || Enemy3D.IsBossWorm(npc) || Enemy3D.IsWallPart(npc); // vanilla marks only its last segment
                 float maxRange = boss ? 140f : ViewRadiusX;
                 if (dx * dx + dy * dy > maxRange * maxRange)
                     continue;
@@ -3478,10 +3478,21 @@ namespace Terrarium3D
                     if (!npc.boss) DrawBossEffects(gd, npc, pos, right, frame.Height * scale); // hands cast a shadow too
                     Enemy3D.DrawSkeletron(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
                 }
+                else if (Enemy3D.IsWallPart(npc))
+                    Enemy3D.DrawWallPart(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                else if (Enemy3D.IsTwin(npc))
+                    Enemy3D.DrawTwin(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                else if (npc.type == NPCID.SkeletronPrime || Enemy3D.IsPrimeArm(npc))
+                {
+                    if (!npc.boss) DrawBossEffects(gd, npc, pos, right, frame.Height * scale);
+                    Enemy3D.DrawPrime(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                }
                 else if (Enemy3D.IsBrain(npc))
                     Enemy3D.DrawBrain(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
                 else if (Enemy3D.IsEaterOfWorlds(npc) || npc.type is NPCID.VileSpit or NPCID.VileSpitEaterOfWorlds)
                     Enemy3D.DrawEater(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                else if (Enemy3D.IsDestroyer(npc))
+                    Enemy3D.DrawDestroyer(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
                 else if (npc.type == NPCID.Deerclops)
                     Enemy3D.DrawDeerclops(gd, _propEffect, npc, tex, right, shade);
                 else if (Enemy3D.IsHive(npc))

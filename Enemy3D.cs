@@ -67,7 +67,8 @@ public static partial class Enemy3D
     }
 
     public static bool IsBossSupportedIn3D(NPC npc)
-        => npc != null && npc.active && (npc.type is NPCID.KingSlime or NPCID.EyeofCthulhu or NPCID.QueenBee or NPCID.Deerclops || IsSkeletron(npc) || IsBrain(npc) || IsEaterOfWorlds(npc));
+        => npc != null && npc.active && (npc.type is NPCID.KingSlime or NPCID.EyeofCthulhu or NPCID.QueenBee or NPCID.Deerclops
+            || IsSkeletron(npc) || IsBrain(npc) || IsBossWorm(npc) || IsSwungBoss(npc) || IsWallPart(npc));
 
     // Only single-segment mobs near the player get 3D physics, plus the
     // 3D-supported bosses at any distance (their teleport and despawn are here).
@@ -79,7 +80,9 @@ public static partial class Enemy3D
             return false;
         if (!IsBossSupportedIn3D(npc) && npc.boss)
             return false;
-        if (npc.realLife >= 0 || (npc.aiStyle == NPCAIStyleID.Worm && !IsEaterOfWorlds(npc)))
+        if ((npc.realLife >= 0 || npc.aiStyle == NPCAIStyleID.Worm) && !IsBossWorm(npc) && !IsWallPart(npc))
+            return false;
+        if (NPC.IsMechQueenUp && IsPrimeArm(npc))
             return false;
         // Cursed, or Skeletron is dead: vanilla's AI is what removes him.
         if (npc.type == NPCID.OldMan && (npc.ai[3] == 1f || NPC.downedBoss3))
@@ -174,9 +177,13 @@ public static partial class Enemy3D
                     InitSkeletron(ref s, npc, player);
                 else if (npc.type is NPCID.QueenBee or NPCID.Deerclops)
                     InitQueenBee(ref s, npc, player);
+                else if (IsWallPart(npc))
+                    InitWallPart(ref s, npc, player);
+                else if (IsSwungBoss(npc))
+                    InitSwung(ref s, npc, player);
                 else if (IsBrain(npc))
                     InitBrain(ref s, npc, player);
-                else if (IsEaterOfWorlds(npc))
+                else if (IsBossWorm(npc))
                     InitEater(ref s, npc, player);
                 else if (npc.type == NPCID.EyeofCthulhu)
                 {
@@ -236,6 +243,16 @@ public static partial class Enemy3D
                     continue;
                 }
             }
+            else if (IsDestroyer(npc))
+            {
+                if (!UpdateDestroyer(ref s, npc, player))
+                {
+                    s.Active = false;
+                    continue;
+                }
+            }
+            else if (IsWallPart(npc))
+                UpdateWallPart(ref s, npc, player, dt);
             else if (IsRanged(npc))
                 MoveRanged(ref s, npc, dt, halfW, height, wasOnGround);
             else if (IsFlyer(npc))
@@ -272,7 +289,7 @@ public static partial class Enemy3D
 
             if (Main.maxTilesX > 4)
                 s.Pos.X = Math.Clamp(s.Pos.X, 2f, Main.maxTilesX - 2f);
-            if (!IsEaterOfWorlds(npc)) // a worm turns around in the solid past the edge
+            if (!IsBossWorm(npc)) // a worm turns around in the solid past the edge
                 s.Pos.Z = Math.Clamp(s.Pos.Z, halfW + 0.1f, World3D.Depth - halfW - 0.1f);
             SyncBack(npc, s);
         }
@@ -1349,7 +1366,8 @@ public class Enemy3DGlobalNPC : GlobalNPC
         {
             if (npc.type == NPCID.Deerclops)
                 return true; // its own boxes decide, claws included (Enemy3D.Deerclops.cs)
-            if (Enemy3D.IsHive(npc) || Enemy3D.IsSkeletron(npc) || Enemy3D.IsBrain(npc) || Enemy3D.IsEaterOfWorlds(npc))
+            if (Enemy3D.IsHive(npc) || Enemy3D.IsSkeletron(npc) || Enemy3D.IsBrain(npc) || Enemy3D.IsBossWorm(npc)
+                || Enemy3D.IsSwungBoss(npc) || Enemy3D.IsWallPart(npc))
                 return Enemy3D.SkeletronTouches(npc);
             float dz = MathF.Abs(Enemy3D.GetZ(npc) - TerrariumSystem.Player.Position.Z);
             float tolerance = npc.boss ? Math.Clamp(npc.width / 32f, 1.0f, 3.6f) + 0.75f : 1.35f;

@@ -48,6 +48,7 @@ public static partial class Enemy3D
             237, 238, // black recluse and jungle creeper on a wall
             210, 211, 222, // bees and their queen (Enemy3D.QueenBee.cs)
             668, // Deerclops (Enemy3D.Deerclops.cs)
+            125, 126, 127, 128, 129, 130, 131, // the Twins and Skeletron Prime (Enemy3D.Swung.cs)
         })
             ranged[type] = true;
         return ranged;
@@ -63,13 +64,14 @@ public static partial class Enemy3D
 
     internal static bool RunsVanillaAI(NPC npc)
         => npc.whoAmI >= 0 && npc.whoAmI < States.Length && Main.npc[npc.whoAmI] == npc
-            && States[npc.whoAmI].Active && IsRanged(npc)
-            && (Main.LocalPlayer?.dead != true || npc.type is NPCID.QueenBee or NPCID.Deerclops); // they have to leave
+            && States[npc.whoAmI].Active && (IsRanged(npc) || IsWallPart(npc))
+            && (Main.LocalPlayer?.dead != true || npc.type is NPCID.QueenBee or NPCID.Deerclops || IsSwungBoss(npc)
+                || IsWallPart(npc)); // they have to leave
 
     private static void OnVanillaAI(On_NPC.orig_VanillaAI orig, NPC npc)
     {
         if (_frame != null || !TerrariumSystem.Active3D || Main.gameMenu || Main.netMode != NetmodeID.SinglePlayer
-            || !RunsVanillaAI(npc) || !IsControlling(npc))
+            || !RunsVanillaAI(npc) || !IsControlling(npc) || IsWallPart(npc))
         {
             orig(npc);
             return;
@@ -184,13 +186,20 @@ public static partial class Enemy3D
             (headingX, headingZ) = (side * dx / flat, side * dz / flat);
         else if (headingX == 0f && headingZ == 0f)
             headingX = 1f;
+        return HoldPlane(who, at, centerX, headingX, headingZ);
+    }
+
+    // The same for a plane that is given: the player is seen where they are along it.
+    private static Vector2 HoldPlane(Entity who, Vector3 at, float centerX, float headingX, float headingZ)
+    {
         (_hx, _hz) = (headingX, headingZ);
         _cx = centerX;
         _at = at;
         _frame = who;
         Player body = Main.player[Main.myPlayer];
         Vector2 real = body.position;
-        body.position.X = _cx + side * flat * 16f - body.width / 2f;
+        Vector3 goal = TerrariumSystem.Player.Position;
+        body.position.X = _cx + ((goal.X - at.X) * _hx + (goal.Z - at.Z) * _hz) * 16f - body.width / 2f;
         return real;
     }
 
@@ -227,6 +236,11 @@ public static partial class Enemy3D
         if (p.type == ProjectileID.InsanityShadowHostile && npc.type == NPCID.Deerclops)
         {
             PlaceHand(p, out z, out vz);
+            return true;
+        }
+        if (_aims)
+        {
+            AimShot(npc, p, out z, out vz);
             return true;
         }
         Vector3 at = Unswung(p.Center.X, p.Center.Y);
@@ -350,12 +364,16 @@ public static partial class Enemy3D
     {
         On_NPC.VanillaAI += OnVanillaAI;
         On_NPC.VanillaAI += OnQueenBeeAI;
+        On_NPC.VanillaAI += OnSwungAI;
+        On_NPC.VanillaAI += OnWallAI;
         InstallDeerclops();
         On_NPC.NewNPC += (orig, source, x, y, type, start, ai0, ai1, ai2, ai3, target) =>
         {
             int i = orig(source, x, y, type, start, ai0, ai1, ai2, ai3, target);
             if (_frame != null && i >= 0 && i < Main.maxNPCs)
                 Place(i);
+            else if (i >= 0 && i < Main.maxNPCs)
+                PlaceChild(source, i);
             return i;
         };
         // Every CanHit overload ends in this one.

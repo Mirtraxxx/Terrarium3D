@@ -195,6 +195,13 @@ public partial class Player3D
 
     private void UpdatePhysics(float dt, Vector3 wish, bool jump, bool sprint, bool dropThrough, Player local, Vector3 dashWish, bool ropeDown, bool ropeUpByLook)
     {
+        if (Enemy3D.Tongue(local, ref Position, out Vector3 pull))
+        {
+            Velocity = pull;
+            OnGround = false;
+            ClampToWorld();
+            return;
+        }
         if (MoveGrappled(dt, local, wish, jump, dropThrough, ropeUpByLook))
             return;
         if (Mount3D.UpdateRide(this, local, wish, jump, dropThrough, out Mount3D.Ride ride))

@@ -10,10 +10,11 @@ public static partial class Enemy3D
     // Bosses, and what fights with them, that go through a switch between 2D and 3D.
     private static bool Switches(NPC npc)
         => npc.type is NPCID.KingSlime or NPCID.EyeofCthulhu or NPCID.ServantofCthulhu or NPCID.QueenBee or NPCID.Deerclops
-            || IsSkeletron(npc) || IsBrain(npc) || IsEaterOfWorlds(npc);
+            || IsSkeletron(npc) || IsBrain(npc) || IsBossWorm(npc) || IsSwungBoss(npc) || IsWallPart(npc);
 
     // Going to 2D, which has no depth: a boss beside the player in depth would land on top of
-    // them. It comes around to their side instead, as far away as it was. A worm keeps its line.
+    // them. It comes around to their side instead, as far away as it was. A worm keeps its line,
+    // and the Wall of Flesh has none.
     public static void Flatten()
     {
         Vector3 player = TerrariumSystem.Player.Position;
@@ -21,7 +22,7 @@ public static partial class Enemy3D
         {
             NPC npc = Main.npc[i];
             ref MobState s = ref States[i];
-            if (!s.Active || !npc.active || !Switches(npc) || IsEaterOfWorlds(npc))
+            if (!s.Active || !npc.active || !Switches(npc) || IsBossWorm(npc) || IsWallPart(npc))
                 continue;
             float dx = s.Pos.X - player.X, dz = s.Pos.Z - player.Z;
             float x = player.X + (dx < 0f ? -1f : 1f) * MathF.Sqrt(dx * dx + dz * dz);

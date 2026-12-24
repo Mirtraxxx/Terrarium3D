@@ -63,6 +63,7 @@ public static class SolidChecks
             for (int x = 0; x < 80; x++)
                 if (MathF.Pow((x + 0.5f - 40f) / 18f, 2) + MathF.Pow((y - 74f) / 22f, 2) < 1f)
                     jaws[y * 80 + x] = Color.Transparent;
+        jaws[70 * 80 + 40] = Color.White; // the tip of a tooth, no end of the mouth
         Enemy3D.Solid open = Enemy3D.BuildRound(jaws, frame, 80, 240);
         var at = open.Vertices.Select(p => p.Position).ToArray();
         float Depth(float x, float z)

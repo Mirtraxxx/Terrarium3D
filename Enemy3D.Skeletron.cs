@@ -344,8 +344,14 @@ public static partial class Enemy3D
         Vector3 aim = to + new Vector3(Main.rand.Next(-20, 21), Main.rand.Next(-20, 21), Main.rand.Next(-20, 21));
         aim = Vector3.Normalize(aim) * speed
             + new Vector3(Main.rand.Next(-50, 51), Main.rand.Next(-50, 51), Main.rand.Next(-50, 51)) * 0.01f;
-        Vector3 velocity = Vector3.Normalize(aim) * speed + moving;
+        int i = Shoot(s, npc, center, Vector3.Normalize(aim) * speed + moving, 5f, ProjectileID.Skull, npc.GetAttackDamage_ForProjectiles(17f, 17f), -1f);
+        if (i < Main.maxProjectiles)
+            Main.projectile[i].timeLeft = 300;
+    }
 
+    // A shot `ahead` ticks out of the center, px with Y down.
+    private static int Shoot(in MobState s, NPC npc, Vector3 center, Vector3 velocity, float ahead, int type, int damage, float ai0)
+    {
         // Made in a swung plane along the shot, so PlaceShot gives it its depth (Enemy3D.Ranged.cs).
         float flat = Flat(velocity);
         (_hx, _hz) = flat > 0.001f ? (velocity.X / flat, velocity.Z / flat) : (1f, 0f);
@@ -355,10 +361,8 @@ public static partial class Enemy3D
         _frame = npc;
         try
         {
-            int i = Projectile.NewProjectile(new EntitySource_Parent(npc), _cx + flat * 5f, center.Y + velocity.Y * 5f,
-                flat, velocity.Y, ProjectileID.Skull, npc.GetAttackDamage_ForProjectiles(17f, 17f), 0f, Main.myPlayer, -1f);
-            if (i < Main.maxProjectiles)
-                Main.projectile[i].timeLeft = 300;
+            return Projectile.NewProjectile(new EntitySource_Parent(npc), _cx + flat * ahead, center.Y + velocity.Y * ahead,
+                flat, velocity.Y, type, damage, 0f, Main.myPlayer, ai0);
         }
         finally
         {
@@ -442,7 +446,7 @@ public static partial class Enemy3D
     internal static int ArmQuads(NPC hand, Vector3 right, Vector3 eye, int width, int height, Color shade,
         VertexPositionColorTexture[] into)
     {
-        if (hand.type != NPCID.SkeletronHand)
+        if (hand.type != NPCID.SkeletronHand && !IsPrimeArm(hand))
             return 0;
         NPC head = Main.npc[(int)hand.ai[1]];
         if (!head.active)

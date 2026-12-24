@@ -509,8 +509,8 @@ public static class SkyIsland3D
     private static bool Natural(ushort t)
         => IsCloud(t) || t is TileID.Dirt or TileID.Grass or TileID.SnowBlock or TileID.IceBlock or TileID.Sand;
     private static bool InBounds(int x, int y) => x >= 0 && x < Main.maxTilesX && y >= 0 && y < Main.maxTilesY;
-    private static bool Mass(int x, int y) => InBounds(x, y) && Main.tile[x, y].HasTile && Natural(Main.tile[x, y].TileType);
-    private static bool LiquidCell(int x, int y) => InBounds(x, y) && Main.tile[x, y].LiquidAmount > 0 && !Main.tile[x, y].HasTile;
+    private static bool Mass(int x, int y) => InBounds(x, y) && Natural3D.At(x, y).HasTile && Natural(Natural3D.At(x, y).TileType);
+    private static bool LiquidCell(int x, int y) => InBounds(x, y) && Natural3D.At(x, y).LiquidAmount > 0 && !Natural3D.At(x, y).HasTile;
 
     public static void Reset()
     {
@@ -533,7 +533,7 @@ public static class SkyIsland3D
             for (int sy = 0; sy < Math.Min(limit, Main.maxTilesY); sy++)
                 for (int sx = 0; sx < Main.maxTilesX; sx++)
                 {
-                    Tile seed = Main.tile[sx, sy];
+                    NaturalTile seed = Natural3D.At(sx, sy);
                     if (visited[sy * Main.maxTilesX + sx] || !seed.HasTile || !IsCloud(seed.TileType)) continue;
                     var cells = new HashSet<(int, int)>();
                     var q = new Queue<(int, int)>();
@@ -544,7 +544,7 @@ public static class SkyIsland3D
                     {
                         var (x, y) = q.Dequeue();
                         a = Math.Min(a, x); b = Math.Max(b, x); c = Math.Min(c, y); d = Math.Max(d, y);
-                        if (Main.tile[x, y].HasTile && IsCloud(Main.tile[x, y].TileType)) cloudCount++;
+                        if (Natural3D.At(x, y).HasTile && IsCloud(Natural3D.At(x, y).TileType)) cloudCount++;
                         if (y >= groundCutoff || b - a + 1 > 180 || d - c + 1 > 80)
                         {
                             grounded = true;
@@ -575,7 +575,7 @@ public static class SkyIsland3D
                     bool hasLake = false, hasGrass = false, hasChest = false;
                     foreach (var (x, y) in cells)
                     {
-                        Tile t = Main.tile[x, y];
+                        NaturalTile t = Natural3D.At(x, y);
                         if (t.HasTile)
                         {
                             solid[x - a, y - c] = true;
@@ -597,7 +597,7 @@ public static class SkyIsland3D
                     for (int x = a; x <= b; x++)
                         for (int y = Math.Max(0, c - 14); y <= Math.Min(d, Main.maxTilesY - 1); y++)
                         {
-                            Tile t = Main.tile[x, y];
+                            NaturalTile t = Natural3D.At(x, y);
                             if (!t.HasTile) continue;
                             if (t.TileType == TileID.Sunplate)
                             {
@@ -609,7 +609,7 @@ public static class SkyIsland3D
                     if (hx1 >= 0)
                         for (int x = hx0 - 1; x <= hx1 + 1; x++)
                             for (int y = hy0; y <= hy1; y++)
-                                if (InBounds(x, y) && Main.tile[x, y].HasTile && Main.tile[x, y].TileType == TileID.ClosedDoor)
+                                if (InBounds(x, y) && Natural3D.At(x, y).HasTile && Natural3D.At(x, y).TileType == TileID.ClosedDoor)
                                 {
                                     hx0 = Math.Min(hx0, x); hx1 = Math.Max(hx1, x);
                                 }

@@ -152,8 +152,8 @@ public static class World3D
         if (depth >= 60 && ty < Math.Max(40, Main.spawnTileY - 55))
             return true;
         if (tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
-            && ty < (int)Main.worldSurface - 25 && Main.tile[tx, ty].HasTile
-            && IsSkyMaterial(Main.tile[tx, ty].TileType))
+            && ty < (int)Main.worldSurface - 25 && Natural3D.At(tx, ty).HasTile
+            && IsSkyMaterial(Natural3D.At(tx, ty).TileType))
             return true;
         return false;
     }
@@ -246,7 +246,7 @@ public static class World3D
             {
                 if (x < 0 || x >= Main.maxTilesX || y < 0 || y >= Main.maxTilesY)
                     continue;
-                Tile t = Main.tile[x, y];
+                NaturalTile t = Natural3D.At(x, y);
                 if (!t.HasTile)
                     continue;
                 if (t.TileType is TileID.Containers or TileID.Containers2
@@ -307,7 +307,7 @@ public static class World3D
     {
         if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
             return false;
-        Tile t = Main.tile[tx, ty];
+        NaturalTile t = Natural3D.At(tx, ty);
         if (t.WallType == WallID.None)
             return false;
         return IsConstructedRoomWall(t.WallType) || (Main.wallHouse[t.WallType] && ty >= (int)Main.worldSurface);
@@ -338,7 +338,7 @@ public static class World3D
     // Non-solid surface clutter (wild grass, flowers, plants) sitting one
     // block above the ground. Rim hills / mounds must fill through it
     // instead of skipping it, or a hollow air gap forms under every terrace.
-    private static bool IsReplaceableSurfaceClutter(Tile t)
+    private static bool IsReplaceableSurfaceClutter(NaturalTile t)
     {
         if (!t.HasTile || t.TileType >= Main.tileSolid.Length)
             return false;
@@ -352,7 +352,7 @@ public static class World3D
 
     // True for air / non-solid tiles that the rim hill should fill through,
     // including Sunflowers / Trees / Torches that sit in the rim hills.
-    private static bool IsNonSolidForRimHill(Tile t)
+    private static bool IsNonSolidForRimHill(NaturalTile t)
     {
         if (!t.HasTile)
             return true;
@@ -377,7 +377,7 @@ public static class World3D
             {
                 if (nx < 0 || nx >= Main.maxTilesX || ny < 0 || ny >= Main.maxTilesY)
                     continue;
-                Tile n = Main.tile[nx, ny];
+                NaturalTile n = Natural3D.At(nx, ny);
                 if (!n.HasTile || n.TileType >= Main.tileSolid.Length || n.TileType >= Main.tileSolidTop.Length)
                     continue;
                 if (!Main.tileSolid[n.TileType] || Main.tileSolidTop[n.TileType] || IsStructuralTile(n.TileType))
@@ -394,7 +394,7 @@ public static class World3D
         }
         if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
             return false;
-        switch (Main.tile[tx, ty].WallType)
+        switch (Natural3D.At(tx, ty).WallType)
         {
             case WallID.CrimstoneUnsafe: rock = TileID.Crimstone; return true;
             case WallID.EbonstoneUnsafe: rock = TileID.Ebonstone; return true;
@@ -419,8 +419,8 @@ public static class World3D
 
     private static bool HasNaturalCaveWall(int tx, int ty)
         => tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
-            && Main.tile[tx, ty].WallType != WallID.None
-            && !Main.wallHouse[Main.tile[tx, ty].WallType];
+            && Natural3D.At(tx, ty).WallType != WallID.None
+            && !Main.wallHouse[Natural3D.At(tx, ty).WallType];
 
     // Natural cave air near the surface with a solid ceiling above it:
     // rim hills / mounds must not block the mouth.
@@ -436,7 +436,7 @@ public static class World3D
                 int cy = ty + dy;
                 if (cx < 0 || cx >= Main.maxTilesX || cy < 0 || cy >= Main.maxTilesY)
                     continue;
-                if (Main.tile[cx, cy].HasTile || !HasNaturalCaveWall(cx, cy))
+                if (Natural3D.At(cx, cy).HasTile || !HasNaturalCaveWall(cx, cy))
                     continue;
                 if (IsSolidPlane(cx, cy - 1) || IsSolidPlane(cx, cy - 2))
                     return true;
@@ -447,6 +447,14 @@ public static class World3D
 
 
     // Watertight basin guard: self or any cardinal 2D neighbour holds liquid.
+    // As the voxel rules see it: the liquid the world had, wherever it is now.
+    private static bool NaturalWet(int tx, int ty)
+    {
+        return Wet(tx, ty) || Wet(tx + 1, ty) || Wet(tx - 1, ty) || Wet(tx, ty + 1) || Wet(tx, ty - 1);
+        static bool Wet(int x, int y)
+            => x >= 0 && x < Main.maxTilesX && y >= 0 && y < Main.maxTilesY && Natural3D.At(x, y).LiquidAmount > 0;
+    }
+
     public static bool HasLiquidNeighbor(int tx, int ty)
     {
         if (InLiquid(tx, ty)) return true;
@@ -465,7 +473,7 @@ public static class World3D
         flankType = TileID.Stone;
         if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
             return false;
-        Tile t = Main.tile[tx, ty];
+        NaturalTile t = Natural3D.At(tx, ty);
         // DiscWall (sky houses) always seals with Sunplate, never Stone:
         // the 1-tile neighbour scan below would otherwise fall back to Stone
         // on interior tiles far from any Sunplate block.
@@ -485,7 +493,7 @@ public static class World3D
             int ny = ty + (i == 2 ? 1 : i == 3 ? -1 : 0);
             if (nx < 0 || nx >= Main.maxTilesX || ny < 0 || ny >= Main.maxTilesY)
                 continue;
-            Tile n = Main.tile[nx, ny];
+            NaturalTile n = Natural3D.At(nx, ny);
             if (!n.HasTile || n.TileType >= Main.tileSolid.Length || n.TileType >= Main.tileSolidTop.Length)
                 continue;
             if (!Main.tileSolid[n.TileType] || Main.tileSolidTop[n.TileType])
@@ -659,6 +667,7 @@ public static class World3D
         {
             _skyMemoW = 0; // tiles may change before the next call
         }
+        GrassCells(e, minTx, minTy, width, height, cells, x0, x1, y0, y1);
     }
 
     private static int[] _raise = Array.Empty<int>();
@@ -715,6 +724,7 @@ public static class World3D
         DungeonEntrance3D.Reset();
         SkyIsland3D.Reset();
         ClearOverrides();
+        Natural3D.Reset();
         LiquidFlow3D.Reset();
         RecordWorldChange();
     }
@@ -781,7 +791,7 @@ public static class World3D
             // Arms hang off the stem, which is the only column reaching the ground.
             int y = ty;
             while (Trunk(tx, y + 1)) y++;
-            if (!IsSolidPlane(tx, y + 1))
+            if (!IsLivePlane(tx, y + 1))
                 for (int up = y; Trunk(tx, up) && rootTx == tx; up--)
                     rootTx = Trunk(tx - 1, up) ? tx - 1 : Trunk(tx + 1, up) ? tx + 1 : tx;
         }
@@ -789,7 +799,7 @@ public static class World3D
             rootTx = Trunk(tx - 1, ty) && Trunk(tx - 1, ty - 1) ? tx - 1
                 : Trunk(tx + 1, ty) && Trunk(tx + 1, ty - 1) ? tx + 1 : tx;
         int groundY = ty;
-        while (groundY < Main.maxTilesY && !IsSolidPlane(rootTx, groundY))
+        while (groundY < Main.maxTilesY && !IsLivePlane(rootTx, groundY))
             groundY++;
         if (groundY >= Main.maxTilesY)
             return HomeZ + 0.5f;
@@ -820,6 +830,9 @@ public static class World3D
         }
 
         facingSign = 0;
+        // A chest somebody put down is drawn where it was put.
+        if (tileType is TileID.Containers or TileID.Containers2 && !Natural3D.IsOriginalChest(tx, ty))
+            return HomeZ + 0.5f;
         if (CaveDepth3D.TryChestZ(tx, ty, tileType, out int chestZ))
         {
             facingSign = chestZ < HomeZ ? 1 : -1;
@@ -852,7 +865,7 @@ public static class World3D
             int groundY = -1;
             for (int y = ty; y < Main.maxTilesY; y++)
             {
-                if (IsSolidPlane(rootTx, y))
+                if (IsLivePlane(rootTx, y))
                 {
                     groundY = y;
                     break;
@@ -944,8 +957,10 @@ public static class World3D
                 return GetPropZ(bestTx, bestTy, bestType, out facingSign);
         }
 
-        bool inNaturalRoom = Main.tile[tx, ty].WallType != WallID.None
-            && (!Main.wallHouse[Main.tile[tx, ty].WallType] || ty >= (int)Main.worldSurface);
+        // The wall the world had: building one must not move furniture.
+        ushort roomWall = Natural3D.At(tx, ty).WallType;
+        bool inNaturalRoom = roomWall != WallID.None
+            && (!Main.wallHouse[roomWall] || ty >= (int)Main.worldSurface);
 
         uint h = (uint)(ax * 73856093 ^ ay * 19349663 ^ Main.worldID * 83492791);
 
@@ -1048,7 +1063,97 @@ public static class World3D
         if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY || z < 0)
             return false;
         Env e = ReadEnv();
-        return z < e.Depth && TryGetTileType(e, tx, ty, z, out tileType);
+        if (z >= e.Depth || !TryGetTileType(e, tx, ty, z, out tileType))
+            return false;
+        if (tileType == TileID.Mud && !Overrides.ContainsKey(Key(tx, ty, z)))
+            tileType = MudFace(e, tx, ty, z);
+        return true;
+    }
+
+    // ---- grass on bare mud ----
+
+    // Jungle and mushroom mud left open to the air off the middle carries its
+    // grass. Decided by the natural shape, so digging never turns mud green.
+    private static ushort MudFace(in Env e, int tx, int ty, int z)
+    {
+        if (!MayGrass(e, ty, z))
+            return TileID.Mud;
+        bool exposed = !NaturalSolid(e, tx, ty, z - 1) || !NaturalSolid(e, tx, ty, z + 1)
+            || !NaturalSolid(e, tx - 1, ty, z) || !NaturalSolid(e, tx + 1, ty, z)
+            || !NaturalSolid(e, tx, ty - 1, z) || !NaturalSolid(e, tx, ty + 1, z);
+        ushort grass = exposed ? MudGrass(tx, ty) : (ushort)0;
+        return grass == 0 ? TileID.Mud : grass;
+    }
+
+    private static bool MayGrass(in Env e, int ty, int z) => ty >= e.Surface && Math.Abs(z - e.HomeZ) >= 2;
+
+    // The unedited world: no overrides, and the middle layer as it was.
+    private static bool NaturalSolid(in Env e, int tx, int ty, int z)
+    {
+        if (z < 0 || z >= e.Depth || tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
+            return true;
+        var column = new Column(tx, ty) { Natural = true };
+        return column.Solid(e, z, out _);
+    }
+
+    // The grass a mud face grows here, 0 outside jungle and mushroom caves.
+    private static ushort MudGrass(int tx, int ty)
+    {
+        ushort wall = Natural3D.At(tx, ty).WallType;
+        if (wall == WallID.MushroomUnsafe)
+            return TileID.MushroomGrass;
+        for (int d = 0; d <= 8; d++)
+            for (int i = 0; i < 4; i++)
+            {
+                int x = tx + (i == 0 ? d : i == 1 ? -d : 0), y = ty + (i == 2 ? d : i == 3 ? -d : 0);
+                if (x < 0 || x >= Main.maxTilesX || y < 0 || y >= Main.maxTilesY)
+                    continue;
+                NaturalTile n = Natural3D.At(x, y);
+                if (n.HasTile && n.TileType is TileID.JungleGrass or TileID.MushroomGrass)
+                    return n.TileType;
+            }
+        return wall is WallID.JungleUnsafe or WallID.MudUnsafe ? TileID.JungleGrass : (ushort)0;
+    }
+
+    // MudFace over a filled region: the neighbours are read back from `cells`,
+    // and only those outside it (or edited) are generated again.
+    private static void GrassCells(in Env e, int minTx, int minTy, int width, int height, ushort[] cells,
+        int x0, int x1, int y0, int y1)
+    {
+        const ushort mud = TileID.Mud + 1;
+        int depth = e.Depth;
+        for (int ty = Math.Max(y0, e.Surface); ty < y1; ty++)
+            for (int tx = x0; tx < x1; tx++)
+            {
+                int i = ((ty - minTy) * width + (tx - minTx)) * depth;
+                bool edited = OverrideColumns.Contains(Key(tx, ty, 0) >> 8);
+                int grass = -1; // not looked up yet
+                for (int z = 0; z < depth && grass != 0; z++)
+                {
+                    if (cells[i + z] != mud || !MayGrass(e, ty, z)
+                        || edited && Overrides.ContainsKey(Key(tx, ty, z)))
+                        continue;
+                    bool exposed = Air(e, tx, ty, z - 1) || Air(e, tx, ty, z + 1)
+                        || Air(e, tx - 1, ty, z) || Air(e, tx + 1, ty, z)
+                        || Air(e, tx, ty - 1, z) || Air(e, tx, ty + 1, z);
+                    if (!exposed)
+                        continue;
+                    if (grass < 0)
+                        grass = MudGrass(tx, ty);
+                    if (grass != 0)
+                        cells[i + z] = (ushort)(grass + 1);
+                }
+            }
+
+        bool Air(in Env env, int tx, int ty, int z)
+        {
+            if (z < 0 || z >= depth)
+                return false;
+            if (tx < x0 || tx >= x1 || ty < y0 || ty >= y1 || Overrides.ContainsKey(Key(tx, ty, z)))
+                return !NaturalSolid(env, tx, ty, z);
+            int cell = cells[((ty - minTy) * width + (tx - minTx)) * depth + z] - 1;
+            return cell < 0 || !Main.tileSolid[cell] || Main.tileSolidTop[cell];
+        }
     }
 
     // In-bounds voxel only.
@@ -1138,6 +1243,7 @@ public static class World3D
     {
         private readonly int tx, ty;
         public bool Shared;     // _raise/_mound hold this tx (FillVoxels)
+        public bool Natural;    // as if nothing had ever been edited
         public int SharedBase;
         private bool? _sky, _roomWall, _wet, _vault, _caveOpening, _airNeighbor, _nonHouseWall, _flankOk, _rockOk, _edgeOk, _oceanColumn;
         private int _oceanSandDy, _oceanUpDist;
@@ -1158,7 +1264,7 @@ public static class World3D
         {
             if (Solid(e, z, out ushort type))
                 return (ushort)(type + 1);
-            Tile t = Main.tile[tx, ty];
+            NaturalTile t = z == e.HomeZ ? NaturalTile.From(Main.tile[tx, ty]) : Natural3D.At(tx, ty);
             if (ty >= e.Underworld && IsHellRuinedWall(t.WallType)
                 && (z < e.HellRoomZMin || z > e.HellRoomZMax))
                 return 0;
@@ -1168,7 +1274,7 @@ public static class World3D
 
         private bool Sky(in Env e) => _sky ??= IsSkyZone(e.Depth, tx, ty);
         private bool RoomWall() => _roomWall ??= IsRoomWallTile(tx, ty);
-        private bool Wet() => _wet ??= HasLiquidNeighbor(tx, ty);
+        private bool Wet() => _wet ??= NaturalWet(tx, ty);
         private bool VaultCorner() => _vault ??= IsVaultCorner(tx, ty);
         private bool CaveOpening() => _caveOpening ??= IsNearCaveOpening(tx, ty);
         private bool AirNeighbor() => _airNeighbor ??= HasAirNeighborInPlane(tx, ty);
@@ -1227,7 +1333,7 @@ public static class World3D
                     int cx = tx + dx, cy = ty + dy;
                     if (cx < 0 || cx >= Main.maxTilesX || cy < 0 || cy >= Main.maxTilesY)
                         continue;
-                    Tile n = Main.tile[cx, cy];
+                    NaturalTile n = Natural3D.At(cx, cy);
                     if (n.HasTile && n.TileType is TileID.Sand or TileID.HardenedSand or TileID.ShellPile)
                     {
                         _oceanColumn = true;
@@ -1261,7 +1367,7 @@ public static class World3D
                 {
                     if (ty + dy >= Main.maxTilesY)
                         break;
-                    Tile below = Main.tile[tx, ty + dy];
+                    NaturalTile below = Natural3D.At(tx, ty + dy);
                     if (below.HasTile && below.TileType is TileID.Sand or TileID.HardenedSand or TileID.ShellPile)
                     {
                         _oceanSandDy = dy;
@@ -1285,7 +1391,7 @@ public static class World3D
                 {
                     if (ty - dy < 0)
                         break;
-                    Tile above = Main.tile[tx, ty - dy];
+                    NaturalTile above = Natural3D.At(tx, ty - dy);
                     if (!above.HasTile || (above.LiquidAmount > 0 && above.LiquidType == LiquidID.Water))
                     {
                         _oceanUpDist = dy;
@@ -1326,7 +1432,7 @@ public static class World3D
                 int dy = ++_groundScanned;
                 if (ty + dy >= Main.maxTilesY)
                     break;
-                Tile ground = Main.tile[tx, ty + dy];
+                NaturalTile ground = Natural3D.At(tx, ty + dy);
                 if (!ground.HasTile)
                     continue;
                 ushort type = ground.TileType;
@@ -1356,7 +1462,7 @@ public static class World3D
             // Never fill inside a cozy room interior (flanks seal the outside).
             if (RoomWall() && z >= e.RoomZMin && z <= e.RoomZMax)
                 return false;
-            if (ty >= e.Underworld && IsHellRuinedWall(Main.tile[tx, ty].WallType)
+            if (ty >= e.Underworld && IsHellRuinedWall(Natural3D.At(tx, ty).WallType)
                 && z >= e.HellRoomZMin && z <= e.HellRoomZMax)
                 return false;
             if (NonHouseWall())
@@ -1390,7 +1496,7 @@ public static class World3D
         public bool Solid(in Env e, int z, out ushort tileType)
         {
             bool solid = Shape(e, z, out tileType);
-            return CaveDepth3D.Strength == 0 ? solid : CaveDepth3D.Apply(ref _depth, tx, ty, z,
+            return CaveDepth3D.Apply(ref _depth, tx, ty, z,
                 e.Depth, e.Surface, e.Underworld, e.Organic, solid, ref tileType);
         }
 
@@ -1416,7 +1522,34 @@ public static class World3D
             int fromHome = Math.Abs(z - e.HomeZ);
             bool organic = e.Organic && fromHome >= 2;
 
-            Tile t = Main.tile[tx, ty];
+            NaturalTile t = Natural3D.At(tx, ty);
+            if (!Natural)
+            {
+                // The middle layer is vanilla: a block that was mined, placed or
+                // swung since shows exactly as it is now.
+                if (fromHome == 0 && !Natural3D.Unchanged(tx, ty))
+                {
+                    Tile now = Main.tile[tx, ty];
+                    if (!now.HasTile || now.TileType >= Main.tileSolid.Length || now.TileType >= Main.tileSolidTop.Length
+                        || !Main.tileSolid[now.TileType] || Main.tileSolidTop[now.TileType])
+                        return false;
+                    tileType = now.TileType;
+                    return true;
+                }
+                // A door is three layers thick and swings on all of them.
+                if (fromHome == 1)
+                {
+                    Tile now = Main.tile[tx, ty];
+                    bool isDoor = now.HasTile && IsDoor(now.TileType);
+                    if (isDoor || t.HasTile && IsDoor(t.TileType))
+                    {
+                        if (!isDoor || now.TileType is TileID.OpenDoor or TileID.TallGateOpen)
+                            return false;
+                        tileType = now.TileType;
+                        return true;
+                    }
+                }
+            }
             // Replaceable surface clutter (wild grass etc. at groundTy - 1) must
             // run through the air fill below, or rim hills / mounds leave a
             // hollow air gap under every terrace. Non-solid clutter that fills
@@ -1606,7 +1739,7 @@ public static class World3D
                     && !Sky(e) && !Wet() && !RoomWall() && !CaveOpening()
                     && ty + 1 < Main.maxTilesY)
                 {
-                    Tile below = Main.tile[tx, ty + 1];
+                    NaturalTile below = Natural3D.At(tx, ty + 1);
                     if (below.HasTile && below.TileType < Main.tileSolid.Length
                         && below.TileType < Main.tileSolidTop.Length
                         && Main.tileSolid[below.TileType] && !Main.tileSolidTop[below.TileType]
@@ -1756,8 +1889,8 @@ public static class World3D
                         // Keep at least 8 deep directly under a Sunplate house.
                         for (int dy = 1; dy <= 2 && ty - dy >= 0; dy++)
                         {
-                            if (Main.tile[tx, ty - dy].HasTile
-                                && Main.tile[tx, ty - dy].TileType == TileID.Sunplate)
+                            if (Natural3D.At(tx, ty - dy).HasTile
+                                && Natural3D.At(tx, ty - dy).TileType == TileID.Sunplate)
                             {
                                 zRad = Math.Max(zRad, 8f);
                                 break;
@@ -1791,15 +1924,15 @@ public static class World3D
             {
                 int wobble = (int)MathF.Round((Broad(z) - 0.5f) * 4f);
                 bool below1 = ty + 1 < Main.maxTilesY
-                    && !Main.tile[tx, ty + 1].HasTile && HasNaturalCaveWall(tx, ty + 1);
+                    && !Natural3D.At(tx, ty + 1).HasTile && HasNaturalCaveWall(tx, ty + 1);
                 if (below1 && fromHome <= 11 + wobble)
                     return false;
                 bool below2 = ty + 2 < Main.maxTilesY
-                    && !Main.tile[tx, ty + 2].HasTile && HasNaturalCaveWall(tx, ty + 2);
+                    && !Natural3D.At(tx, ty + 2).HasTile && HasNaturalCaveWall(tx, ty + 2);
                 if (below2 && IsSolidPlane(tx, ty + 1) && fromHome <= 7 + wobble)
                     return false;
                 bool below3 = ty + 3 < Main.maxTilesY
-                    && !Main.tile[tx, ty + 3].HasTile && HasNaturalCaveWall(tx, ty + 3);
+                    && !Natural3D.At(tx, ty + 3).HasTile && HasNaturalCaveWall(tx, ty + 3);
                 if (below3 && IsSolidPlane(tx, ty + 1) && IsSolidPlane(tx, ty + 2)
                     && IsSolidPlane(tx, ty - 1) && IsSolidPlane(tx, ty - 2)
                     && fromHome <= 4 + wobble)
@@ -1839,14 +1972,22 @@ public static class World3D
             || !IsSolidPlane(tx, ty + 1) || !IsSolidPlane(tx, ty - 1);
     }
 
-    private static bool IsOpenDoorLeaf(Tile t)
+    private static bool IsOpenDoorLeaf(NaturalTile t)
         => t.HasTile && t.TileType == TileID.OpenDoor && t.TileFrameX % 72 is >= 18 and < 54;
 
+    private static bool IsDoor(ushort type)
+        => type is TileID.ClosedDoor or TileID.OpenDoor or TileID.TallGateClosed or TileID.TallGateOpen;
+
     private static bool IsSolidPlane(int tx, int ty)
+        => tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY && IsSolidPlane(Natural3D.At(tx, ty));
+
+    // The ground as it is now, which trees grow on.
+    private static bool IsLivePlane(int tx, int ty)
+        => tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
+            && IsSolidPlane(NaturalTile.From(Main.tile[tx, ty]));
+
+    private static bool IsSolidPlane(NaturalTile t)
     {
-        if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
-            return false;
-        Tile t = Main.tile[tx, ty];
         if (!t.HasTile)
             return false;
         ushort type = t.TileType;
@@ -1866,7 +2007,7 @@ public static class World3D
             int ny = ty + (i == 3 ? 1 : i == 4 ? -1 : 0);
             if (nx < 0 || nx >= Main.maxTilesX || ny < 0 || ny >= Main.maxTilesY)
                 continue;
-            ushort wall = Main.tile[nx, ny].WallType;
+            ushort wall = Natural3D.At(nx, ny).WallType;
             if (IsConstructedRoomWall(wall))
                 return true;
         }
@@ -1882,7 +2023,7 @@ public static class World3D
             int ny = ty + (i == 2 ? 1 : i == 3 ? -1 : 0);
             if (nx < 0 || nx >= Main.maxTilesX || ny < 0 || ny >= Main.maxTilesY)
                 continue;
-            Tile t = Main.tile[nx, ny];
+            NaturalTile t = Natural3D.At(nx, ny);
             if (!t.HasTile)
                 continue;
             ushort type = t.TileType;
@@ -1975,7 +2116,7 @@ public static class World3D
             tileType = (ushort)(-code - 1);
             return true;
         }
-        Tile t = Main.tile[tx, ty];
+        NaturalTile t = z == HomeZ ? NaturalTile.From(Main.tile[tx, ty]) : Natural3D.At(tx, ty);
         if (!t.HasTile)
             return false;
 
@@ -1994,7 +2135,7 @@ public static class World3D
         if (!TryGetTileTypeRaw(tx, ty, z, out ushort type))
             return false;
         if (ty >= UnderworldY && tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
-            && IsHellRuinedWall(Main.tile[tx, ty].WallType)
+            && IsHellRuinedWall(Natural3D.At(tx, ty).WallType)
             && (z < HellRoomZMin || z > HellRoomZMax))
             return false;
         if (type < Main.tileSolidTop.Length && Main.tileSolidTop[type])
@@ -2004,36 +2145,10 @@ public static class World3D
         }
         return false;
     }
-    // Snapshots every non-HomeZ layer's current effective tile (solid, platform,
-    // or air) into Overrides before Main.tile is mutated by KillTile/PlaceTile
-    // at HomeZ, so outer layers stop falling through to the changed 2D tile.
-    private static void SnapshotOtherLayers(int tx, int ty)
-    {
-        var column = new Column(tx, ty);
-        SnapshotOtherLayers(ReadEnv(), ref column, tx, ty);
-    }
-
-    private static void SnapshotOtherLayers(in Env e, ref Column column, int tx, int ty)
-    {
-        var entrance = DungeonEntrance3D.At(tx, ty, e.Depth);
-        for (int z = 0; z < e.Depth; z++)
-        {
-            long key = Key(tx, ty, z);
-            if (z != e.HomeZ && !Overrides.ContainsKey(key))
-            {
-                ushort voxel = entrance.Owned ? entrance.Voxel(z - e.HomeZ) : column.Voxel(e, z);
-                // A HomeZ station must not be copied into every layer.
-                SetOverride(key, voxel > 0 && Crafting3D.IsStationTile(voxel - 1) ? (ushort)0 : voxel);
-            }
-        }
-    }
-
     // Removes one voxel (and, at HomeZ, its 2D tile) and records the edit.
     private static void KillVoxel(int tx, int ty, int z, int tileType)
     {
         bool killTile = z == HomeZ && Main.tile[tx, ty].HasTile;
-        if (killTile)
-            SnapshotOtherLayers(tx, ty);
 
         Placing3D.Drop(tx, ty, z, killTile ? -1 : tileType);
         SetOverride(Key(tx, ty, z), 0);
@@ -2163,7 +2278,8 @@ public static class World3D
     {
         if (!InBounds(tx, ty, z))
             return false;
-        if (!TryGetTileType(tx, ty, z, out ushort type))
+        // The bare block: mud drops mud, with or without grass on it.
+        if (!TryGetTileType(ReadEnv(), tx, ty, z, out ushort type))
             return false;
 
         KillVoxel(tx, ty, z, type);
@@ -2374,16 +2490,9 @@ public static class World3D
                     bool vanillaDrops = z == e.HomeZ && Main.tile[tx, ty].HasTile;
                     var (item, stack) = Placing3D.Take(tx, ty, z, vanillaDrops ? -1 : voxel - 1);
                     drops[item] = drops.GetValueOrDefault(item) + stack;
+                    SetOverride(key, 0);
                     if (z == e.HomeZ && Main.tile[tx, ty].HasTile)
-                    {
-                        // Every other layer is stored before the tile dies, so
-                        // the rest of this column reads overrides only.
-                        SnapshotOtherLayers(e, ref column, tx, ty);
-                        SetOverride(key, 0);
                         WorldGen.KillTile(tx, ty, noItem: false);
-                    }
-                    else
-                        SetOverride(key, 0);
                     carvedZs.Add(z);
                 }
                 foreach (int czCarved in carvedZs)
@@ -2414,8 +2523,6 @@ public static class World3D
             return false;
 
         bool placeTile = z == HomeZ && !Main.tile[tx, ty].HasTile;
-        if (placeTile)
-            SnapshotOtherLayers(tx, ty);
 
         Placing3D.Drop(tx, ty, z, -1); // a torch or other prop this block replaces
         SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));

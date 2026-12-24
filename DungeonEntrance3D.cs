@@ -71,14 +71,14 @@ internal sealed class DungeonEntrance3D
         or WallID.GreenDungeonUnsafe or WallID.GreenDungeonSlabUnsafe or WallID.GreenDungeonTileUnsafe
         or WallID.PinkDungeonUnsafe or WallID.PinkDungeonSlabUnsafe or WallID.PinkDungeonTileUnsafe;
 
-    private static int Source(Tile t) => !t.HasTile || t.IsActuated ? 0 :
+    private static int Source(NaturalTile t) => !t.HasTile || t.IsActuated ? 0 :
         Main.tileSolidTop[t.TileType] ? -1 - t.TileType : Main.tileSolid[t.TileType] ? 1 + t.TileType : 0;
 
     private static DungeonEntrance3D Detect()
     {
         int cx = Main.dungeonX, f = Main.dungeonY, end = (int)Main.worldSurface;
         if (!WorldGen.InWorld(cx, f, 20) || f >= end) return null;
-        while (f < end && !(Main.tile[cx, f].HasTile && Brick(Main.tile[cx, f].TileType))) f++;
+        while (f < end && !(Natural3D.At(cx, f).HasTile && Brick(Natural3D.At(cx, f).TileType))) f++;
         if (f >= end) return null;
 
         int start = Math.Max(0, f - Radius);
@@ -90,7 +90,7 @@ internal sealed class DungeonEntrance3D
             if (Math.Abs(x - cx) > Radius || x < 1 || x >= Main.maxTilesX - 1 || y < start || y >= end) return;
             int i = Index(x, y);
             if (map[i] != 0) return;
-            Tile t = Main.tile[x, y];
+            NaturalTile t = Natural3D.At(x, y);
             if (!(t.HasTile && Brick(t.TileType)) && !Wall(t.WallType)) return;
             map[i] = Connected + Source(t);
             queue.Enqueue((x, y));
@@ -101,7 +101,7 @@ internal sealed class DungeonEntrance3D
         while (queue.TryDequeue(out var cell))
         {
             var (x, y) = cell;
-            Tile t = Main.tile[x, y];
+            NaturalTile t = Natural3D.At(x, y);
             if (y <= f)
             {
                 lo = Math.Min(lo, x);
@@ -151,7 +151,7 @@ internal sealed class DungeonEntrance3D
             int wall = 0, clear = 0;
             for (int y = Math.Min(ceiling + 1, f - 3); y < f; y++)
             {
-                Tile t = Main.tile[x, y];
+                NaturalTile t = Natural3D.At(x, y);
                 if (Wall(t.WallType)) wall++;
                 else if (!Masonry(x, y)) clear++;
             }
@@ -193,9 +193,9 @@ internal sealed class DungeonEntrance3D
             for (int x = edge + step; Math.Abs(x - cx) <= Radius && x > 0 && x < Main.maxTilesX - 1; x += step)
                 for (int y = start; y < end; y++)
                 {
-                    int code = Source(Main.tile[x, y]);
+                    int code = Source(Natural3D.At(x, y));
                     if (code <= 0 || Brick(code - 1) || map[Index(x, y)] != 0) continue;
-                    int sub = Source(Main.tile[x, y + 1]);
+                    int sub = Source(Natural3D.At(x, y + 1));
                     return (y, code, sub > 0 && !Brick(sub - 1) ? sub : TileID.Dirt + 1);
                 }
             return (f, TileID.Grass + 1, TileID.Dirt + 1);
@@ -217,7 +217,7 @@ internal sealed class DungeonEntrance3D
             for (int y = start; y < end; y++)
             {
                 int i = Index(x, y);
-                if (map[i] == 0) map[i] = Source(Main.tile[x, y]);
+                if (map[i] == 0) map[i] = Source(Natural3D.At(x, y));
             }
         }
         return new(new[] { cx, f, end, dominant + 1, lo, hi, gate, dir, keepDeck, porchDeck }, map, p);
@@ -278,7 +278,7 @@ internal sealed class DungeonEntrance3D
         internal int Evaluate(int dz)
         {
             int z = Math.Abs(dz), h = d.floor - y, brick = d.brick;
-            if (z == 0) return Source(Main.tile[x, y]);
+            if (z == 0) return Source(NaturalTile.From(Main.tile[x, y]));
             if (z == 1) return source;
             if (h <= 0 && member)
             {

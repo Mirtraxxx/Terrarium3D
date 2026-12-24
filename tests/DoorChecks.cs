@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
+using Terraria.ObjectData;
 
 namespace Terrarium3D.Tests;
 
@@ -13,25 +15,30 @@ public static class DoorChecks
     private const int Door = 160;
     private static float Home => World3D.HomeZ + 0.5f;
 
-    // A closed door in the 2D map (so in the doorway layers), walled above and beside
+    // A closed door (or tall gate) in the 2D map (so in the doorway layers), walled above and beside
     // so that the way through it is the only one.
-    private static void Build(float playerZ, int playerX)
+    private static void Build(float playerZ, int playerX, bool gate = false)
     {
+        int height = gate ? 5 : 3;
+        if (gate && typeof(TileObjectData).GetField("_data", BindingFlags.NonPublic | BindingFlags.Static)
+            .GetValue(null) == null)
+            TileObjectData.Initialize(); // the game has it loaded; gates need it
         RangedChecks.Setup();
         World3D.Reset(); // drop the open air: the door is a voxel there
-        for (int y = FloorY - 20; y < FloorY - 3; y++)
+        for (int y = FloorY - 20; y < FloorY - height; y++)
             SyntheticWorld.Set(Door, y, TileID.Stone);
-        for (int row = 0; row < 3; row++)
-            SyntheticWorld.Set(Door, FloorY - 3 + row, TileID.ClosedDoor, 0, row * 18);
+        for (int row = 0; row < height; row++)
+            SyntheticWorld.Set(Door, FloorY - height + row, gate ? TileID.TallGateClosed : TileID.ClosedDoor,
+                0, gate && row > 0 ? row * 18 + 2 : row * 18);
         for (int z = World3D.HomeZ - 12; z <= World3D.HomeZ + 12; z++)
             if (Math.Abs(z - World3D.HomeZ) > 1)
-                for (int y = FloorY - 3; y < FloorY; y++)
+                for (int y = FloorY - height; y < FloorY; y++)
                     World3D.PlaceBlock(Door, y, z, TileID.Stone);
         RangedChecks.Stand(playerX, playerZ);
     }
 
     private static ushort DoorTile => Main.tile[Door, FloorY - 2].TileType;
-    private static bool Open => DoorTile == TileID.OpenDoor;
+    private static bool Open => DoorTile is TileID.OpenDoor or TileID.TallGateOpen;
 
     private static bool Until(Func<bool> done, int ticks, NPC npc)
     {
@@ -57,6 +64,12 @@ public static class DoorChecks
                     : "a zombie opened a door outside a blood moon");
             }
 
+            Build(Home, Door + 2, gate: true);
+            Main.bloodMoon = true;
+            NPC at = RangedChecks.Spawn(NPCID.Zombie, Door - 2, Home);
+            check(Until(() => Open, 1200, at), "blood moon zombie never opened the tall gate");
+            Main.bloodMoon = false;
+
             Build(Home, Door - 12);
             Main.dayTime = false;
             NPC guide = RangedChecks.Spawn(NPCID.Zombie, Door - 4, Home); // NewNPC names townsfolk
@@ -78,6 +91,10 @@ public static class DoorChecks
             Build(Home, Door + 6);
             NPC nailhead = RangedChecks.Spawn(NPCID.Nailhead, Door - 5, Home);
             check(Until(() => Open, 1200, nailhead), "a Nailhead never opened the door to the player");
+
+            Build(Home, Door + 6, gate: true);
+            NPC other = RangedChecks.Spawn(NPCID.Nailhead, Door - 5, Home);
+            check(Until(() => Open, 1200, other), "a Nailhead never opened the tall gate to the player");
 
             // The door is the 2D map's: a walker 10 layers away is not standing at it, even
             // when something on its own layer holds it at that very X.

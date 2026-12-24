@@ -40,6 +40,10 @@ public static class Projectile3D
         _blockedZ = false;
     }
 
+    // The projectile the 3D update is moving right now, and its depth speed.
+    internal static bool Moving(Projectile p) => _moving >= 0 && Main.projectile[_moving] == p;
+    internal static ref float MovingVz => ref States[_moving].Vz;
+
     private static bool In3D
         => TerrariumSystem.Active3D && !Main.gameMenu && Main.netMode == NetmodeID.SinglePlayer;
 
@@ -190,6 +194,7 @@ public static class Projectile3D
     {
         if (!p.hostile)
             return;
+        if (p.type == ProjectileID.Skull) return; // homed in Enemy3D.SkullAI
         Vector2 after = p.velocity;
         if (after == Vector2.Zero)
         {
@@ -536,6 +541,7 @@ public static class Projectile3D
         // Not AI(): it is small enough to be inlined into an Update hook compiled before
         // this one (Grapple3D has one), which left the hook dead.
         On_Projectile.VanillaAI += OnVanillaAI;
+        On_Projectile.VanillaAI += Enemy3D.SkullAI;
         On_Projectile.HandleMovement += OnHandleMovement;
         On_Projectile.UpdatePosition += OnUpdatePosition;
 

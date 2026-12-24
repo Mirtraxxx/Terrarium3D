@@ -66,9 +66,9 @@ public static partial class Enemy3D
     }
 
     public static bool IsBossSupportedIn3D(NPC npc)
-        => npc != null && npc.active && npc.type is NPCID.KingSlime or NPCID.EyeofCthulhu;
+        => npc != null && npc.active && (npc.type is NPCID.KingSlime or NPCID.EyeofCthulhu || IsSkeletron(npc));
 
-    // Only single-segment mobs near the player get 3D physics, plus the two
+    // Only single-segment mobs near the player get 3D physics, plus the
     // 3D-supported bosses at any distance (their teleport and despawn are here).
     // Other bosses, worms (realLife >= 0 / aiStyle 6) and distant mobs keep
     // vanilla AI.
@@ -167,6 +167,8 @@ public static partial class Enemy3D
                 {
                     s.Pos.Z = Math.Clamp(player.Position.Z + (Main.rand.NextFloat() * 14f - 7f), halfW + 1f, World3D.Depth - halfW - 1f);
                 }
+                else if (IsSkeletron(npc))
+                    InitSkeletron(ref s, npc, player);
                 else if (npc.type == NPCID.EyeofCthulhu)
                 {
                     s.Pos = player.Position + new Vector3(12f, 10f, 0f);
@@ -200,6 +202,14 @@ public static partial class Enemy3D
                     continue;
                 }
                 halfW = npc.width / 32f;
+            }
+            else if (IsSkeletron(npc))
+            {
+                if (!UpdateSkeletron(ref s, npc, player))
+                {
+                    s.Active = false;
+                    continue;
+                }
             }
             else if (IsRanged(npc))
                 MoveRanged(ref s, npc, dt, halfW, height, wasOnGround);
@@ -1310,6 +1320,8 @@ public class Enemy3DGlobalNPC : GlobalNPC
             return false; // critters/town NPCs never damage the player
         if (TerrariumSystem.Active3D && target == Main.LocalPlayer)
         {
+            if (Enemy3D.IsSkeletron(npc))
+                return Enemy3D.SkeletronTouches(npc);
             float dz = MathF.Abs(Enemy3D.GetZ(npc) - TerrariumSystem.Player.Position.Z);
             float tolerance = npc.boss ? Math.Clamp(npc.width / 32f, 1.0f, 3.6f) + 0.75f : 1.35f;
             if (dz > tolerance)

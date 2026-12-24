@@ -1,8 +1,14 @@
 using System;
+using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 
 namespace Terrarium3D;
+
+// How far caves open into the depth. Today: the old 32 or so layers everywhere.
+// Larga / Gigante: tunnels stay as Today, big caverns open to about 60 / 80 of
+// the 96 layers, with rock pillars, and floors, walls and strata bend in depth.
+internal enum CaveWidth { Today, Larga, Gigante }
 
 // Depth variety under the surface. World3D decides the voxel and Apply then
 // changes it:
@@ -17,6 +23,16 @@ namespace Terrarium3D;
 // (Natural3D) and the world id, so no edit reshapes it.
 public static class CaveDepth3D
 {
+    internal static CaveWidth Width = CaveWidth.Larga;
+
+    // Underground mobs may appear this far in front of and behind HomeZ.
+    internal static int MobHalfSpan => Width switch
+    {
+        CaveWidth.Larga => 32,
+        CaveWidth.Gigante => 42,
+        _ => World3D.UndergroundHalfSpan,
+    };
+
     private const int KeepLedges = 12;  // layers where World3D's own ledges stay
     private const byte NoLo = 255;
 
@@ -32,6 +48,21 @@ public static class CaveDepth3D
         public byte A0, A1, B0, B1, C0, C1;    // z ranges carved open
         public byte Core, S0, S1, T0, T1;      // ore: half thickness, two lenses
         public byte ChestZ;
+        // Wide caves only.
+        public bool Detail;                    // pillars, rubble or strata below
+        public ulong Halls;                    // up to four hall pillars through this column, lo | hi << 8
+        // Tiles to the rock that rubble banks against, 0: none. On that rock
+        // itself, 1: the cell next to it may hold rubble, so it is not recessed.
+        public byte Floor, Ceil, Left, Right;
+        public ushort Strata;                  // own rock, whose layers bend in depth; 0: keep
+
+        public readonly bool InHall(int z)
+        {
+            for (ulong h = Halls; h != 0; h >>= 16)
+                if (z >= (byte)h && z <= (byte)(h >> 8))
+                    return true;
+            return false;
+        }
     }
 
     internal static bool Apply(ref Profile p, int tx, int ty, int z, int depth, int surface, int underworld,
@@ -43,7 +74,7 @@ public static class CaveDepth3D
         if (!p.Ready)
             Load(ref p, tx, ty, depth, surface, underworld, organic);
         if (!p.Active)
-            return solid;
+            return p.Detail ? Detail(in p, tx, ty, z, f, solid, ref type) : solid;
         if (p.ChestZ != 0 && Math.Abs(z - p.ChestZ) <= 1)
         {
             if (p.ChestFloor)
@@ -58,8 +89,12 @@ public static class CaveDepth3D
             }
         }
         bool pillar = z >= p.PillarLo && z <= p.PillarHi;
+        bool hall = p.Halls != 0 && p.InHall(z);
+        // A pillar keeps the rock it stands on whole. A hall pillar leaves ore
+        // columns alone: holding their recesses shut would add ore.
+        bool held = pillar || hall && p.Ore == 0;
         // Neither relief nor a recess undercuts the floor or ceiling of a pillar.
-        if (pillar && !solid && p.Rock != 0)
+        if (held && !solid && p.Rock != 0)
         {
             type = p.Rock;
             solid = true;
@@ -67,9 +102,11 @@ public static class CaveDepth3D
         if (p.Envelope)
         {
             int open = d < 0 ? p.Front : p.Back;
-            if (f > open || pillar && p.Pillar)
+            if (f > open || pillar && p.Pillar || hall)
             {
-                if (!solid)
+                // A wide cave ends far from where World3D sealed it with plain
+                // rock, so its walls take the rock of the cave.
+                if (!solid || f > KeepLedges && Width != CaveWidth.Today)
                 {
                     type = p.Host;
                     solid = true;
@@ -81,7 +118,8 @@ public static class CaveDepth3D
                 solid = false;
             }
         }
-        if (p.Carves && !(pillar && p.Rock != 0)
+        // Nothing is carved out of rubble, or from the rock it rests on.
+        if (p.Carves && !(held && p.Rock != 0) && !Banked(in p, tx, ty, z, f)
             && (z >= p.A0 && z <= p.A1 || z >= p.B0 && z <= p.B1 || z >= p.C0 && z <= p.C1))
         {
             type = 0;
@@ -92,7 +130,67 @@ public static class CaveDepth3D
         if (solid && IsOre(type) && !(type == p.Ore
             && (f <= p.Core || z >= p.S0 && z <= p.S1 || z >= p.T0 && z <= p.T1)))
             type = p.Host;
-        return solid;
+        return p.Detail ? Detail(in p, tx, ty, z, f, solid, ref type) : solid;
+    }
+
+    // Wide caves: rubble banked against floors, ceilings and walls, and rock
+    // layers that rise and fall through the depth.
+    private static bool Detail(in Profile p, int tx, int ty, int z, int f, bool solid, ref ushort type)
+    {
+        if (!solid)
+        {
+            if (!Banked(in p, tx, ty, z, f))
+                return false;
+            type = p.Host;
+            return true;
+        }
+        if (p.Strata != 0 && type == p.Strata && f >= 3)
+        {
+            float ramp = Math.Min(1f, (f - 2) / 8f);
+            int y = ty + (int)MathF.Round(ramp * Line(tx, Bend)[z]);
+            if (y != ty && y >= 0 && y < Main.maxTilesY)
+            {
+                NaturalTile n = Natural3D.At(tx, y);
+                if (IsSolidTile(n) && IsStrata(n.TileType))
+                    type = n.TileType;
+            }
+        }
+        return true;
+    }
+
+    // One step high beside the middle, so it can always be walked; more farther out.
+    private static bool Banked(in Profile p, int tx, int ty, int z, int f)
+    {
+        if (f < 5 || (p.Floor | p.Ceil | p.Left | p.Right) == 0)
+            return false;
+        int cap = f < 14 ? 1 : 3;
+        return Piled(p.Floor, cap, tx, z, 0, 0.40f) || Piled(p.Ceil, cap, tx, z, 1, 0.52f)
+            || Piled(p.Left, cap, ty, z, 2, 0.45f) || Piled(p.Right, cap, ty, z, 3, 0.45f);
+    }
+
+    private static bool Piled(int distance, int cap, int along, int z, int side, float level)
+        => distance != 0 && distance <= cap && (Line(along, side)[z] - level) * 11f >= distance;
+
+    // The noise of the wide caves along z for one x (or y) never changes within a
+    // world, so it is kept: rubble against each of the four sides, and Bend, how
+    // many rows a rock layer has moved.
+    private const int Bend = 4, Lines = 5;
+    [ThreadStatic] private static (long Key, float[] Values)[] _lines;
+
+    private static float[] Line(int along, int kind)
+    {
+        _lines ??= new (long, float[])[64 * Lines];
+        ref var slot = ref _lines[(along & 63) * Lines + kind];
+        long key = (long)Main.worldID << 32 | (uint)along;
+        if (slot.Values == null || slot.Key != key)
+        {
+            slot = (key, slot.Values ?? new float[256]);
+            for (int z = 0; z < slot.Values.Length; z++)
+                slot.Values[z] = kind == Bend
+                    ? (Noise(along * 0.07f, z * 0.09f, 121) - 0.5f) * 10f + (Noise(along * 0.21f, z * 0.23f, 122) - 0.5f) * 4f
+                    : Noise(along * 0.13f, z * 0.11f, 111 + kind);
+        }
+        return slot.Values;
     }
 
     // Collision asks about the same few columns many times a tick, and a profile
@@ -105,7 +203,7 @@ public static class CaveDepth3D
         _cache ??= new (long, Profile)[64 * 64];
         ref var slot = ref _cache[(tx & 63) * 64 + (ty & 63)];
         // Surface and underworld belong to the world, so the version covers them.
-        long key = (long)Natural3D.Version << 40 | (long)depth << 31 | (organic ? 1L << 30 : 0)
+        long key = (long)Natural3D.Version << 40 | (long)Width << 38 | (long)depth << 31 | (organic ? 1L << 30 : 0)
             | (long)tx << 15 | (uint)ty;
         if (slot.Key != key)
         {
@@ -119,7 +217,18 @@ public static class CaveDepth3D
     {
         p.Ready = true;
         p.A0 = p.B0 = p.C0 = p.S0 = p.T0 = p.PillarLo = NoLo;
-        if (ty < surface || depth < 60)
+        if (depth < 60)
+            return;
+        bool wide = Width != CaveWidth.Today;
+        // A cave that starts above the underground is already open through the
+        // depth: only its straight floors and layers are broken up.
+        if (wide && organic && ty < surface + 2 && ty >= surface - 80
+            && BesideCaveWall(tx, ty) && !NearBuiltOrLiquid(tx, ty))
+        {
+            p.Host = HostRock(tx, ty);
+            Surfaces(ref p, tx, ty, surface);
+        }
+        if (ty < surface)
             return;
         NaturalTile t = Natural3D.At(tx, ty);
         int home = depth / 2;
@@ -130,7 +239,9 @@ public static class CaveDepth3D
             p.Ore = t.TileType;
             OreShape(ref p, tx, ty, home, depth);
         }
-        if (!organic || ty < surface + 12 || ty >= underworld - 10)
+        // Wide caves also take the band under the surface, which they only widen.
+        bool shallow = ty < surface + 12;
+        if (!organic || ty < surface + (wide ? 2 : 12) || ty >= underworld - 10)
             return;
 
         bool solidTile = IsSolidTile(t);
@@ -139,29 +250,224 @@ public static class CaveDepth3D
         bool rock = solidTile && (p.Ore != 0 || IsNaturalRock(t.TileType));
         if (!open && !rock)
             return;
-        Pillar(ref p, tx, home);
+        if (!shallow)
+            Pillar(ref p, tx, home);
         if (rock && p.PillarLo != NoLo)
             p.Rock = p.Ore != 0 ? p.Host : t.TileType;
         if (NearBuiltOrLiquid(tx, ty))
             return;
+        if (wide)
+        {
+            if (!shallow)
+                HallPillars(ref p, tx, ty, home);
+            if (rock && p.Halls != 0 && p.Ore == 0)
+                p.Rock = t.TileType;
+            Surfaces(ref p, tx, ty, surface);
+        }
 
         Biome biome = BiomeOf(t, p.Host);
-        int maxOpen = Math.Min(30, home - 4);
         if (open)
         {
             p.Envelope = true;
-            int wall = Distance(tx, ty, true);
-            float round = wall switch { 1 => 0.4f, 2 => 0.6f, 3 => 0.78f, 4 => 0.9f, _ => 1f };
-            p.Front = (byte)Math.Clamp((int)(Extent(biome, tx, ty, 0) * round), 5, maxOpen);
-            p.Back = (byte)Math.Clamp((int)(Extent(biome, tx, ty, 1) * round), 5, maxOpen);
+            // No narrower than what World3D leaves open just under the surface.
+            int least = shallow ? World3D.UndergroundHalfSpan + Math.Max(0, (surface + 20 - ty) / 3) + 3 : 0;
+            float size = wide ? Hall(tx, ty) : 0f;
+            p.Front = (byte)Math.Max(least, Open(biome, tx, ty, 0, home, size));
+            p.Back = (byte)Math.Max(least, Open(biome, tx, ty, 1, home, size));
             p.Pillar = biome is Biome.Stone or Biome.Ice;
         }
         NearChest(ref p, tx, ty, depth, solidTile);
+        if (shallow)
+            return;
         if (p.ChestZ != 0 || HoldsSomething(tx, ty) || IsSand(tx, ty) || IsSand(tx, ty - 1))
             return;
         Pocket(ref p, biome, tx, ty, home, depth);
         if (rock)
             Alcoves(ref p, tx, ty, home, depth);
+    }
+
+    // Open layers on one side of HomeZ. A hall (size 1) opens far past what a
+    // tunnel (size 0) does, its walls rounded towards the 2D rock around it.
+    private static int Open(Biome biome, int tx, int ty, int side, int home, float size)
+    {
+        int wall = Distance(tx, ty, true);
+        float round = wall switch { 1 => 0.4f, 2 => 0.6f, 3 => 0.78f, 4 => 0.9f, _ => 1f };
+        float extent = Extent(biome, tx, ty, side);
+        int narrow = Math.Clamp((int)(extent * round), 5, Math.Min(30, home - 4));
+        if (size <= 0f)
+            return narrow;
+        int max = home - 3; // the outer layers stay rock
+        float wide = (Width == CaveWidth.Larga ? 31f : 43f) + (extent - 16f) * 0.5f
+            + (Noise(tx * 0.045f, ty * 0.07f, 91 + side) - 0.5f) * 20f
+            + (Noise(tx * 0.13f, ty * 0.15f, 93 + side) - 0.5f) * 7f
+            // Ribs: tall buttresses standing out of the walls of a hall.
+            - MathF.Max(0f, Noise(tx * 0.17f, ty * 0.04f, 95 + side) - 0.6f) * 34f;
+        // Eased into the last layers, so no wall lies flat against the glass.
+        if (wide > max - 6)
+            wide = max - 6 + 6f * MathF.Tanh((wide - (max - 6)) / 8f);
+        float d = Math.Min(RockDistance(tx, ty), 7) / 7f;
+        wide *= MathF.Sqrt(d * (2f - d));
+        return Math.Clamp(narrow + (int)(size * MathF.Max(0f, wide - narrow)), 5, max);
+    }
+
+    // 0 in a tunnel or a small cave, 1 in a big cavern: the open share of the
+    // tiles around, smooth because it is blended from points 4 tiles apart.
+    private static float Hall(int tx, int ty)
+    {
+        int lx = tx >> 2, ly = ty >> 2;
+        float u = (tx & 3) / 4f, v = (ty & 3) / 4f;
+        float top = MathHelper.Lerp(OpenShare(lx, ly), OpenShare(lx + 1, ly), u);
+        float bottom = MathHelper.Lerp(OpenShare(lx, ly + 1), OpenShare(lx + 1, ly + 1), u);
+        float t = Math.Clamp((MathHelper.Lerp(top, bottom, v) - 0.28f) / 0.3f, 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
+    [ThreadStatic] private static (long Key, float Share)[] _shares;
+
+    private static float OpenShare(int lx, int ly)
+    {
+        _shares ??= new (long, float)[64 * 64];
+        ref var slot = ref _shares[(lx & 63) * 64 + (ly & 63)];
+        long key = (long)Natural3D.Version << 32 | (long)lx << 16 | (uint)ly;
+        if (slot.Key != key)
+        {
+            int open = 0, all = 0;
+            for (int y = Math.Max(0, ly * 4 - 8); y <= Math.Min(Main.maxTilesY - 1, ly * 4 + 8); y++)
+                for (int x = Math.Max(0, lx * 4 - 8); x <= Math.Min(Main.maxTilesX - 1, lx * 4 + 8); x++, all++)
+                    if (!IsSolidTile(Natural3D.At(x, y)))
+                        open++;
+            slot = (key, all == 0 ? 0f : (float)open / all);
+        }
+        return slot.Share;
+    }
+
+    // Like Distance to rock, but up to 7 and ignoring lone blocks.
+    private static int RockDistance(int tx, int ty)
+    {
+        for (int d = 1; d < 7; d++)
+            for (int i = 0; i < 4; i++)
+            {
+                int dx = i == 0 ? 1 : i == 1 ? -1 : 0, dy = i == 2 ? 1 : i == 3 ? -1 : 0;
+                if (SolidAt(tx + dx * d, ty + dy * d) && SolidAt(tx + dx * (d + 1), ty + dy * (d + 1)))
+                    return d;
+            }
+        return 7;
+    }
+
+    private static bool SolidAt(int x, int y)
+        => x >= 0 && x < Main.maxTilesX && y >= 0 && y < Main.maxTilesY && IsSolidTile(Natural3D.At(x, y));
+
+    // Columns standing in the halls, bent and uneven, on two rings each side of
+    // the middle. They change slowly with x and y, so none stops in mid-air.
+    private static void HallPillars(ref Profile p, int tx, int ty, int home)
+    {
+        const int Cell = 13;
+        for (int ring = 0; ring < 4; ring++)
+        {
+            int shift = ring * 4, cx = (tx + shift) / Cell;
+            if (Hash(cx, ring, 101) > 0.6f)
+                continue;
+            float px = cx * Cell - shift + 4f + Hash(cx, ring, 102) * 5f
+                + (Noise(ty * 0.07f, cx * 3.7f, 105 + ring) - 0.5f) * 3f;
+            float radius = (1.3f + Hash(cx, ring, 104) * 1.2f) * (0.8f + Noise(ty * 0.19f, cx * 7.3f, 107 + ring) * 0.5f);
+            float dx = tx + 0.5f - px;
+            if (MathF.Abs(dx) >= radius)
+                continue;
+            float half = MathF.Sqrt(radius * radius - dx * dx);
+            float center = home + (ring < 2 ? -1 : 1) * ((ring & 1) == 0 ? 21 : 33)
+                + (Hash(cx, ring, 103) - 0.5f) * 7f + (Noise(ty * 0.06f, cx * 5.1f, 109 + ring) - 0.5f) * 4f;
+            int lo = Math.Clamp((int)MathF.Round(center - half), 3, 250);
+            int hi = Math.Clamp((int)MathF.Round(center + half), 3, 250);
+            p.Halls = p.Halls << 16 | (uint)(lo | hi << 8);
+            p.Detail = true;
+        }
+    }
+
+    // Where rubble can bank up against this cell, and whether its own layer bends.
+    private static void Surfaces(ref Profile p, int tx, int ty, int surface)
+    {
+        // Down to here World3D arches the cave mouths open: nothing hangs from
+        // those ceilings.
+        bool arches = ty <= surface + 21;
+        NaturalTile t = Natural3D.At(tx, ty);
+        if (IsSolidTile(t))
+        {
+            if (IsStrata(t.TileType))
+            {
+                p.Strata = t.TileType;
+                p.Detail = true;
+            }
+            if (IsNaturalRock(t.TileType) && !IsOre(t.TileType))
+            {
+                p.Floor = (byte)(SolidAt(tx, ty - 1) ? 0 : 1);
+                p.Ceil = (byte)(arches || SolidAt(tx, ty + 1) ? 0 : 1);
+                p.Left = (byte)(SolidAt(tx + 1, ty) ? 0 : 1);
+                p.Right = (byte)(SolidAt(tx - 1, ty) ? 0 : 1);
+                p.Detail |= (p.Floor | p.Ceil | p.Left | p.Right) != 0;
+            }
+            return;
+        }
+        if (t.HasTile && (Main.tileSolid[t.TileType] || Main.tileSolidTop[t.TileType]
+                || t.TileType is TileID.ClosedDoor or TileID.OpenDoor or TileID.Trees)
+            || HoldsSomething(tx, ty) || IsSand(tx, ty) || IsSand(tx, ty - 1))
+            return;
+        int down = Reach(tx, ty, 0, 1), up = Reach(tx, ty, 0, -1), left = Reach(tx, ty, -1, 0), right = Reach(tx, ty, 1, 0);
+        // Above the underground only under a roof: outdoors the hills keep their shape.
+        if (ty < surface + 2 && up > 8)
+            return;
+        // Only where there is room to spare: a tunnel is never clogged.
+        if (down + up - 1 >= 7)
+        {
+            p.Floor = (byte)(down <= 3 ? down : 0);
+            p.Ceil = (byte)(up <= 3 && !arches ? up : 0);
+        }
+        if (left + right - 1 >= 7)
+        {
+            p.Left = (byte)(left <= 3 ? left : 0);
+            p.Right = (byte)(right <= 3 ? right : 0);
+        }
+        if ((p.Floor | p.Ceil | p.Left | p.Right) == 0)
+            return;
+        // Asked last: it is the dearest question, and few cells get this far.
+        if (BuiltOrLiquidWithin(tx, ty, 5))
+            p.Floor = p.Ceil = p.Left = p.Right = 0;
+        else
+            p.Detail = true;
+    }
+
+    // Tiles to the first solid one that way, up to 8; 9 if none, or if it is not
+    // plain rock: rubble never rests on anything built, or on ore.
+    private static int Reach(int tx, int ty, int dx, int dy)
+    {
+        for (int d = 1; d <= 8; d++)
+        {
+            int x = tx + dx * d, y = ty + dy * d;
+            if (x < 0 || x >= Main.maxTilesX || y < 0 || y >= Main.maxTilesY)
+                break;
+            NaturalTile n = Natural3D.At(x, y);
+            if (IsSolidTile(n))
+                return IsNaturalRock(n.TileType) && !IsOre(n.TileType) ? d : 9;
+        }
+        return 9;
+    }
+
+    private static bool IsStrata(ushort type) => type is TileID.Dirt or TileID.Stone or TileID.ClayBlock or TileID.Mud
+        or TileID.SnowBlock or TileID.IceBlock or TileID.Sandstone or TileID.HardenedSand or TileID.Ebonstone
+        or TileID.Crimstone or TileID.Pearlstone or TileID.Granite or TileID.Marble;
+
+    // A natural cave wall here or beside: the inside of a cave, not open country.
+    private static bool BesideCaveWall(int tx, int ty)
+    {
+        for (int i = 0; i < 5; i++)
+        {
+            int x = tx + (i == 1 ? 1 : i == 2 ? -1 : 0), y = ty + (i == 3 ? 1 : i == 4 ? -1 : 0);
+            if (x < 0 || x >= Main.maxTilesX || y < 0 || y >= Main.maxTilesY)
+                continue;
+            ushort wall = Natural3D.At(x, y).WallType;
+            if (wall != WallID.None && !Main.wallHouse[wall] && !World3D.IsConstructedRoomWall(wall))
+                return true;
+        }
+        return false;
     }
 
     // Open layers on one side of HomeZ, before rounding: a height field whose
@@ -437,10 +743,12 @@ public static class CaveDepth3D
     }
 
     // Rooms, anything built, and liquids (which would be left hanging).
-    private static bool NearBuiltOrLiquid(int tx, int ty)
+    private static bool NearBuiltOrLiquid(int tx, int ty) => BuiltOrLiquidWithin(tx, ty, 2);
+
+    private static bool BuiltOrLiquidWithin(int tx, int ty, int reach)
     {
-        for (int y = Math.Max(0, ty - 2); y <= Math.Min(Main.maxTilesY - 1, ty + 2); y++)
-            for (int x = Math.Max(0, tx - 2); x <= Math.Min(Main.maxTilesX - 1, tx + 2); x++)
+        for (int y = Math.Max(0, ty - reach); y <= Math.Min(Main.maxTilesY - 1, ty + reach); y++)
+            for (int x = Math.Max(0, tx - reach); x <= Math.Min(Main.maxTilesX - 1, tx + reach); x++)
             {
                 NaturalTile n = Natural3D.At(x, y);
                 if (n.LiquidAmount > 0

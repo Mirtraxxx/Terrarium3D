@@ -1854,7 +1854,9 @@ namespace Terrarium3D
                 UVRect biomeUv = new(
                     tx * 16f / biomeBg.Width, ty * 16f / biomeBg.Height,
                     (tx + 1) * 16f / biomeBg.Width, (ty + 1) * 16f / biomeBg.Height);
-                int bBackZ = depth > 40 ? World3D.HomeZ + 16 : depth;
+                // Wide caves reach past HomeZ +/- 16, where the backdrop would cut them.
+                bool backdropAtGlass = depth <= 40 || CaveDepth3D.Width != CaveWidth.Today;
+                int bBackZ = backdropAtGlass ? depth : World3D.HomeZ + 16;
                 float zBackBiome = bBackZ + 0.03f;
                 if (!IsSolid(bBackZ - 1))
                 {
@@ -1865,7 +1867,7 @@ namespace Terrarium3D
                         new(tx + 1, -ty, zBackBiome), new(tx, -ty, zBackBiome),
                         Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, biomeUv);
                 }
-                int bFrontZ = depth > 40 ? World3D.HomeZ - 16 : 0;
+                int bFrontZ = backdropAtGlass ? 0 : World3D.HomeZ - 16;
                 float zFrontBiome = bFrontZ - 0.03f;
                 if (!IsSolid(bFrontZ))
                 {

@@ -336,7 +336,8 @@ public static partial class Enemy3D
             if (-s.Pos.Y < Main.worldSurface + 2 && World3D.Depth >= 60)
                 s.Pos.Z = Math.Clamp(s.Pos.Z, 12f, World3D.Depth - 12f);
             else if (-s.Pos.Y >= Main.worldSurface + 2 && World3D.Depth > 40)
-                s.Pos.Z = Math.Clamp(s.Pos.Z, World3D.UndergroundZMin + 1.5f, World3D.UndergroundZMax - 1.5f);
+                s.Pos.Z = Math.Clamp(s.Pos.Z, World3D.HomeZ - CaveDepth3D.MobHalfSpan + 1.5f,
+                    World3D.HomeZ + CaveDepth3D.MobHalfSpan - 1.5f);
             else
                 s.Pos.Z = Math.Clamp(s.Pos.Z, MinZ + 1f, World3D.Depth - MinZ - 1f);
             // Never embed the mob inside a solid voxel at its feet.

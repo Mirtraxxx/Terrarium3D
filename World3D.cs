@@ -820,6 +820,11 @@ public static class World3D
         }
 
         facingSign = 0;
+        if (CaveDepth3D.TryChestZ(tx, ty, tileType, out int chestZ))
+        {
+            facingSign = chestZ < HomeZ ? 1 : -1;
+            return chestZ + 0.5f;
+        }
         if (tileType is TileID.ClosedDoor or TileID.OpenDoor or TileID.MinecartTrack
             or TileID.Chandeliers or TileID.HangingLanterns
             or TileID.Torches or TileID.Campfire or TileID.Rope
@@ -1380,7 +1385,16 @@ public static class World3D
         }
 
 
+        private CaveDepth3D.Profile _depth;
+
         public bool Solid(in Env e, int z, out ushort tileType)
+        {
+            bool solid = Shape(e, z, out tileType);
+            return CaveDepth3D.Strength == 0 ? solid : CaveDepth3D.Apply(ref _depth, tx, ty, z,
+                e.Depth, e.Surface, e.Underworld, e.Organic, solid, ref tileType);
+        }
+
+        private bool Shape(in Env e, int z, out ushort tileType)
         {
             tileType = 0;
             if (e.Depth >= 60 && SkyIsland3D.TryFind(tx, ty, out var island)

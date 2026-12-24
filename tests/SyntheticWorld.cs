@@ -46,7 +46,7 @@ public static class SyntheticWorld
         Main.spawnTileX = 240;
         Main.spawnTileY = 100;
         Main.worldID = 424242;
-        Main.tile = Headless.NewTilemap(Width + 1, Height + 1);
+        Main.tile = Headless.NewTilemap(Width + 1, 601); // boss fixtures move hell down to 600
         var rng = new Random(12345);
 
         Terrain();

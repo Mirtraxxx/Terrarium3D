@@ -46,6 +46,15 @@ public static partial class Enemy3D
             410, 423, // the Stardust spider thrown by 409, and the Nebula beast
             101, 260, 261, // the clinger, the giant fungi bulb and its spore
             237, 238, // black recluse and jungle creeper on a wall
+            210, 211, 222, // bees and their queen (Enemy3D.QueenBee.cs)
+            668, // Deerclops (Enemy3D.Deerclops.cs)
+            125, 126, 127, 128, 129, 130, 131, // the Twins and Skeletron Prime (Enemy3D.Swung.cs)
+            370, 371, 372, 373, 657, // Duke Fishron, his bubbles and sharks, and Queen Slime
+            439, 440, 454, 455, 456, 457, 458, 459, 521, 522, 523, // the Cultist (Enemy3D.Cultist.cs)
+            262, 263, 264, 265, // Plantera, her hooks, vines and spores (Enemy3D.Plantera.cs)
+            245, 246, 247, 248, 249, // Golem (Enemy3D.Golem.cs)
+            396, 397, 398, 400, 401, // the Moon Lord (Enemy3D.MoonLord.cs)
+            636, // the Empress of Light (Enemy3D.Empress.cs)
         })
             ranged[type] = true;
         return ranged;
@@ -61,12 +70,14 @@ public static partial class Enemy3D
 
     internal static bool RunsVanillaAI(NPC npc)
         => npc.whoAmI >= 0 && npc.whoAmI < States.Length && Main.npc[npc.whoAmI] == npc
-            && States[npc.whoAmI].Active && IsRanged(npc) && Main.LocalPlayer?.dead != true;
+            && States[npc.whoAmI].Active && (IsRanged(npc) || IsWallPart(npc))
+            && (Main.LocalPlayer?.dead != true || npc.type is NPCID.QueenBee or NPCID.Deerclops || IsSwungBoss(npc)
+                || IsWallPart(npc)); // they have to leave
 
     private static void OnVanillaAI(On_NPC.orig_VanillaAI orig, NPC npc)
     {
         if (_frame != null || !TerrariumSystem.Active3D || Main.gameMenu || Main.netMode != NetmodeID.SinglePlayer
-            || !RunsVanillaAI(npc) || !IsControlling(npc))
+            || !RunsVanillaAI(npc) || !IsControlling(npc) || IsWallPart(npc))
         {
             orig(npc);
             return;
@@ -181,13 +192,20 @@ public static partial class Enemy3D
             (headingX, headingZ) = (side * dx / flat, side * dz / flat);
         else if (headingX == 0f && headingZ == 0f)
             headingX = 1f;
+        return HoldPlane(who, at, centerX, headingX, headingZ);
+    }
+
+    // The same for a plane that is given: the player is seen where they are along it.
+    internal static Vector2 HoldPlane(Entity who, Vector3 at, float centerX, float headingX, float headingZ)
+    {
         (_hx, _hz) = (headingX, headingZ);
         _cx = centerX;
         _at = at;
         _frame = who;
         Player body = Main.player[Main.myPlayer];
         Vector2 real = body.position;
-        body.position.X = _cx + side * flat * 16f - body.width / 2f;
+        Vector3 goal = TerrariumSystem.Player.Position;
+        body.position.X = _cx + ((goal.X - at.X) * _hx + (goal.Z - at.Z) * _hz) * 16f - body.width / 2f;
         return real;
     }
 
@@ -221,15 +239,48 @@ public static partial class Enemy3D
         z = vz = 0f;
         if (_frame != npc)
             return false;
+        _turned = null;
+        if (p.type == ProjectileID.InsanityShadowHostile && npc.type == NPCID.Deerclops)
+        {
+            PlaceHand(p, out z, out vz);
+            return true;
+        }
+        if (_aims)
+        {
+            AimShot(npc, p, out z, out vz);
+            return true;
+        }
+        if (PlaceDoubleShot(npc, p, out z, out vz) || PlaceGaze(npc, p, out z, out vz) || PlaceGlory(npc, p, out z, out vz)
+            || PlacePhantasm(npc, p, out z, out vz))
+            return true;
+        PlaceInPlane(p, out z, out vz);
+        if (_shots < Shots.Length)
+            Shots[_shots++] = p.whoAmI;
+        return true;
+    }
+
+    // The same for what a shot whose AI runs swung lets go of.
+    internal static bool PlaceShot(Projectile parent, Projectile p, out float z, out float vz)
+    {
+        z = vz = 0f;
+        if (_frame != parent)
+            return false;
+        _turned = null;
+        PlaceInPlane(p, out z, out vz);
+        return true;
+    }
+
+    // The plane of the shot just placed.
+    internal static (float X, float Z) PlaneHeading => _turned ?? (_hx, _hz);
+
+    private static void PlaceInPlane(Projectile p, out float z, out float vz)
+    {
         Vector3 at = Unswung(p.Center.X, p.Center.Y);
         z = Math.Clamp(at.Z, 0f, World3D.Depth - 0.01f);
         p.position.X = at.X * 16f - p.width / 2f;
         float along = p.velocity.X;
         p.velocity.X = along * _hx;
         vz = along * _hz;
-        if (_shots < Shots.Length)
-            Shots[_shots++] = p.whoAmI;
-        return true;
     }
 
     private static void Place(int i)
@@ -240,6 +291,8 @@ public static partial class Enemy3D
         s.Pos = Unswung(npc.Center.X, npc.Bottom.Y);
         s.Pos.Z = Math.Clamp(s.Pos.Z, MinZ, World3D.Depth - MinZ);
         npc.Bottom = new Vector2(s.Pos.X * 16f, npc.Bottom.Y);
+        if (Coasts(npc)) // thrown along this plane, and keeps it
+            (s.HeadingX, s.HeadingZ) = (_hx, _hz);
         if (_spawns < Spawns.Length)
             Spawns[_spawns++] = i;
     }
@@ -261,7 +314,7 @@ public static partial class Enemy3D
         MoveAxis(ref s, ref s.Vel.X, dt, axis: 0, halfW, height, wasOnGround, allowStep: walks);
         MoveAxis(ref s, ref s.Vel.Z, dt, axis: 2, halfW, height, wasOnGround, allowStep: walks);
         MoveAxis(ref s, ref s.Vel.Y, dt, axis: 1, halfW, height, wasOnGround, allowStep: false);
-        if (walks && s.Vel.Y <= 0f)
+        if (walks && s.Vel.Y <= 0f && !(IsSwungBoss(npc) && TerrariumSystem.Player.Position.Y + Player3D.Height < s.Pos.Y)) // a boss drops through to a player below
             TryLandOnPlatform(ref s, prevY, halfW);
         if (!walks)
             s.OnGround = false;
@@ -341,11 +394,17 @@ public static partial class Enemy3D
     internal static void InstallHooks()
     {
         On_NPC.VanillaAI += OnVanillaAI;
+        On_NPC.VanillaAI += OnQueenBeeAI;
+        On_NPC.VanillaAI += OnSwungAI;
+        On_NPC.VanillaAI += OnWallAI;
+        InstallDeerclops();
         On_NPC.NewNPC += (orig, source, x, y, type, start, ai0, ai1, ai2, ai3, target) =>
         {
             int i = orig(source, x, y, type, start, ai0, ai1, ai2, ai3, target);
             if (_frame != null && i >= 0 && i < Main.maxNPCs)
                 Place(i);
+            else if (i >= 0 && i < Main.maxNPCs)
+                PlaceChild(source, i);
             return i;
         };
         // Every CanHit overload ends in this one.
@@ -363,6 +422,33 @@ public static partial class Enemy3D
             Vector3 at = Unswung(position.X + width / 2f, position.Y + height / 2f);
             return Projectile3D.Overlaps(new Vector2(at.X * 16f - width / 2f, position.Y), width, height,
                 (int)MathF.Floor(at.Z), false);
+        };
+        // Golem is let through what it leapt into until there is room for all of it.
+        On_Collision.SolidTiles_Vector2_int_int += (orig, position, width, height) =>
+        {
+            if (_frame == null)
+                return orig(position, width, height);
+            var body = new MobState { Pos = Unswung(position.X + width / 2f, position.Y + height) };
+            return AabbHitsSolid(ref body, width / 32f, height / 16f, out _, out _, out _, out _, out _, out _);
+        };
+        // How far a ray gets through the voxels.
+        On_Collision.LaserScan += (orig, from, way, width, most, samples) =>
+        {
+            if (_frame == null)
+            {
+                orig(from, way, width, most, samples);
+                return;
+            }
+            const float step = 8f;
+            for (int i = 0; i < samples.Length; i++)
+            {
+                Vector2 start = from + new Vector2(-way.Y, way.X) * ((i / (samples.Length - 1f) - 0.5f) * width), next = start + way * step;
+                Vector3 at = Unswung(start.X, start.Y), along = Unswung(next.X, next.Y) - at;
+                float far = 0f;
+                for (; far < most && !World3D.IsSolid((int)MathF.Floor(at.X), -(int)MathF.Floor(at.Y) - 1, (int)MathF.Floor(at.Z)); far += step)
+                    at += along;
+                samples[i] = MathF.Min(far, most);
+            }
         };
         On_NPC.AI_AttemptToFindTeleportSpot += (On_NPC.orig_AI_AttemptToFindTeleportSpot orig, NPC self, ref Vector2 tile,
             int x, int y, int range, int clearance, int fluff, bool centered, bool inAir) =>

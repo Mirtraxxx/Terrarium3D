@@ -56,7 +56,7 @@ public static partial class Enemy3D
                     z = States[i].Pos.Z;
         s.Pos.Z = z;
         s.Vel = new Vector3(npc.velocity.X, -npc.velocity.Y, 0f) * PxTick;
-        s.Yaw = YawFromVector(player.Position.X - s.Pos.X, player.Position.Z - s.Pos.Z);
+        s.Yaw = s.Look = YawFromVector(player.Position.X - s.Pos.X, player.Position.Z - s.Pos.Z);
     }
 
     private static bool UpdateSkeletron(ref MobState s, NPC npc, Player3D player)
@@ -71,6 +71,7 @@ public static partial class Enemy3D
         s.Vel = step * PxTick;
         s.Pos += step / 16f;
         s.OnGround = false;
+        MoveLimbs(ref s, npc, v, PlayerPx(player) - center);
         return true;
     }
 
@@ -344,8 +345,14 @@ public static partial class Enemy3D
         Vector3 aim = to + new Vector3(Main.rand.Next(-20, 21), Main.rand.Next(-20, 21), Main.rand.Next(-20, 21));
         aim = Vector3.Normalize(aim) * speed
             + new Vector3(Main.rand.Next(-50, 51), Main.rand.Next(-50, 51), Main.rand.Next(-50, 51)) * 0.01f;
-        Vector3 velocity = Vector3.Normalize(aim) * speed + moving;
+        int i = Shoot(s, npc, center, Vector3.Normalize(aim) * speed + moving, 5f, ProjectileID.Skull, npc.GetAttackDamage_ForProjectiles(17f, 17f), -1f);
+        if (i < Main.maxProjectiles)
+            Main.projectile[i].timeLeft = 300;
+    }
 
+    // A shot `ahead` ticks out of the center, px with Y down.
+    private static int Shoot(in MobState s, NPC npc, Vector3 center, Vector3 velocity, float ahead, int type, int damage, float ai0)
+    {
         // Made in a swung plane along the shot, so PlaceShot gives it its depth (Enemy3D.Ranged.cs).
         float flat = Flat(velocity);
         (_hx, _hz) = flat > 0.001f ? (velocity.X / flat, velocity.Z / flat) : (1f, 0f);
@@ -355,10 +362,8 @@ public static partial class Enemy3D
         _frame = npc;
         try
         {
-            int i = Projectile.NewProjectile(new EntitySource_Parent(npc), _cx + flat * 5f, center.Y + velocity.Y * 5f,
-                flat, velocity.Y, ProjectileID.Skull, npc.GetAttackDamage_ForProjectiles(17f, 17f), 0f, Main.myPlayer, -1f);
-            if (i < Main.maxProjectiles)
-                Main.projectile[i].timeLeft = 300;
+            return Projectile.NewProjectile(new EntitySource_Parent(npc), _cx + flat * ahead, center.Y + velocity.Y * ahead,
+                flat, velocity.Y, type, damage, 0f, Main.myPlayer, ai0);
         }
         finally
         {
@@ -395,9 +400,9 @@ public static partial class Enemy3D
         vz = v.Z;
     }
 
-    // ---- drawing: vanilla's sprites and arm bones, in 3D ----
+    // ---- drawing: vanilla's sprites and arm bones, as the other bosses use them ----
 
-    private static readonly VertexPositionColorTexture[] Quads = new VertexPositionColorTexture[12];
+    private static readonly VertexPositionColorTexture[] Quads = new VertexPositionColorTexture[18];
 
     // Whether the camera sees the head's picture from behind.
     private static bool Mirrored(NPC npc, Vector3 right)
@@ -435,52 +440,6 @@ public static partial class Enemy3D
         into[2] = into[4] = new(center + across + up, shade, new Vector2(u1, v0));
         into[5] = new(center - across + up, shade, new Vector2(u0, v0));
         return 6;
-    }
-
-    // The two bones vanilla draws from a hand toward points beside its head
-    // (Main.DrawNPCExtras), at the same distances, each turned to the camera about its length.
-    internal static int ArmQuads(NPC hand, Vector3 right, Vector3 eye, int width, int height, Color shade,
-        VertexPositionColorTexture[] into)
-    {
-        if (hand.type != NPCID.SkeletronHand)
-            return 0;
-        NPC head = Main.npc[(int)hand.ai[1]];
-        if (!head.active)
-            return 0;
-        float way = hand.ai[0];
-        Vector3 side = Side(States[head.whoAmI].Yaw), headCenter = GetWorldCenter(head);
-        Vector3 from = GetWorldBottom(hand) + Vector3.Up * ((hand.height - 20f) / 16f) - side * (5f * way / 16f);
-        int count = 0;
-        for (int bone = 0; bone < 2; bone++)
-        {
-            Vector3 joint = headCenter - side * ((bone == 0 ? 200f : 50f) * way / 16f)
-                - Vector3.Up * ((bone == 0 ? 130f : 80f) / 16f);
-            Vector3 along = Vector3.Normalize(joint - from);
-            Vector3 middle = from + along * ((bone == 0 ? 92f : 60f) / 16f);
-            Vector3 toEye = Vector3.Normalize(eye - middle);
-            Vector3 across = Vector3.Cross(along, toEye);
-            across = (across.LengthSquared() > 0.0001f ? Vector3.Normalize(across) : right) * (width / 32f);
-            Vector3 half = along * (height / 32f);
-            Vector3 at = middle - toEye * 0.06f; // behind the hand sprite
-            into[count++] = new(at - half - across, shade, new Vector2(0f, 0f));
-            into[count++] = new(at - half + across, shade, new Vector2(1f, 0f));
-            into[count++] = new(at + half + across, shade, new Vector2(1f, 1f));
-            into[count++] = into[count - 4];
-            into[count++] = into[count - 3];
-            into[count++] = new(at + half - across, shade, new Vector2(0f, 1f));
-            from = middle + along * (46f / 16f);
-        }
-        return count;
-    }
-
-    public static void DrawSkeletron(GraphicsDevice gd, AlphaTestEffect effect, NPC npc, Texture2D tex,
-        Rectangle frame, Vector3 right, Color shade)
-    {
-        Vector3 eye = Matrix.Invert(effect.View).Translation;
-        var bone = TextureAssets.BoneArm;
-        if (npc.type == NPCID.SkeletronHand && bone?.IsLoaded == true)
-            Draw(gd, effect, bone.Value, ArmQuads(npc, right, eye, bone.Value.Width, bone.Value.Height, shade, Quads));
-        Draw(gd, effect, tex, SpriteQuad(npc, right, eye, frame, tex.Width, tex.Height, shade, Quads));
     }
 
     private static void Draw(GraphicsDevice gd, AlphaTestEffect effect, Texture2D tex, int vertices)

@@ -205,7 +205,7 @@ public static class Danger3D
         {
             NPC npc = Main.npc[i];
             if (npc == null || !npc.active || npc.friendly || npc.townNPC || npc.damage <= 0 || npc.life <= 0
-                || Enemy3D.IsPassive(npc))
+                || Enemy3D.IsPassive(npc) || Enemy3D.CopyStrength(npc) > 0f) // which Brain is real is the player's to find
                 continue;
             Vector3 target = Enemy3D.GetWorldCenter(npc);
             float radius = Math.Clamp(Math.Max(npc.width, npc.height) / 32f, 0.4f, 6f);

@@ -99,6 +99,7 @@ namespace Terrarium3D
                 On_Main.Draw += (orig, self, time) =>
                 {
                     PlayerBillboard3D.Prepare(self.GraphicsDevice);
+                    Enemy3D.PaintSkins(self.GraphicsDevice);
                     orig(self, time);
                 };
             if (!Main.dedServ && DebugCapture.Enabled)
@@ -143,6 +144,7 @@ namespace Terrarium3D
             Main.QueueMainThreadAction(() =>
             {
                 try { PlayerBillboard3D.Dispose(); } catch { }
+                try { Enemy3D.DisposeSkins(); } catch { }
                 try { renderer?.Dispose(); } catch { }
                 try { bgPixel?.Dispose(); } catch { }
                 try { Melee3D.Dispose(); } catch { }
@@ -387,6 +389,7 @@ namespace Terrarium3D
                     _skipMouseRecenter = true;
                     CurrentCameraMode = TerrariumConfig.Instance?.DefaultCameraMode ?? CameraMode.FirstPerson;
                     Player.SyncFromTerraria(local);
+                    Enemy3D.Resume();
                 }
                 else
                 {
@@ -395,6 +398,7 @@ namespace Terrarium3D
                     Minecart3D.Reset();
                     WeaponVfx3D.Reset();
                     MobilityVfx3D.Reset();
+                    Enemy3D.Flatten();
                     Player.SyncToTerraria(local);
                     CurrentTarget = null;
                 }
@@ -436,6 +440,7 @@ namespace Terrarium3D
                         AutoBoss2D = true;
                         _announcedBossDead = false;
                         CurrentTarget = null;
+                        Enemy3D.Flatten();
                         Player.SyncToTerraria(local);
                         Main.NewText("Modo Boss 2D ativo!", 255, 220, 120);
                         return;

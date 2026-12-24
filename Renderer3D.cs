@@ -998,6 +998,9 @@ namespace Terrarium3D
             _glassTexture?.Dispose();
             _glassTexture = null;
             GrassTops.Dispose();
+            Enemy3D.DisposeModels();
+            Enemy3D.DisposeHeadLights();
+            Enemy3D.DisposeMoonLord();
             ClearChunks();
             _tileTextures.Clear();
             _cells = Array.Empty<CellInfo>();
@@ -3465,25 +3468,16 @@ namespace Terrarium3D
             gd.DepthStencilState = depth;
         }
 
-        private void DrawRoyalCrown(GraphicsDevice gd, Vector3 pos, Vector3 right, float height)
-        {
-            _bossMesh.Clear();
-            Vector3 basePos = pos + Vector3.Up * (height * 0.91f);
-            float unit = height * 0.08f;
-            Box(_bossMesh, basePos, 0, 0, 0, 4 * unit, unit, 3 * unit, new Color(255, 166, 20));
-            for (int j = -1; j <= 1; j++)
-                Box(_bossMesh, basePos + right * (j * 1.4f * unit), 0, unit, 0,
-                    unit, unit * (j == 0 ? 1.65f : 1.1f), unit, new Color(255, 229, 85), glowing: true);
-            DrawBossMesh(gd);
-        }
-
         private void DrawNpcSprites(GraphicsDevice gd, Player3D player, Vector3 right)
         {
             float px = player.Position.X;
             float py = player.Position.Y;
 
-            for (int i = 0; i < Main.maxNPCs; i++)
+            for (int order = 0; order <= Main.maxNPCs; order++)
             {
+                int i = Enemy3D.DrawSlot(order);
+                if (i < 0)
+                    continue;
                 NPC npc = Main.npc[i];
                 if (!npc.active)
                     continue;
@@ -3495,7 +3489,8 @@ namespace Terrarium3D
 
                 float dx = nx - px;
                 float dy = ny - py;
-                float maxRange = npc.boss ? 140f : ViewRadiusX;
+                bool boss = npc.boss || Enemy3D.IsBossWorm(npc) || Enemy3D.IsWallPart(npc); // vanilla marks only its last segment
+                float maxRange = boss ? 140f : ViewRadiusX;
                 if (dx * dx + dy * dy > maxRange * maxRange)
                     continue;
 
@@ -3519,16 +3514,17 @@ namespace Terrarium3D
                     frame = StripFrame(tex, count, index);
                 }
                 // Half a tile above the feet: at the feet it is the floor block's light.
-                Color shade = EntityLight((int)nx, (int)-(ny + 0.5f), PropFloor);
+                Color shade = EntityLight((int)nx, (int)-(ny + 0.5f), Enemy3D.IsBossPart(npc) ? MathF.Max(PropFloor, 0.6f) : PropFloor);
                 bool flip = Enemy3D.GetSpriteFlip(npc, right);
                 float scale = npc.scale / 16f;
                 float fogStart = _propEffect.FogStart, fogEnd = _propEffect.FogEnd;
-                if (npc.boss)
+                if (boss)
                 {
                     // Keep distant charges legible beyond the terrain fog cutoff.
                     _propEffect.FogStart = 112f;
                     _propEffect.FogEnd = 190f;
-                    DrawBossEffects(gd, npc, pos, right, frame.Height * scale);
+                    if (!Enemy3D.HidesShadow(npc))
+                        DrawBossEffects(gd, npc, pos, right, frame.Height * scale);
                 }
                 // Keep the lit base and Terraria's color overlay separate for highlights.
                 if (Enemy3D.IsSkeletron(npc))
@@ -3536,14 +3532,54 @@ namespace Terrarium3D
                     if (!npc.boss) DrawBossEffects(gd, npc, pos, right, frame.Height * scale); // hands cast a shadow too
                     Enemy3D.DrawSkeletron(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
                 }
+                else if (Enemy3D.IsWallPart(npc))
+                    Enemy3D.DrawWallPart(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                else if (Enemy3D.IsTwin(npc))
+                    Enemy3D.DrawTwin(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                else if (npc.type == NPCID.SkeletronPrime || Enemy3D.IsPrimeArm(npc))
+                {
+                    if (!npc.boss) DrawBossEffects(gd, npc, pos, right, frame.Height * scale);
+                    Enemy3D.DrawPrime(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                }
+                else if (Enemy3D.IsBrain(npc))
+                    Enemy3D.DrawBrain(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                else if (Enemy3D.IsEaterOfWorlds(npc) || npc.type is NPCID.VileSpit or NPCID.VileSpitEaterOfWorlds)
+                    Enemy3D.DrawEater(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                else if (Enemy3D.IsFishron(npc))
+                    Enemy3D.DrawFishron(gd, _propEffect, npc, tex, frame, shade);
+                else if (Enemy3D.IsPlanteraPart(npc))
+                    Enemy3D.DrawPlantera(gd, _propEffect, npc, tex, frame, npc.GetAlpha(shade));
+                else if (Enemy3D.IsGolemPart(npc))
+                {
+                    if (!npc.boss) DrawBossEffects(gd, npc, pos, right, frame.Height * scale);
+                    Enemy3D.DrawGolem(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                }
+                else if (Enemy3D.IsDragon(npc))
+                    Enemy3D.DrawDragon(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                else if (Enemy3D.IsCultistPart(npc))
+                    Enemy3D.DrawCultist(gd, _propEffect, npc, tex, frame, right, shade);
+                else if (Enemy3D.IsMoonPart(npc))
+                    Enemy3D.DrawMoonLord(gd, _propEffect, npc, tex, frame, right, shade);
+                else if (npc.type == NPCID.HallowBoss)
+                    Enemy3D.DrawEmpress(gd, _propEffect, npc, tex, frame, right, shade);
+                else if (npc.type == NPCID.QueenSlimeBoss)
+                    Enemy3D.DrawQueenSlime(gd, _propEffect, npc, tex, right, shade);
+                else if (Enemy3D.IsDestroyer(npc))
+                    Enemy3D.DrawDestroyer(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                else if (npc.type == NPCID.Deerclops)
+                    Enemy3D.DrawDeerclops(gd, _propEffect, npc, tex, right, shade);
+                else if (Enemy3D.IsHive(npc))
+                    Enemy3D.DrawHive(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                else if (npc.type is NPCID.EyeofCthulhu or NPCID.ServantofCthulhu)
+                    Enemy3D.DrawEye(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                else if (npc.type == NPCID.KingSlime)
+                    Enemy3D.DrawKingSlime(gd, _propEffect, npc, tex, frame, right, shade);
                 else
                     DrawSprite(gd, tex, frame, right, nx, ny, scale, npc.GetAlpha(shade), flip, nz);
-                if (npc.color != default)
+                if (npc.color != default && npc.type != NPCID.KingSlime)
                     DrawSprite(gd, tex, frame, right, nx, ny, scale, npc.GetColor(shade), flip, nz);
-                if (npc.boss)
+                if (boss)
                 {
-                    if (npc.type == NPCID.KingSlime)
-                        DrawRoyalCrown(gd, pos, right, frame.Height * scale);
                     _propEffect.FogStart = fogStart;
                     _propEffect.FogEnd = fogEnd;
                 }
@@ -3614,6 +3650,10 @@ namespace Terrarium3D
                 float dx = ix - px;
                 float dy = iy - py;
                 if (dx * dx + dy * dy > (float)ViewRadiusX * ViewRadiusX)
+                    continue;
+
+                if (Enemy3D.DrawDeerclopsShot(gd, _propEffect, proj, right, EntityLight((int)ix, (int)-iy, PropFloor))
+                    || Enemy3D.DrawBossShot(gd, _propEffect, proj, right, EntityLight((int)ix, (int)-iy, MathF.Max(PropFloor, 0.6f))))
                     continue;
 
                 var asset = TextureAssets.Projectile[proj.type];

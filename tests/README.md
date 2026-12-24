@@ -48,7 +48,7 @@ install: `-p:tML=<folder>\`.
 | prop-spread | every passive decoration type, and trees, scatter across [12..83] at Depth 96, attached and clear of rock; interactive tiles stay on HomeZ; Ref == World; cattails, lily pads, bamboo, seaweed, underwater plants, sea oats and oasis plants do too, in their water or on their sand |
 | prop-multi | neighbouring plants, piles, pebbles, sunflowers and vines get their own z while the tiles of one object (by its frames) share it |
 | stalagmite | standing stalagmites scatter on the floor and hanging stalactites from the ceiling, by their frame |
-| jungle-water | no generated voxel hangs over water, inland pools are closed at z = 0 and Depth-1 and open between, Ref == World |
+| jungle-water | no generated voxel hangs over water, inland pools are closed at z = 0 and Depth-1 and open between, Ref == World; rim hills step down to water and cave mouths, with no bare mud where none stands |
 | living-buried | underground LivingWood and buried roots and root rooms leave no voids around them |
 | living-cost | `FillVoxels` under a wide crown costs about the same as under a narrow one |
 | living-edits | an edit changes living voxels only within the `Influence` constants |

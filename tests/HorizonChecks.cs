@@ -93,29 +93,30 @@ internal static class HorizonChecks
         Assert(renderer.Horizon.Samples == 0 && renderer.Horizon.Counts == default,"underground scheduled horizon");
     }
 
+    internal static void Stone(int left, int top, int right, int bottom, ushort type = TileID.Stone)
+    {
+        for (int x = left; x <= right; x++)
+        for (int y = top; y <= bottom; y++)
+        {
+            Tile t = Main.tile[x,y];
+            t.HasTile = true; t.TileType = type;
+        }
+    }
+
+    internal static void Air(int left, int top, int right, int bottom, ushort wall = WallID.None)
+    {
+        for (int x = left; x <= right; x++)
+        for (int y = top; y <= bottom; y++)
+        {
+            Tile t = Main.tile[x,y];
+            t.HasTile = false; t.LiquidAmount = 0; t.WallType = wall;
+        }
+    }
+
     // Unlit terrain, as far from the 2D viewport: the meshes show the outdoor
     // daylight, or the 0.35 floor (89) where none reaches.
     private static void TerrainDaylight()
     {
-        static void Stone(int left, int top, int right, int bottom)
-        {
-            for (int x = left; x <= right; x++)
-            for (int y = top; y <= bottom; y++)
-            {
-                Tile t = Main.tile[x,y];
-                t.HasTile = true; t.TileType = TileID.Stone;
-            }
-        }
-        static void Air(int left, int top, int right, int bottom, ushort wall = WallID.None)
-        {
-            for (int x = left; x <= right; x++)
-            for (int y = top; y <= bottom; y++)
-            {
-                Tile t = Main.tile[x,y];
-                t.HasTile = false; t.LiquidAmount = 0; t.WallType = wall;
-            }
-        }
-
         Wide();
         Air(1030,0,1125,107); Stone(1030,108,1125,129); // flat ground
         Stone(1038,30,1052,36);                         // sky island over it

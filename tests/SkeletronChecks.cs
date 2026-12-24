@@ -205,7 +205,7 @@ public static class SkeletronChecks
         public int HoverDefense, SpinDefense, HeadDamage, SpinDamage, HandDamage, HeadLife, HandLife;
         public float Closest = float.MaxValue, Spread, DepthTravel, Height;
         public int Slams, Swipes, Skulls, SkullDamage, SkullHurt, FirstSkull = -1;
-        public float SkullSpeed;
+        public float SkullSpeed, SkullGain, SkullEarly, SkullTurn; // top; speed-up per tick; top when young; change in depth speed
         public long Bytes;
 
         public override string ToString()
@@ -213,7 +213,7 @@ public static class SkeletronChecks
              + $"hover {HoverTop:0.0} spin {SpinSpeed:0.0} slam {SlamSpeed:0.0} swipe {SwipeSpeed:0.0} px/tick, "
              + $"defense {HoverDefense}/{SpinDefense}, damage {HeadDamage}/{SpinDamage}/{HandDamage}, life {HeadLife}/{HandLife}, "
              + $"{Slams} slams {Swipes} swipes, closest {Closest:0.0}, height {Height:0.0}, {Skulls} skulls "
-             + $"(first {FirstSkull}, {SkullSpeed:0.0} top px/tick, {SkullDamage} damage, {SkullHurt} hits), {Bytes} B per tick";
+             + $"(first {FirstSkull}, {SkullSpeed:0.0} top px/tick ({SkullEarly:0.0} young, x{SkullGain:0.000} per tick), turned {SkullTurn:0.0} in depth, {SkullDamage} damage, {SkullHurt} hits), {Bytes} B per tick";
     }
 
     // 1300 ticks of the fight: 800 hovering, 400 spinning, then hovering again.
@@ -224,6 +224,9 @@ public static class SkeletronChecks
         var f = new Fight { HeadLife = head.lifeMax };
         if (expert) head.life = (int)(head.lifeMax * 0.7f); // under 3/4 it spits skulls with both hands up
         var seen = new bool[Main.maxProjectiles];
+        var born = new int[Main.maxProjectiles];
+        var last = new float[Main.maxProjectiles];
+        var deepAtBirth = new float[Main.maxProjectiles];
         var states = new float[2];
         var since = new int[2];
         var charging = new int[2];
@@ -305,7 +308,14 @@ public static class SkeletronChecks
             {
                 Projectile p = Main.projectile[i];
                 if (!p.active || p.type != ProjectileID.Skull) { seen[i] = false; continue; }
-                f.SkullSpeed = MathF.Max(f.SkullSpeed, new Vector3(p.velocity, in3D ? Projectile3D.GetVz(p) : 0f).Length());
+                float fast = new Vector3(p.velocity, in3D ? Projectile3D.GetVz(p) : 0f).Length();
+                if (!seen[i]) born[i] = t;
+                else f.SkullGain = MathF.Max(f.SkullGain, fast / last[i]);
+                if (t - born[i] < 20) f.SkullEarly = MathF.Max(f.SkullEarly, fast);
+                last[i] = fast;
+                if (in3D && born[i] == t) deepAtBirth[i] = Projectile3D.GetVz(p);
+                if (in3D) f.SkullTurn = MathF.Max(f.SkullTurn, MathF.Abs(Projectile3D.GetVz(p) - deepAtBirth[i]));
+                f.SkullSpeed = MathF.Max(f.SkullSpeed, fast);
                 if (seen[i]) continue;
                 seen[i] = true;
                 if (f.Skulls++ == 0)
@@ -355,10 +365,14 @@ public static class SkeletronChecks
         {
             Same("first skull", flat.FirstSkull, deep.FirstSkull, 81);
             Same("skull damage", flat.SkullDamage, deep.SkullDamage, 0);
-            Same("skull top speed", flat.SkullSpeed, deep.SkullSpeed, 1.5f);
+            // A skull speeds up for as long as it lives, and how long that is depends on what it hits.
+            Same("skull speed-up per tick", flat.SkullGain, deep.SkullGain, 0.001f);
+            Same("young skull speed", flat.SkullEarly, deep.SkullEarly, 1.5f);
+            Expect(deep.SkullSpeed <= 18f * 1.02f, $"{label}: a skull reached {deep.SkullSpeed:0.0} px/tick, vanilla stops speeding them up at 18");
             Expect(deep.Skulls >= flat.Skulls / 2 && deep.Skulls <= flat.Skulls * 2 && flat.Skulls > 0,
                 $"{label}: {deep.Skulls} skulls, vanilla {flat.Skulls}");
             Expect(deep.SkullHurt > 0, $"{label}: no skull ever hurt the player in 3D");
+            Expect(deep.SkullTurn > 0.5f, $"{label}: no skull turned after the player in depth ({deep.SkullTurn:0.00} px/tick)");
         }
     }
 

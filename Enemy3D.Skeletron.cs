@@ -366,9 +366,19 @@ public static partial class Enemy3D
         }
     }
 
+    // Hooked on VanillaAI: Projectile.AI is one line that the runtime inlines, so a hook
+    // there never runs.
+    internal static void SkullAI(On_Projectile.orig_VanillaAI orig, Projectile p)
+    {
+        Vector2 before = p.velocity;
+        orig(p);
+        if (p.type == ProjectileID.Skull && p.hostile && p.active && Projectile3D.Moving(p))
+            HomeSkull(p, before, ref Projectile3D.MovingVz);
+    }
+
     // Vanilla's skull (Projectile.AI, type 270) with depth: between ticks 30 and 110 it
     // turns 1/25 of the way to the player each tick, and it speeds up to 18.
-    internal static void HomeSkull(Projectile p, Vector2 before, ref float vz)
+    private static void HomeSkull(Projectile p, Vector2 before, ref float vz)
     {
         Vector3 v = new(before.X, before.Y, vz);
         float speed = v.Length();

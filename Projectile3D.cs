@@ -39,6 +39,10 @@ public static class Projectile3D
         _blockedZ = false;
     }
 
+    // The projectile the 3D update is moving right now, and its depth speed.
+    internal static bool Moving(Projectile p) => _moving >= 0 && Main.projectile[_moving] == p;
+    internal static ref float MovingVz => ref States[_moving].Vz;
+
     private static bool In3D
         => TerrariumSystem.Active3D && !Main.gameMenu && Main.netMode == NetmodeID.SinglePlayer;
 
@@ -169,7 +173,7 @@ public static class Projectile3D
     {
         if (!p.hostile)
             return;
-        if (p.type == ProjectileID.Skull) { Enemy3D.HomeSkull(p, before, ref s.Vz); return; }
+        if (p.type == ProjectileID.Skull) return; // homed in Enemy3D.SkullAI
         Vector2 after = p.velocity;
         if (after == Vector2.Zero)
         {
@@ -508,6 +512,7 @@ public static class Projectile3D
         On_Projectile.NewProjectile_IEntitySource_float_float_float_float_int_int_float_int_float_float_float += OnNewProjectile;
         On_Projectile.Update += OnUpdate;
         On_Projectile.AI += OnAI;
+        On_Projectile.VanillaAI += Enemy3D.SkullAI;
         On_Projectile.HandleMovement += OnHandleMovement;
         On_Projectile.UpdatePosition += OnUpdatePosition;
 

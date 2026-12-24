@@ -3479,7 +3479,13 @@ namespace Terrarium3D
                     DrawBossEffects(gd, npc, pos, right, frame.Height * scale);
                 }
                 // Keep the lit base and Terraria's color overlay separate for highlights.
-                DrawSprite(gd, tex, frame, right, nx, ny, scale, npc.GetAlpha(shade), flip, nz);
+                if (Enemy3D.IsSkeletron(npc))
+                {
+                    if (!npc.boss) DrawBossEffects(gd, npc, pos, right, frame.Height * scale); // hands cast a shadow too
+                    Enemy3D.DrawSkeletron(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                }
+                else
+                    DrawSprite(gd, tex, frame, right, nx, ny, scale, npc.GetAlpha(shade), flip, nz);
                 if (npc.color != default)
                     DrawSprite(gd, tex, frame, right, nx, ny, scale, npc.GetColor(shade), flip, nz);
                 if (npc.boss)

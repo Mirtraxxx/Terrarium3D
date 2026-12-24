@@ -93,14 +93,17 @@ public static class Minecart3D
             player.FacingYaw += MathHelper.TwoPi;
     }
 
-    public static bool TryMountNear(Player3D player, Vector3 aimOrigin, Vector3 aimDir)
-    {
-        if (player == null)
-            return false;
+    private const int NearReach = 3;      // tiles, on every axis
+    private const float AimReach = 6f;
 
+    // The nearest track the cart key would board: beside the player or under the
+    // crosshair. Tracks only lie on the middle layer, so depth counts too.
+    internal static bool TryFindTrack(Player3D player, Vector3 aimOrigin, Vector3 aimDir, out int trackX, out int trackY)
+    {
         int bestTx = -1;
         int bestTy = -1;
         float bestDistSq = float.PositiveInfinity;
+        float dz = player.Position.Z - (World3D.HomeZ + 0.5f);
 
         void Consider(int tx, int ty)
         {
@@ -117,18 +120,23 @@ public static class Minecart3D
             }
         }
 
-        int centerTx = (int)MathF.Floor(player.Position.X);
-        int centerTy = TileFromY(player.Position.Y);
-        for (int dx = -5; dx <= 5; dx++)
-        for (int dy = -5; dy <= 5; dy++)
-            Consider(centerTx + dx, centerTy + dy);
+        if (MathF.Abs(dz) <= NearReach)
+        {
+            int centerTx = (int)MathF.Floor(player.Position.X);
+            int centerTy = TileFromY(player.Position.Y);
+            for (int dx = -NearReach; dx <= NearReach; dx++)
+            for (int dy = -NearReach; dy <= NearReach; dy++)
+                Consider(centerTx + dx, centerTy + dy);
+        }
 
         if (aimDir.LengthSquared() > 1e-6f)
         {
             Vector3 dir = Vector3.Normalize(aimDir);
-            for (float t = 0.25f; t <= 6.001f; t += 0.25f)
+            for (float t = 0.25f; t <= AimReach + 0.001f; t += 0.25f)
             {
                 Vector3 point = aimOrigin + dir * t;
+                if (MathF.Abs(point.Z - (World3D.HomeZ + 0.5f)) > 1f)
+                    continue;
                 int tx = (int)MathF.Floor(point.X);
                 int ty = TileFromY(point.Y);
                 // Eye-height aim usually sits 1-2 rows above the rail;
@@ -139,7 +147,29 @@ public static class Minecart3D
             }
         }
 
-        if (bestTx < 0)
+        trackX = bestTx;
+        trackY = bestTy;
+        return bestTx >= 0;
+    }
+
+    // Whether the cart key would board a track from where the player stands and looks.
+    internal static bool WouldBoard(Player3D player)
+        => player != null && TryFindTrack(player, Eye(player), Look(player), out _, out _);
+
+    private static Vector3 Eye(Player3D player) => player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+
+    private static Vector3 Look(Player3D player)
+    {
+        float pitch = Math.Clamp(player.Pitch, -1.52f, 1.52f);
+        return new Vector3(
+            -MathF.Sin(player.Yaw) * MathF.Cos(pitch),
+            MathF.Sin(pitch),
+            -MathF.Cos(player.Yaw) * MathF.Cos(pitch));
+    }
+
+    public static bool TryMountNear(Player3D player, Vector3 aimOrigin, Vector3 aimDir)
+    {
+        if (player == null || !TryFindTrack(player, aimOrigin, aimDir, out int bestTx, out int bestTy))
             return false;
         if (!TryGetRail(bestTx, bestTy, 0.5f, out float railY, out float slope))
             return false;
@@ -185,16 +215,7 @@ public static class Minecart3D
                 Dismount(player, jumpOff: false);
                 return false;
             }
-            // Aim from the player's eye along Yaw/Pitch.
-            float pitch = Math.Clamp(player.Pitch, -1.52f, 1.52f);
-            Vector3 aimOrigin = player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
-            Vector3 aimDir = new Vector3(
-                -MathF.Sin(player.Yaw) * MathF.Cos(pitch),
-                MathF.Sin(pitch),
-                -MathF.Cos(player.Yaw) * MathF.Cos(pitch));
-            if (TryMountNear(player, aimOrigin, aimDir))
-                return true;
-            return false;
+            return TryMountNear(player, Eye(player), Look(player));
         }
 
         if (!IsRiding)

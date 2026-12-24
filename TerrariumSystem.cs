@@ -36,8 +36,7 @@ namespace Terrarium3D
         private float _placeCooldown;
         private float _tapClock;
         private float _lastTapW, _lastTapS, _lastTapA, _lastTapD, _lastTapX;
-        private bool _wasW, _wasS, _wasA, _wasD, _wasX;
-        private float _mountCooldown;
+        private bool _wasW, _wasS, _wasA, _wasD, _wasX, _wasR;
         private float _snapCooldown;
         private static bool _isAttacking;
         private static bool _slashParity;
@@ -176,7 +175,6 @@ namespace Terrarium3D
             _skipMouseRecenter = true;
             _mineCooldown = 0f;
             _placeCooldown = 0f;
-            _mountCooldown = 0f;
             PlayerBillboard3D.Reset();
             _isAttacking = _slashParity = false;
             _swingLoopPhase = _placeBounce = _stride = _sway = 0f;
@@ -603,7 +601,6 @@ namespace Terrarium3D
 
             // [G] Snap to the middle Terraria layer so NPCs, drops and chests line up.
             _snapCooldown -= dt;
-            _mountCooldown -= dt;
             if (keyboard.IsKeyDown(Keys.G) && _snapCooldown <= 0f)
             {
                 _snapCooldown = 0.35f;
@@ -665,9 +662,9 @@ namespace Terrarium3D
                 }
             }
 
-            bool mountPressed = keyboard.IsKeyDown(Keys.R) && _mountCooldown <= 0f;
-            if (mountPressed)
-                _mountCooldown = 0.35f;
+            // Once per press, like the mount on the same key: held, it would board after a dismount.
+            bool mountPressed = keyboard.IsKeyDown(Keys.R) && !_wasR;
+            _wasR = keyboard.IsKeyDown(Keys.R);
 
             float cartAccel;
             if (DioramaMode)
@@ -889,7 +886,8 @@ namespace Terrarium3D
                 for (float t = 1f; t <= 5f && !lookingAtTrack; t += 0.5f)
                 {
                     Vector3 point = eye + dir * t;
-                    lookingAtTrack = Minecart3D.HasTrackAt((int)MathF.Floor(point.X), (int)MathF.Floor(-point.Y));
+                    lookingAtTrack = MathF.Abs(point.Z - World3D.HomeZ - 0.5f) <= 1f
+                        && Minecart3D.HasTrackAt((int)MathF.Floor(point.X), (int)MathF.Floor(-point.Y));
                 }
                 if ((!holdingPlaceable || lookingAtTrack) && Minecart3D.TryMountNear(Player, eye, dir))
                     _placeCooldown = 0.35f;

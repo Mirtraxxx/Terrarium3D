@@ -365,6 +365,46 @@ public static class MountChecks
         Checks.Assert(first.Count > 0 && whole.SetEquals(first), $"outlined {first.Count} blocks, broke {whole.Count}");
     }
 
+    // The mount key beside a track: far off in depth it summons the mount, if one is
+    // equipped, and never pulls to the cart; next to the track it boards the cart.
+    public static void ByTrack()
+    {
+        Setup();
+        Main.myPlayer = 0;
+        var body = TerrariumSystem.Player;
+        Main.worldSurface = FloorY + 40; // open through the whole depth
+        SyntheticWorld.Fill(140, FloorY - 1, 160, FloorY - 1, TileID.MinecartTrack);
+        World3D.Reset();
+        foreach (float z in new[] { 14f, 36f, World3D.HomeZ + 0.5f, 60f, 82f })
+        foreach (float yaw in new[] { 0f, 1.6f, 3.1f })
+        foreach (bool owns in new[] { true, false })
+        {
+            Minecart3D.Reset();
+            Mount3D.Reset();
+            var local = new Player { whoAmI = 0, active = true };
+            Main.player[0] = local;
+            if (owns)
+                local.miscEquips[3].SetDefaults(ItemID.DrillContainmentUnit);
+            body.Position = new Vector3(150f, -FloorY, z);
+            while (!body.HasRoom(4f))
+                body.Position.Y++; // onto the ground of this layer
+            body.Velocity = Vector3.Zero;
+            body.OnGround = true;
+            (body.Yaw, body.Pitch) = (yaw, 0f);
+            typeof(Main).GetField("_gameUpdateCount", Any).SetValue(null, Main.GameUpdateCount + 100);
+            // One press of the key, as TerrariumSystem handles it.
+            local.QuickMount();
+            Minecart3D.Update(1f / 60f, local, body, 0f, false, !Mount3D.TookMountKey());
+            bool beside = z == World3D.HomeZ + 0.5f;
+            Checks.Assert(Minecart3D.IsRiding == beside, $"cart {Minecart3D.IsRiding} at depth {z}, yaw {yaw}");
+            Checks.Assert(local.mount.Active == (owns && !beside), $"mount {local.mount.Active} at depth {z}, yaw {yaw}");
+            Checks.Assert(body.Position.Y < 6 - FloorY, $"no ground beside the track at depth {z}");
+            Checks.Assert(body.Position.Z == z, $"moved from depth {z} to {body.Position.Z}");
+        }
+        Minecart3D.Reset();
+        Mount3D.Reset();
+    }
+
     // Mount by the quick-mount key, hover on three axes, leave, walk again.
     public static void Lifecycle()
     {

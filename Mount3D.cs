@@ -814,7 +814,7 @@ public static partial class Mount3D
                 orig(self);
                 return;
             }
-            if (Minecart3D.IsRiding || !self.mount.Active && TrackNear(TerrariumSystem.Player))
+            if (Minecart3D.IsRiding || !self.mount.Active && Minecart3D.WouldBoard(TerrariumSystem.Player))
                 return; // the same key boards and leaves the 3D cart
             bool was = self.mount.Active;
             orig(self);
@@ -827,18 +827,6 @@ public static partial class Mount3D
                 orig(self);
         };
         On_Player.QuickMinecartSnap += (orig, self) => !In3D(self) && orig(self);
-    }
-
-    private static bool TrackNear(Player3D body)
-    {
-        if (body == null || MathF.Abs(body.Position.Z - World3D.HomeZ - 0.5f) > 3f)
-            return false;
-        int tx = (int)MathF.Floor(body.Position.X), ty = (int)MathF.Floor(-body.Position.Y);
-        for (int x = tx - 3; x <= tx + 3; x++)
-        for (int y = ty - 3; y <= ty + 2; y++)
-            if (Minecart3D.HasTrackAt(x, y))
-                return true;
-        return false;
     }
 }
 

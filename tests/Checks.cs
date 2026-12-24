@@ -86,6 +86,7 @@ public static class Checks
         ("mount-drill", MountChecks.Drill),
         ("mount-aim", MountChecks.Aim),
         ("mount-lifecycle", MountChecks.Lifecycle),
+        ("mount-by-track", MountChecks.ByTrack),
         ("old-man", TownChecks.OldMan),
         ("king-slime", KingSlimeChecks.Run),
         ("skeletron", SkeletronChecks.Run),

@@ -179,6 +179,7 @@ namespace Terrarium3D
             public readonly int[] HomeCell = new int[GridWidth * GridHeight]; // vanilla tile type + 1
             public readonly short[] HomeFrameY = new short[GridWidth * GridHeight];
             public Color Daylight;
+            public GrassTop3D.Look GrassLook;
             // Painted grass of a core column: its paint, top swatch and painted sheet.
             public readonly (byte Color, int Slot, Texture2D Sheet)[] Paint = new (byte, int, Texture2D)[GridWidth * GridHeight];
             public bool HoldingLight;
@@ -276,8 +277,9 @@ namespace Terrarium3D
             public bool Known, NoTexture;
             public Texture2D Texture;
             public int Width, Height;
-            public UVRect Rect, SideRect;
-            public int TopSlot; // grass: its swatch in the GrassTops atlas
+            public UVRect Rect;
+            public byte Occ;    // what a neighbour asks of it: hides faces (1), GrassTop3D's bits
+            public int TopSlot; // grass: its slot in the GrassTops atlas
         }
 
         private readonly List<Chunk> _visibleChunks = new();
@@ -1606,6 +1608,13 @@ namespace Terrarium3D
             if (GrassTop3D.IsGrass(type)) learned.Flags |= CellFlags.Grass;
             if (IsDistantClutter(type)) learned.Flags |= CellFlags.Clutter;
             if (type is TileID.Cobweb or TileID.Grate or TileID.GrateClosed) learned.Flags |= CellFlags.Cutout;
+            if ((learned.Flags & CellFlags.Occluder) != 0)
+                learned.Occ = (byte)CellFlags.Occluder;
+            // Grass runs along whatever is not solid and opaque: air, props, glass, webs.
+            if ((learned.Flags & (CellFlags.Occluder | CellFlags.Solid | CellFlags.Cutout))
+                == (CellFlags.Occluder | CellFlags.Solid) && Main.tileBlockLight[type])
+                learned.Occ |= (learned.Flags & CellFlags.Grass) != 0
+                    ? (byte)(GrassTop3D.Cover | GrassTop3D.Grassy) : GrassTop3D.Cover;
             bool drawn = type != TileID.MinecartTrack && (platform || !Main.tileSolidTop[type] && !furniture);
             if (drawn && type is TileID.Spikes or TileID.WoodenSpikes)
                 learned.Flags |= CellFlags.Spikes;
@@ -1621,13 +1630,9 @@ namespace Terrarium3D
                 learned.Texture = tex;
                 learned.Width = tex.Width;
                 learned.Height = tex.Height;
-                learned.Rect = learned.SideRect = ComputeTileRect(tex);
+                learned.Rect = ComputeTileRect(tex);
                 if ((learned.Flags & CellFlags.Grass) != 0)
-                {
                     learned.TopSlot = GrassTops.Slot(type, tex);
-                    if (tex.Width >= 34 && tex.Height >= 16)
-                        learned.SideRect = FrameUv(tex, new Rectangle(18, 2, 16, 14));
-                }
                 learned.Flags |= platform ? CellFlags.Platform : CellFlags.Cube;
             }
             if (known.Known)
@@ -1802,6 +1807,7 @@ namespace Terrarium3D
             mesh.Depth = depth;
             mesh.SealedTy = depth > 40 ? (int)Main.worldSurface + 4 : int.MaxValue;
             mesh.Daylight = SurfaceDaylight();
+            mesh.GrassLook = GrassTops.Style;
             if (!underground && chunk.Core.Top <= Main.worldSurface + SunReach)
                 ReadSunSteps(chunk.Core.X - SunReach, chunk.Core.Y - SunReach, SunWidth, SunHeight,
                     mesh.SunSteps, mesh.SunWater);
@@ -2130,7 +2136,7 @@ namespace Terrarium3D
             byte[] occ = mesh.Occluders;
             for (int tile = 0; tile < GridWidth * GridHeight; tile++)
                 for (int z = 0, from = tile * depth, to = tile * stepX + 1; z < depth; z++)
-                    occ[to + z] = (byte)(cells[grid[from + z]].Flags & CellFlags.Occluder);
+                    occ[to + z] = cells[grid[from + z]].Occ;
 
             bool lights = mesh.HoldingLight || mesh.PlacedLights.Count > 0;
             var grassTops = mesh.Bucket(Layer.GrassTop);
@@ -2197,7 +2203,7 @@ namespace Terrarium3D
                         // Sealed rock is solid out to the glass. Nothing inside can see
                         // its outermost faces, and they would block the diorama camera.
                         EmitVoxelFaces(bucket, tx, ty, z, info, lit, grassTops,
-                            paint == 0 ? info.TopSlot : mesh.Paint[tile].Slot, occ, i, stepX, stepY,
+                            paint == 0 ? info.TopSlot : mesh.Paint[tile].Slot, mesh.GrassLook, occ, i, stepX, stepY,
                             isSealed && z == 0, isSealed && z == depth - 1);
                     }
                 }
@@ -2768,7 +2774,7 @@ namespace Terrarium3D
 
         private static void EmitVoxelFaces(
             List<VertexPositionColorTexture> bucket, int tx, int ty, int z, in CellInfo info, Color tileLight,
-            List<VertexPositionColorTexture> grassTopVerts, int topSlot,
+            List<VertexPositionColorTexture> grassVerts, int slot, GrassTop3D.Look look,
             byte[] occ, int i, int stepX, int stepY, bool hideFront, bool hideBack)
         {
             float x0 = tx;
@@ -2792,51 +2798,57 @@ namespace Terrarium3D
             Color xSide = tileLight * 0.85f;
             Color zSide = tileLight * 0.66f;
             Color bottom = tileLight * 0.57f;
-            UVRect rect = info.Rect, sideRect = info.SideRect;
+            UVRect rect = info.Rect;
+            // Every face of grass comes from the grass atlas, its picture chosen by what
+            // is round it: n points out of the face, du and dv along its texture's u and v.
+            var faces = grass ? grassVerts : bucket;
+            UVRect Face(int n, int du, int dv)
+                => grass ? GrassTop3D.Face(look, occ, i, n, du, dv, slot, tx, ty, z) : rect;
 
             // The cell outside each face; its in-plane neighbours give the corner AO.
             // Terraria +ty is DOWN, so stepY leads to yBot.
             int up = i - stepY, down = i + stepY, front = i - 1, back = i + 1, west = i - stepX, east = i + stepX;
             // Top (+Y): E,F,G,H.
             if (occ[up] == 0)
-                EmitQuad(grass ? grassTopVerts : bucket, e, f, g, h,
+                EmitQuad(faces, e, f, g, h,
                     new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f),
-                    tileLight, grass ? GrassTop3D.Uv(topSlot, tx, ty, z) : rect, false,
+                    tileLight, grass && look == GrassTop3D.Look.Rim ? GrassTop3D.Uv(slot, tx, ty, z)
+                        : Face(-stepY, stepX, 1), false,
                     CornerAo(occ, up, -stepX, -1), CornerAo(occ, up, stepX, -1),
                     CornerAo(occ, up, stepX, 1), CornerAo(occ, up, -stepX, 1));
             // Bottom (-Y): D,C,B,A.
             if (occ[down] == 0)
-                EmitQuad(bucket, d, c, b, a,
+                EmitQuad(faces, d, c, b, a,
                     Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY,
-                    bottom, rect, false,
+                    bottom, Face(stepY, stepX, -1), false,
                     CornerAo(occ, down, -stepX, 1), CornerAo(occ, down, stepX, 1),
                     CornerAo(occ, down, stepX, -1), CornerAo(occ, down, -stepX, -1));
             // z = z0 (-Z): A,B,F,E.
             if (occ[front] == 0 && !hideFront)
-                EmitQuad(bucket, a, b, f, e,
+                EmitQuad(faces, a, b, f, e,
                     Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX,
-                    zSide, sideRect, occ[front + stepY] != 0,
+                    zSide, Face(-1, -stepX, stepY), occ[front + stepY] != 0,
                     CornerAo(occ, front, -stepX, stepY), CornerAo(occ, front, stepX, stepY),
                     CornerAo(occ, front, stepX, -stepY), CornerAo(occ, front, -stepX, -stepY));
             // z = z1 (+Z): D,H,G,C.
             if (occ[back] == 0 && !hideBack)
-                EmitQuad(bucket, d, h, g, c,
+                EmitQuad(faces, d, h, g, c,
                     new Vector2(0f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f),
-                    zSide, sideRect, occ[back + stepY] != 0,
+                    zSide, Face(1, stepX, stepY), occ[back + stepY] != 0,
                     CornerAo(occ, back, -stepX, stepY), CornerAo(occ, back, -stepX, -stepY),
                     CornerAo(occ, back, stepX, -stepY), CornerAo(occ, back, stepX, stepY));
             // West (-X): A,E,H,D.
             if (occ[west] == 0)
-                EmitQuad(bucket, a, e, h, d,
+                EmitQuad(faces, a, e, h, d,
                     new Vector2(0f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f),
-                    xSide, sideRect, occ[west + stepY] != 0,
+                    xSide, Face(-stepX, 1, stepY), occ[west + stepY] != 0,
                     CornerAo(occ, west, stepY, -1), CornerAo(occ, west, -stepY, -1),
                     CornerAo(occ, west, -stepY, 1), CornerAo(occ, west, stepY, 1));
             // East (+X): B,C,G,F.
             if (occ[east] == 0)
-                EmitQuad(bucket, b, c, g, f,
+                EmitQuad(faces, b, c, g, f,
                     Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX,
-                    xSide, sideRect, occ[east + stepY] != 0,
+                    xSide, Face(stepX, -1, stepY), occ[east + stepY] != 0,
                     CornerAo(occ, east, stepY, -1), CornerAo(occ, east, stepY, 1),
                     CornerAo(occ, east, -stepY, 1), CornerAo(occ, east, -stepY, -1));
         }
@@ -2846,7 +2858,7 @@ namespace Terrarium3D
         // dark; one -> slight; none -> full light.
         private static float CornerAo(byte[] occ, int outside, int u, int v)
         {
-            int s1 = occ[outside + u], s2 = occ[outside + v], c = occ[outside + u + v];
+            int s1 = occ[outside + u] & 1, s2 = occ[outside + v] & 1, c = occ[outside + u + v] & 1;
             int sum = s1 + s2 + c;
             return (s1 & s2) != 0 ? 0.68f : sum >= 2 ? 0.80f : sum == 1 ? 0.90f : 1f;
         }

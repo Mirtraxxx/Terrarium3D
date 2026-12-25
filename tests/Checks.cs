@@ -156,6 +156,7 @@ public static class Checks
         ("dungeon-entrance", DungeonEntranceChecks.Run),
         ("sky-islands", SkyIslandChecks.Run),
         ("ocean", OceanChecks.Run),
+        ("floating-hud", FloatingHudChecks.Run),
         ("first-person", FirstPersonChecks.Run),
         ("grapple", GrappleChecks.Run),
         ("tool-pickaxe", ToolChecks.Pickaxe),

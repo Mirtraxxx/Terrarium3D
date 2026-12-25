@@ -1050,6 +1050,10 @@ namespace Terrarium3D
             // "Terrarium3D: Scene" insertion, so vanilla UI runs as-is.
             if (!Active3D && !AutoBoss2D)
                 return;
+            if (Active3D && !Main.gameMenu)
+                foreach (GameInterfaceLayer layer in layers)
+                    if (FloatingHud3D.Marks2DWorld(layer.Name))
+                        layer.Active = false;
             // Hide Terraria's red cursor in 1st/3rd person gameplay; UI,
             // Diorama and 2D modes keep it automatically.
             if (Active3D && !DioramaMode && !Main.gameMenu && !IsUiOpen(Main.LocalPlayer))
@@ -1230,6 +1234,7 @@ namespace Terrarium3D
                 else
                     camEye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
                 Liquid3D.DrawUnderwaterOverlay(spriteBatch, Player, camEye);
+                FloatingHud3D.Draw(spriteBatch);
 
                 DrawCrosshairAndStatus(spriteBatch, _renderer?.SampleHandLight(Player) ?? Color.White);
                 Danger3D.DrawHud(spriteBatch);

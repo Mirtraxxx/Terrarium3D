@@ -14,8 +14,8 @@ namespace Terrarium3D;
 // the world ends at and rising into the biome's foothills. Scenery: nobody stands on it.
 internal sealed class Ridge3D : IDisposable
 {
-    internal const int PageWidth = 32, Deep = 144, Fine = 48; // Fine: beyond it blocks come in twos
-    private const int Span = 576, Around = 8, Wall = 24, Cliff = 280;
+    internal const int PageWidth = 32, Deep = 144, Fine = 48, Around = 72; // Fine: beyond it blocks come in twos
+    private const int Span = 576, Wall = 24, Cliff = 280;
     private const ushort None = ushort.MaxValue; // no ground found: dirt is type 0
 
     // One tile column where the world ends, at the front glass (0) and the back one (1).
@@ -81,6 +81,9 @@ internal sealed class Ridge3D : IDisposable
         var (ground, _, water, _, _) = HorizonGeometry3D.Snapshot.Probe(tx, depth);
         Column c = new() { Ground = sample.GroundY, Water = water, Main = sample.Primary, Other = sample.Secondary, Mix = sample.SecondaryWeight };
         bool ocean = water > 0 && World3D.IsOceanBand(tx, ground);
+        // Water goes on out there only if it reaches the glass.
+        if (water > 0 && Relief3D.Dry(tx, (int)water, 0, depth) && Relief3D.Dry(tx, (int)water, depth - 1, depth))
+            c.Water = 0;
         for (int side = 0; side < 2; side++)
         {
             int z = side == 0 ? 0 : depth - 1, round = Relief3D.GroundRow(tx, z, depth);
@@ -110,14 +113,19 @@ internal sealed class Ridge3D : IDisposable
         int rim = -c.Row(side);
         if (dz <= 0)
             return rim;
-        float mean = 0f;
-        int count = 0;
-        for (int k = Math.Max(0, at - Around); k <= Math.Min(columns.Length - 1, at + Around); k++, count++)
-            mean -= columns[k].Row(side);
-        mean = count == 0 ? rim : mean / count;
-        float land = MathHelper.Lerp(rim, mean, Math.Min(1f, dz / 10f));
-        land = MathHelper.Lerp(land, -c.Ground, MathHelper.SmoothStep(0f, 1f, Math.Min(1f, dz / 44f)));
-        float t = MathF.Pow(Math.Min(1f, dz / 142f), 0.82f), z = side == 0 ? -dz : depth + dz;
+        // Farther out the land is like that of columns to one side, and smoother: no cliff goes on in a straight line.
+        float z = side == 0 ? -dz : depth + dz, away = Math.Min(1f, dz / 30f);
+        int like = at + (int)MathF.Round(64f * away * (BiomeBackground3D.SmoothNoise(x * 0.022f, z * 0.045f, 421) - 0.5f));
+        int half = 4 + (int)(26f * away), step = 1 + half / 8, count = 0;
+        float mean = 0f, ground = 0f;
+        for (int k = like - half; k <= like + half; k += step, count++)
+        {
+            ref readonly Column near = ref columns[Math.Clamp(k, 0, columns.Length - 1)];
+            (mean, ground) = (mean - near.Row(side), ground - near.Ground);
+        }
+        float land = MathHelper.Lerp(rim, mean / count, Math.Min(1f, dz / 10f));
+        land = MathHelper.Lerp(land, ground / count, MathHelper.SmoothStep(0f, 1f, Math.Min(1f, dz / 44f)));
+        float t = MathF.Pow(Math.Min(1f, dz / 142f), 0.82f);
         float rise = BiomeBackground3D.RidgeProfile(c.Main, x, z, t);
         if (c.Mix > 0.02f)
             rise = MathHelper.Lerp(rise, BiomeBackground3D.RidgeProfile(c.Other, x, z, t), c.Mix);

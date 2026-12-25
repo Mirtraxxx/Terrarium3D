@@ -86,7 +86,7 @@ public static class RampChecks
     public static void BeyondTheGlass()
     {
         RendererChecks.Fresh();
-        int depth = World3D.Depth, left = 160, right = left + Ridge3D.PageWidth, pad = 8;
+        int depth = World3D.Depth, left = 160, right = left + Ridge3D.PageWidth, pad = Ridge3D.Around;
         using var ridge = new Ridge3D();
         var biomes = new BiomeBackground3D();
         var columns = Enumerable.Range(left - pad, right - left + 2 * pad).Select(x => ridge.Capture(x, depth, biomes)).ToArray();

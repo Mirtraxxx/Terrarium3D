@@ -626,6 +626,12 @@ public static class SkyIsland3D
         _keyMaxY = Main.maxTilesY; _keyDepth = World3D.Depth;
     }
 
+    internal static IReadOnlyList<Island> All()
+    {
+        EnsureBuilt();
+        return _islands;
+    }
+
     public static bool TryFind(int tx, int ty, out Island island)
     {
         EnsureBuilt();

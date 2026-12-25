@@ -234,6 +234,64 @@ internal static class ReliefChecks
         World3D.Reset();
     }
 
+    // From the user's screenshots: a patch of ice and a narrow pond in the 2D map were a straight
+    // stripe and a canal from glass to glass, and walls the 2D map has over the ground hung at the glass.
+    private static void Stripes()
+    {
+        const int Ice = 100, Pond = 170, Flowers = 130;
+        Build();
+        for (int x = Ice; x < Ice + 12; x++)
+            for (int y = Ground(x); y < Ground(x) + 30; y++) Set(x, y, TileID.IceBlock);
+        for (int x = Pond; x < Pond + 3; x++)
+            for (int y = Ground(x) - 2; y < 276; y++)
+            {
+                Dig(x, y);
+                if (y >= 268) { Tile t = Main.tile[x, y]; t.LiquidAmount = 255; }
+            }
+        for (int x = Flowers; x < Flowers + 20; x++)
+            for (int y = Ground(x) - 12; y < Ground(x); y++) Main.tile[x, y].WallType = WallID.FlowerUnsafe;
+        World3D.Reset();
+        Relief3D.SetShape(LandShape.Round);
+        int depth = World3D.Depth;
+        for (int x = Ice; x < Ice + 12; x++)
+        {
+            int iced = Enumerable.Range(0, depth).Count(z => World3D.TryGetTileType(x, Top(x, z), z, out ushort type) && type == TileID.IceBlock);
+            Checks.Assert(iced > 0 && iced < depth * 3 / 4, $"ice runs straight across {iced} of {depth} layers at {x}");
+        }
+        for (int x = Pond; x < Pond + 3; x++)
+        {
+            int wet = Enumerable.Range(0, depth).Count(z => Liquid3D.TryGetFill(x, 270, z, out _, out _));
+            Checks.Assert(wet > 0 && wet < depth / 2, $"the pond is a canal across {wet} of {depth} layers");
+        }
+        foreach (int z in new[] { 0, depth - 1 })
+            for (int x = Flowers; x < Flowers + 20; x++)
+                Checks.Assert(Relief3D.Uncovered(x, Ground(x) - 9, z, depth), $"a sheet of wall hangs over the ground at the glass at {x}");
+        Relief3D.SetShape(LandShape.Stretched);
+        World3D.Reset();
+    }
+
+    // An island low over a hill was pushed aside with the hill's slice, and only a thin cut of its house was left.
+    private static void LowIsland()
+    {
+        Build();
+        Relief3D.SetShape(LandShape.Round);
+        int middle = Enumerable.Range(Hill - 60, 120).MaxBy(x => Math.Abs(World3D.Home(x, Ground(x) - 1) - World3D.HomeZ));
+        Checks.Assert(Math.Abs(World3D.Home(middle, Ground(middle) - 1) - World3D.HomeZ) > 12, "the hill is in the middle");
+        int top = Enumerable.Range(middle - 20, 41).Min(Ground) - 26;
+        for (int x = middle - 20; x <= middle + 20; x++)
+        {
+            int thick = (int)Math.Round(11 * Math.Sqrt(Math.Max(0, 1 - Math.Pow((x - middle) / 20.0, 2))));
+            for (int y = top; y <= top + thick; y++) Set(x, y, y == top ? TileID.Grass : y < top + thick - 2 ? TileID.Dirt : TileID.Cloud);
+        }
+        World3D.Reset();
+        Checks.Assert(SkyIsland3D.TryFind(middle, top, out var island), "no island found");
+        for (int x = island.X0; x < island.X0 + island.W; x++)
+            for (int y = island.Y0; y < island.Y0 + island.H; y++)
+                Checks.Assert(World3D.Home(x, y) == World3D.HomeZ, $"the island is {World3D.Home(x, y) - World3D.HomeZ} layers off at {x},{y}");
+        Relief3D.SetShape(LandShape.Stretched);
+        World3D.Reset();
+    }
+
     // A Living Tree of vanilla's own making, off the middle: in the way, but not a wall.
     // The user's jungle shelf: land 100 wide over a gap, held up by nothing but a wall, with pools on it.
     internal const int Shelf = 290;
@@ -427,6 +485,8 @@ internal static class ReliefChecks
             Spread();
             Shelves();
             Tree();
+            Stripes();
+            LowIsland();
 
             Build(8400);
             Natural3D.Ensure();

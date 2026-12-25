@@ -130,9 +130,9 @@ internal static class Relief3D
         return away >= 2 && p.Claims(tx, away) ? p.Top[tx * depth + z] : -1;
     }
 
-    // Whether the round land left a voxel of the 2D map's ground in the open.
+    // Whether a cell of a cave in the 2D map is in the open air on this layer.
     internal static bool Uncovered(int tx, int ty, int z, int depth)
-        => ty < GroundRow(tx, z, depth) && ty >= Natural3D.GroundTop(tx);
+        => ty < GroundRow(tx, z, depth) && Main.tile[tx, ty].WallType == Natural3D.At(tx, ty).WallType;
 
     // ---- where in the depth ----
 
@@ -153,7 +153,7 @@ internal static class Relief3D
         int most = p.Drift[tx];
         if (most == 0)
             return 0;
-        float share = Math.Min((p.Surface - Widen - ty) / (float)Sink, (ty - p.High[tx]) / (float)Rise);
+        float share = Math.Min((p.Surface - Widen - ty) / (float)Sink, (ty - p.High[tx]) / (float)Math.Clamp(p.Land[tx] - 2 - p.High[tx], 1, Rise));
         return share >= 1f ? most : share <= 0f ? 0 : (int)MathF.Round(most * Smooth(share));
     }
 
@@ -172,6 +172,10 @@ internal static class Relief3D
         int[] land = p.Land;
         for (int x = 0; x < width; x++)
             p.High[x] = (short)(land[x] - Above);
+        // Sky islands are round about the middle, however low they float.
+        foreach (var island in SkyIsland3D.All())
+            for (int x = Math.Max(0, island.X0); x < Math.Min(width, island.X0 + island.W); x++)
+                p.High[x] = (short)Math.Max(p.High[x], Math.Min(island.Y0 + island.H + 1, land[x] - 3));
         if (Shape != LandShape.Round)
             return;
         int[] floor = Slide(Slide(land, HillHalf, highest: false), HillHalf, highest: true);

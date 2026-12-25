@@ -10,12 +10,14 @@ namespace Terrarium3D;
 // type + 1 for solids, -(type + 1) for platforms and zero for air.
 internal sealed class DungeonEntrance3D
 {
-    private const string Key = "dungeonEntrance3";
+    private const string Key = "dungeonEntrance4";
     private const int Radius = 96, Width = Radius * 2 + 1;
     private static DungeonEntrance3D current;
     private static bool scanned;
     private readonly int center, floor, surface, top, brick, left, right, gate, facing, keepDeck, porchDeck;
     private readonly int[] cells, profile;
+    private readonly int[] decks; // per column: the row of its roof between the merlons
+    private readonly int highest;
     private const int Apron = 5;
     private const int Connected = 1 << 20;
     private const int Stride = 7; // roof, ceiling, ground, topsoil, subsoil, step, pillar
@@ -35,6 +37,26 @@ internal sealed class DungeonEntrance3D
         porchDeck = header[9];
         this.cells = cells;
         this.profile = profile;
+        // Merlons and turrets stand a few rows over the roof they are on. What stands higher has a roof of its own.
+        decks = new int[Width];
+        highest = keepDeck;
+        int Roof(int i) => profile[Math.Clamp(i, left - center + Radius, right - center + Radius) * Stride];
+        for (int i = left - center + Radius; i <= right - center + Radius; i++)
+        {
+            int Around(int reach)
+            {
+                int before = 0, after = 0;
+                for (int d = 0; d <= reach; d++)
+                    (before, after) = (Math.Max(before, Roof(i - d)), Math.Max(after, Roof(i + d)));
+                return Math.Min(before, after);
+            }
+            int roof = Around(8);
+            if (roof - Roof(i) > 6)
+                roof = Around(3);
+            bool keep = (i - Radius + center - gate) * facing <= 0;
+            decks[i] = Math.Min(roof, keep ? keepDeck : porchDeck);
+            highest = Math.Min(highest, decks[i]);
+        }
     }
 
     internal static void Reset()
@@ -130,8 +152,15 @@ internal sealed class DungeonEntrance3D
             return end;
         }
         int roofLeft = lo, roofRight = hi;
-        while (lo > cx - Radius && Step(lo - 1) < end) lo--;
-        while (hi < cx + Radius && Step(hi + 1) < end) hi++;
+        // Steps under the ground are none: the land over them stays.
+        bool Buried(int x)
+        {
+            for (int y = Math.Max(start, f - 24); y < Step(x); y++)
+                if (Source(Natural3D.At(x, y)) > 0 && !Brick(Natural3D.At(x, y).TileType)) return true;
+            return false;
+        }
+        while (lo > cx - Radius && Step(lo - 1) < end && !Buried(lo - 1)) lo--;
+        while (hi < cx + Radius && Step(hi + 1) < end && !Buried(hi + 1)) hi++;
 
         // The long uninterrupted run of wall or solid masonry is the keep.
         // Short wall strips separated by clear bays are the actual supports.
@@ -230,7 +259,7 @@ internal sealed class DungeonEntrance3D
         if (roof >= d.floor) return default;
         int along = (x - d.gate) * d.facing;
         int end = d.facing > 0 ? x - d.left : d.right - x;
-        int deck = along <= 0 ? d.keepDeck : d.porchDeck;
+        int deck = d.decks[x - d.center + Radius];
         bool tower = along <= 0 ? end < 7 || along > -7 : deck - roof >= 3;
         return (roof, deck, depth / 2 - (along > 0 ? 9 : tower ? 4 : 5), tower ? 6 : 1, (ushort)(d.brick - 1));
     }
@@ -257,7 +286,7 @@ internal sealed class DungeonEntrance3D
         // Organic rim hills sample nearby masonry. Own the air over the
         // parapets too, or those samples can leave dirt suspended above them.
         if (!member && (x < d.left - Apron || x > d.right + Apron ||
-            y < Math.Min(d.keepDeck - 12, d.profile[k + 2]) ||
+            y < Math.Min(d.highest - 12, d.profile[k + 2]) ||
             y > Math.Max(d.floor + 16, d.profile[k + 2]))) return default;
         return new Column(d, x, y, k, member ? raw - Connected : raw, member, depth);
     }
@@ -308,7 +337,7 @@ internal sealed class DungeonEntrance3D
             int end = d.facing > 0 ? x - d.left : d.right - x;
             // Project square bastions and narrow piers beyond the curtain wall.
             bool bastion = keep && (end < 7 || along > -7);
-            bool pier = keep && (end % 10 < 2 || y - d.keepDeck is 6 or 7 || h <= 2);
+            bool pier = keep && (end % 10 < 2 || y - d.decks[k / Stride] is 6 or 7 || h <= 2);
             int edge = keep ? keepHalf + (bastion || pier ? 1 : 0) : keepHalf - 4;
             int ground = p[k + 2], roof = p[k], ceiling = p[k + 1];
             int level = roof < d.floor ? d.floor : p[k + 5];
@@ -329,7 +358,7 @@ internal sealed class DungeonEntrance3D
 
             // Preserve the vanilla skyline on the parapets. Recess the deck
             // between them so the tall end turrets stand at the corners.
-            int deck = keep ? d.keepDeck : d.porchDeck;
+            int deck = d.decks[k / Stride];
             bool corner = keep ? bastion : deck - roof >= 3;
             int lip = corner ? 6 : 1;
             if (y < deck)

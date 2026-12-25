@@ -102,6 +102,32 @@ public static class DungeonEntranceChecks
 
         CheckDoor();
 
+        // From the user's screenshots: a tower much higher than the keep was hollow, with the keep's roof
+        // as its floor; and stairs that go on under the land had all the land over them dug away.
+        Build();
+        for (int dx = -46; dx <= -32; dx++)
+            for (int h = 31; h <= 55; h++)
+            {
+                SyntheticWorld.Wall(X + dx, F - h, WallID.BlueDungeonUnsafe);
+                if (h >= 52 || dx is < -43 or > -35) SyntheticWorld.Set(X + dx, F - h, TileID.BlueDungeonBrick);
+            }
+        World3D.Reset();
+        foreach (int z in new[] { -30, -15, 15, 30 })
+            for (int h = 53; h <= 55; h++)
+                Checks.Assert(Solid(-39, h, z), $"the high tower has no roof at height {h}, layer {z}");
+
+        Build();
+        for (int dx = 22; dx <= 60; dx++)
+        {
+            int stair = Math.Min(dx - 21, 30);
+            for (int h = 0; h >= -40; h--)
+                SyntheticWorld.Set(X + dx, F - h, h <= -stair && h > -stair - 5 ? TileID.BlueDungeonBrick : TileID.Dirt);
+        }
+        World3D.Reset();
+        for (int dx = 24; dx <= 60; dx++)
+            for (int z = -40; z <= 40; z++)
+                Checks.Assert(Solid(dx, 0, z), $"the land over buried stairs is gone at {dx}, layer {z}");
+
         // One detached dungeon brick cannot claim the surrounding terrain.
         Main.dungeonX = X + 85;
         SyntheticWorld.Set(Main.dungeonX, F, TileID.BlueDungeonBrick);
@@ -165,7 +191,7 @@ public static class DungeonEntranceChecks
         var before = Bulk();
         var tag = new TagCompound();
         DungeonEntrance3D.Save(tag);
-        Checks.Assert(tag.ContainsKey("dungeonEntrance3"), "missing snapshot");
+        Checks.Assert(tag.ContainsKey("dungeonEntrance4"), "missing snapshot");
         World3D.ExportOverrides(out var xs, out var ys, out var zs, out var vals);
         World3D.Reset();
         DungeonEntrance3D.Load(tag);

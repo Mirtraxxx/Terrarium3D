@@ -141,7 +141,7 @@ namespace Terrarium3D
         // lower step than the level one: looking down at the edge is how a row is laid.
         internal static bool FindPlatformCell(Vector3 eye, Vector3 dir, float reach, Player3D body, out Point3 cell)
         {
-            const float StairUpSin = 0.42f;    // 25 deg up: a glance upwards keeps the row level
+            const float StairUpSin = 0.30f;    // ~17.5 deg up
             const float PlatSnapReach = 2.5f;
             cell = default;
 

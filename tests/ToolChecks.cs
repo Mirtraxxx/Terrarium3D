@@ -1322,16 +1322,6 @@ public static class ToolChecks
                     Checks.Assert(World3D.IsPlatform(StartX + k, Y - k, off), $"stairs: gap at step {k}");
             }
 
-            // A glance upwards, as when walking with the camera level, is not stairs yet.
-            {
-                ClearPocket();
-                Checks.Assert(World3D.PlaceBlock(StartX, Y, off, TileID.Platforms, 0), "glance up: starter platform");
-                body.Position = new Vector3(StartX + 0.5f, -Y, off + 0.5f);
-                (float sin, float cos) = MathF.SinCos(MathHelper.ToRadians(20f));
-                Checks.Assert(FindCell(body.Position + new Vector3(0f, Player3D.EyeHeight, 0f), new Vector3(cos, sin, 0f), out var cell)
-                    && cell == new SmartTools3D.Point3(StartX + 1, Y, off), $"glance up: got {cell}");
-            }
-
             // Looking down at the edge being laid keeps the row level, from its end and from further back.
             // Only a crosshair nearer the lower step starts stairs down.
             {

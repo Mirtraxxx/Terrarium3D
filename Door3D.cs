@@ -190,6 +190,27 @@ public static class Door3D
         return best != null;
     }
 
+    public static bool TryRayHit(Vector3 eye, Vector3 dirNorm, float maxDist,
+        out DoorRecord best, out float bestT)
+    {
+        best = null;
+        bestT = maxDist;
+        if (Placed.Count == 0)
+            return false;
+        foreach (DoorRecord d in Placed.Values)
+        {
+            if (!IsAlive(d))
+                continue;
+            Vector3 min = new(d.Tx, -(d.TopY + d.Height), d.Z);
+            Vector3 max = new(d.Tx + 1f, -d.TopY, d.Z + 1f);
+            if (!Interact3D.RayIntersectsBox(eye, dirNorm, min, max, out float tEnter) || tEnter > bestT)
+                continue;
+            best = d;
+            bestT = tEnter;
+        }
+        return best != null;
+    }
+
     public static bool Toggle(int tx, int ty, int z, int direction = 1)
     {
         if (!TryFindAt(tx, ty, z, out DoorRecord d))

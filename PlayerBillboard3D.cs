@@ -193,6 +193,7 @@ internal static class PlayerBillboard3D
         private readonly float head = p.headRotation, rotation = p.itemRotation;
         private readonly Vector2 velocity = p.velocity, location = p.itemLocation;
         private readonly Rectangle legs = p.legFrame, body = p.bodyFrame;
+        private readonly bool cart = p.mount is { Active: true, Cart: true };
         private readonly double legCounter = p.legFrameCounter, bodyCounter = p.bodyFrameCounter;
 
         internal void Begin(Player3D model, int facing, bool riding, bool blocked)
@@ -200,6 +201,8 @@ internal static class PlayerBillboard3D
             Pose(p, model, facing, riding, blocked);
             Capturing = p;
             Main.gameMenu = true;
+            if (cart) // Renderer3D draws the cart and CartWorld seats the rider: vanilla's seat would lift it twice
+                p.mount._active = false;
         }
 
         public void Dispose()
@@ -208,6 +211,8 @@ internal static class PlayerBillboard3D
             Mount.currentShader = shader;
             Capturing = null;
             HideItem = false;
+            if (cart)
+                p.mount._active = true;
             p.direction = direction;
             p.velocity = velocity;
             p.headRotation = head;

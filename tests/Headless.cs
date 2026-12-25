@@ -33,6 +33,15 @@ public static class Headless
             Main.liquidBuffer[i] = new LiquidBuffer();
         for (int i = 0; i < Main.item.Length; i++)
             Main.item[i] = new Item();
+        for (int i = 0; i < Main.dust.Length; i++)
+            Main.dust[i] = new Dust();
+        Main.player[0] ??= new Player();
+        Main.recipe[0] ??= (Recipe)typeof(Recipe).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)[0]
+            .Invoke(new object[] { null });
+        var tileLoader = typeof(Main).Assembly.GetType("Terraria.ModLoader.TileLoader");
+        var hookRc = tileLoader?.GetField("HookRightClick", Any);
+        if (hookRc != null && hookRc.GetValue(null) == null)
+            hookRc.SetValue(null, Array.CreateInstance(hookRc.FieldType.GetElementType(), 0));
 
         // The real KillTile / PlaceTile need loaded mod hooks, items and dust.
         // Replace them with the only part the voxel rules can see.

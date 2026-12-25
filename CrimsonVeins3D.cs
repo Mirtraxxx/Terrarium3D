@@ -35,7 +35,7 @@ internal static class CrimsonVeins3D
     private const byte FlagThroat = 8;    // solid dirt/stone/clay lining the entrance throat
     private const byte FlagOuterZero = 16;// column above the surface fade where TryOuterRock stops
 
-    private sealed class Region
+    internal sealed class Region
     {
         public Rectangle Box;             // voxel-shaping box
         public Rectangle DriftBox;        // larger box where Home drifts smoothly to/from 0
@@ -113,44 +113,68 @@ internal static class CrimsonVeins3D
         return 0;
     }
 
-    // What the underground Crimson has at (tx, ty, z): a tile type, Air, or NoClaim.
-    internal static int At(int tx, int ty, int z, int depth, int surface, int home)
+    internal static bool OverlapsBox(int x0, int y0, int x1, int y1, int depth, int surface, int underworld)
     {
-        if (depth < 60 || Relief3D.Shape == LandShape.Stretched || z == home)
-            return NoClaim;
-        int underworld = World3D.UnderworldY;
-        if (ty >= underworld - 10)
-            return NoClaim;
-
+        if (depth < 60 || Relief3D.Shape == LandShape.Stretched || y0 >= underworld - 10)
+            return false;
         Index idx = Ensure(depth, surface, underworld);
-        if (ty < idx.MinY || ty >= idx.MaxY || idx.Strips == null || !idx.Strips.TryGetValue(tx / Strip, out Region[] list))
-            return NoClaim;
-
-        bool inSurfaceBand = ty < surface + 2;
-        for (int r = 0; r < list.Length; r++)
+        if (y1 <= idx.MinY || y0 >= idx.MaxY || idx.Regions.Count == 0)
+            return false;
+        for (int i = 0; i < idx.Regions.Count; i++)
         {
-            Region reg = list[r];
-            if (!reg.Box.Contains(tx, ty))
-                continue;
-            int lx = tx - reg.Box.X;
-            int i = (ty - reg.Box.Y) * reg.Box.Width + lx;
+            Rectangle b = idx.Regions[i].Box;
+            if (x1 > b.Left && x0 < b.Right && y1 > b.Top && y0 < b.Bottom)
+                return true;
+        }
+        return false;
+    }
+
+    internal static bool OverlapsDriftBox(int x0, int y0, int x1, int y1, int depth, int surface, int underworld)
+    {
+        if (depth < 60 || Relief3D.Shape != LandShape.Round || y0 >= underworld - 24)
+            return false;
+        Index idx = Ensure(depth, surface, underworld);
+        for (int i = 0; i < idx.Regions.Count; i++)
+        {
+            Rectangle b = idx.Regions[i].DriftBox;
+            if (x1 > b.Left && x0 < b.Right && y1 > b.Top && y0 < b.Bottom)
+                return true;
+        }
+        return false;
+    }
+
+    internal readonly struct ColumnView
+    {
+        private readonly Region _atReg, _outerReg;
+        private readonly int _atLx, _atIdx, _outerIdx;
+        public readonly bool HasAt, HasOuter;
+
+        internal ColumnView(Region atReg, int atLx, int atIdx, Region outerReg, int outerIdx)
+        {
+            _atReg = atReg; _atLx = atLx; _atIdx = atIdx;
+            _outerReg = outerReg; _outerIdx = outerIdx;
+            HasAt = atReg != null;
+            HasOuter = outerReg != null;
+        }
+
+        public int At(int ty, int z, int depth, int surface, int home, in NaturalTile t)
+        {
+            if (_atReg == null || z == home)
+                return NoClaim;
+            Region reg = _atReg;
+            int i = _atIdx;
             byte f = reg.Flags[i];
             int sLo = reg.SkinLo[i], sHi = reg.SkinHi[i];
-            if ((f & (FlagCavity | FlagHeartPod | FlagRim | FlagThroat)) == 0 && sLo > sHi)
-                continue;
-
+            bool inSurfaceBand = ty < surface + 2;
             // Above the rounded hillside surface on this layer, leave sky air to Relief3D.
             if (inSurfaceBand && reg.GroundRows != null)
             {
-                int groundRow = reg.GroundRows[lx * depth + z];
+                int groundRow = reg.GroundRows[_atLx * depth + z];
                 if (groundRow >= 0 && ty < groundRow)
                     return NoClaim;
             }
-
-            NaturalTile t = Natural3D.At(tx, ty);
             if (IsProtected(t))
                 return NoClaim;
-
             if ((f & FlagCavity) != 0)
             {
                 if (z >= reg.AirLo[i] && z <= reg.AirHi[i])
@@ -169,9 +193,8 @@ internal static class CrimsonVeins3D
                     return inSurfaceBand ? NoClaim : reg.Host[i];
                 return NoClaim;
             }
-            bool solid = IsSolid(t);
             // Non-Crimson caves crossing the Crimson stay completely as they are.
-            if (!solid)
+            if (!IsSolid(t))
                 return NoClaim;
             // Inside the upper mouth throat, line bare dirt/stone/clay walls with crimstone.
             if ((f & FlagThroat) != 0 && z >= sLo && z <= sHi)
@@ -188,7 +211,55 @@ internal static class CrimsonVeins3D
                 return TileID.Crimstone;
             return NoClaim;
         }
-        return NoClaim;
+
+        public bool TryOuterRock(int z, int home, out ushort rock)
+        {
+            rock = 0;
+            if (_outerReg == null || z == home)
+                return false;
+            Region reg = _outerReg;
+            int i = _outerIdx;
+            if ((reg.Flags[i] & FlagOuterZero) != 0 || (z >= reg.SkinLo[i] && z <= reg.SkinHi[i]))
+                return false;
+            rock = reg.Host[i];
+            return true;
+        }
+    }
+
+    internal static ColumnView GetColumn(int tx, int ty, int depth, int surface, int underworld)
+    {
+        if (depth < 60 || Relief3D.Shape == LandShape.Stretched || ty >= underworld - 10)
+            return default;
+        Index idx = Ensure(depth, surface, underworld);
+        if (ty < idx.MinY || ty >= idx.MaxY || idx.Strips == null || !idx.Strips.TryGetValue(tx / Strip, out Region[] list))
+            return default;
+        Region atReg = null, outerReg = null;
+        int atLx = 0, atIdx = 0, outerIdx = 0;
+        for (int r = 0; r < list.Length; r++)
+        {
+            Region reg = list[r];
+            if (!reg.Box.Contains(tx, ty))
+                continue;
+            int lx = tx - reg.Box.X;
+            int i = (ty - reg.Box.Y) * reg.Box.Width + lx;
+            if (outerReg == null) { outerReg = reg; outerIdx = i; }
+            if (atReg == null && ((reg.Flags[i] & (FlagCavity | FlagHeartPod | FlagRim | FlagThroat)) != 0 || reg.SkinLo[i] <= reg.SkinHi[i]))
+            {
+                atReg = reg; atLx = lx; atIdx = i;
+            }
+            if (atReg != null && outerReg != null)
+                break;
+        }
+        return new ColumnView(atReg, atLx, atIdx, outerReg, outerIdx);
+    }
+
+    // What the underground Crimson has at (tx, ty, z): a tile type, Air, or NoClaim.
+    internal static int At(int tx, int ty, int z, int depth, int surface, int home)
+    {
+        if (z == home)
+            return NoClaim;
+        ColumnView col = GetColumn(tx, ty, depth, surface, World3D.UnderworldY);
+        return col.HasAt ? col.At(ty, z, depth, surface, home, Natural3D.At(tx, ty)) : NoClaim;
     }
 
     // If a neighboring non-Crimson cave or CaveDepth3D copied Crimstone from the 2D
@@ -196,28 +267,10 @@ internal static class CrimsonVeins3D
     internal static bool TryOuterRock(int tx, int ty, int z, int depth, int surface, int home, out ushort rock)
     {
         rock = 0;
-        if (depth < 60 || Relief3D.Shape == LandShape.Stretched || z == home)
+        if (z == home)
             return false;
-        int underworld = World3D.UnderworldY;
-        if (ty >= underworld - 10)
-            return false;
-        Index idx = Ensure(depth, surface, underworld);
-        if (ty < idx.MinY || ty >= idx.MaxY || idx.Strips == null || !idx.Strips.TryGetValue(tx / Strip, out Region[] list))
-            return false;
-        for (int r = 0; r < list.Length; r++)
-        {
-            Region reg = list[r];
-            if (!reg.Box.Contains(tx, ty))
-                continue;
-            int i = (ty - reg.Box.Y) * reg.Box.Width + (tx - reg.Box.X);
-            if ((reg.Flags[i] & FlagOuterZero) != 0)
-                return false;
-            if (z >= reg.SkinLo[i] && z <= reg.SkinHi[i])
-                return false;
-            rock = reg.Host[i];
-            return true;
-        }
-        return false;
+        ColumnView col = GetColumn(tx, ty, depth, surface, World3D.UnderworldY);
+        return col.HasOuter && col.TryOuterRock(z, home, out rock);
     }
 
     // For tests and tools: returns info about all detected underground Crimsons.

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Threading;
 using Terraria;
 using Terraria.Audio;
 using Terraria.ID;
@@ -199,14 +200,9 @@ public static class World3D
         return false;
     }
 
-    // One-slot (tx, ty) cache for the sky-island horizontal span, so repeated
-    // single-voxel calls on one column scan it once.
-    private static int lastSkyTx = int.MinValue;
-    private static int lastSkyTy = int.MinValue;
-    private static float lastSkyMidX;
-    private static float lastSkyHalfW;
-    private static bool lastSkyIsSmallCloud;
-    private static bool lastSkyHasFeature;
+    // One-slot per-thread (tx, ty) cache for the sky-island horizontal span.
+    private static int _skySpanEpoch = 1;
+    [ThreadStatic] private static (int Epoch, int Tx, int Ty, float MidX, float HalfW, bool SmallCloud, bool HasFeature) _skySpan;
 
     // While FillVoxels runs, neighbouring columns share these answers:
     // 0 unknown, 1 no, 2 yes, for x in [_skyMemoX, _skyMemoX + _skyMemoW).
@@ -218,9 +214,13 @@ public static class World3D
         int mx = x - _skyMemoX, my = ty - _skyMemoY;
         if ((uint)mx >= (uint)_skyMemoW || (uint)my >= (uint)_skyMemoH)
             return ScanSkyColumn(x, ty);
-        ref byte memo = ref _skyMemo[my * _skyMemoW + mx];
+        int idx = my * _skyMemoW + mx;
+        byte memo = Volatile.Read(ref _skyMemo[idx]);
         if (memo == 0)
+        {
             memo = ScanSkyColumn(x, ty) ? (byte)2 : (byte)1;
+            Volatile.Write(ref _skyMemo[idx], memo);
+        }
         return memo == 2;
     }
 
@@ -239,12 +239,13 @@ public static class World3D
     private static void ComputeSkySpan(int tx, int ty,
         out float midX, out float halfW, out bool isSmallCloud, out bool hasFeature)
     {
-        if (tx == lastSkyTx && ty == lastSkyTy)
+        int epoch = Volatile.Read(ref _skySpanEpoch);
+        if (_skySpan.Epoch == epoch && _skySpan.Tx == tx && _skySpan.Ty == ty)
         {
-            midX = lastSkyMidX;
-            halfW = lastSkyHalfW;
-            isSmallCloud = lastSkyIsSmallCloud;
-            hasFeature = lastSkyHasFeature;
+            midX = _skySpan.MidX;
+            halfW = _skySpan.HalfW;
+            isSmallCloud = _skySpan.SmallCloud;
+            hasFeature = _skySpan.HasFeature;
             return;
         }
         int xL = tx;
@@ -301,12 +302,7 @@ public static class World3D
                 }
             }
         }
-        lastSkyTx = tx;
-        lastSkyTy = ty;
-        lastSkyMidX = midX;
-        lastSkyHalfW = halfW;
-        lastSkyIsSmallCloud = isSmallCloud;
-        lastSkyHasFeature = hasFeature;
+        _skySpan = (epoch, tx, ty, midX, halfW, isSmallCloud, hasFeature);
     }
 
     // Surface valley rim: smooth hill rising toward the z edges when Depth >= 60.
@@ -468,10 +464,10 @@ public static class World3D
             return true;
         // ±4 cross scan for nearest non-structural solid natural terrain.
         for (int d = 1; d <= 4; d++)
-        {
-            (int nx, int ny)[] cross = { (tx + d, ty), (tx - d, ty), (tx, ty + d), (tx, ty - d) };
-            foreach ((int nx, int ny) in cross)
+            for (int dir = 0; dir < 4; dir++)
             {
+                int nx = tx + (dir == 0 ? d : dir == 1 ? -d : 0);
+                int ny = ty + (dir == 2 ? d : dir == 3 ? -d : 0);
                 if (nx < 0 || nx >= Main.maxTilesX || ny < 0 || ny >= Main.maxTilesY)
                     continue;
                 NaturalTile n = Natural3D.At(nx, ny);
@@ -488,7 +484,6 @@ public static class World3D
                     return true;
                 }
             }
-        }
         if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
             return false;
         switch (Natural3D.At(tx, ty).WallType)
@@ -714,7 +709,7 @@ public static class World3D
     private static void RecordRegion(EditRegion region)
     {
         if (!region.OverrideOnly)
-            lastSkyTx = int.MinValue;
+            Interlocked.Increment(ref _skySpanEpoch);
         Version++;
         if (!region.Background && !region.OverrideOnly)
             UrgentVersion++;
@@ -730,7 +725,7 @@ public static class World3D
 
     private static void RecordWorldChange()
     {
-        lastSkyTx = int.MinValue;
+        Interlocked.Increment(ref _skySpanEpoch);
         LastEditSingleTile = false;
         Version++;
         UrgentVersion++;
@@ -753,6 +748,10 @@ public static class World3D
         RecordRegion(new EditRegion(tx, ty, tx, ty, OverrideOnly: true, OverrideZ: z, OverrideValue: value));
     }
 
+    private readonly record struct BoxContext(
+        bool HasRimRaise, bool HasSkyIsland, bool HasHive, bool HasCrimson,
+        bool HasLivingTree, bool HasRelief, bool HasDrift, Relief3D.Plan ReliefPlan);
+
     // Fills cells[((ty - minTy) * width + (tx - minTx)) * Depth + z] with
     // 0 for empty, else type + 1, where type is what TryGetTileType returns,
     // falling back to TryGetPlatformType. Out-of-world cells are 0.
@@ -768,60 +767,81 @@ public static class World3D
         if (x0 >= x1 || y0 >= y1)
             return;
 
-        // Values that depend only on (tx, z), shared by every row.
+        Natural3D.Ensure();
+
+        // Values that depend only on (tx, z), shared by every row, computed only when reachable.
         int slots = width * depth;
-        if (_raise.Length < slots)
-        {
-            _raise = new int[slots];
+        bool hasRimRaise = depth >= 60 && Relief3D.Shape == LandShape.Stretched;
+        if (_mound.Length < slots)
             _mound = new float[slots];
-            _oceanDelta = new int[slots];
-        }
-        for (int tx = x0; tx < x1; tx++)
+        if (_moundReady.Length < width)
+            _moundReady = new bool[width];
+        Array.Clear(_moundReady, 0, width);
+
+        if (hasRimRaise)
         {
-            int rowBase = (tx - minTx) * depth;
-            for (int z = 0; z < depth; z++)
+            if (_raise.Length < slots)
+                _raise = new int[slots];
+            int rimLo = Math.Min(10, depth), rimHi = Math.Max(rimLo, depth - 10);
+            for (int tx = x0; tx < x1; tx++)
             {
-                _raise[rowBase + z] = ValleyRimRaise(depth, tx, z);
-                _mound[rowBase + z] = float.NaN;
-                _oceanDelta[rowBase + z] = OceanDeltaValue(tx, z, depth / 2);
+                int rowBase = (tx - minTx) * depth;
+                for (int z = 0; z < rimLo; z++) _raise[rowBase + z] = ValleyRimRaise(depth, tx, z);
+                for (int z = rimHi; z < depth; z++) _raise[rowBase + z] = ValleyRimRaise(depth, tx, z);
             }
         }
 
-        int memoW = x1 - x0 + 2 * SkyInfluenceX, memoH = y1 - y0;
-        if (_skyMemo.Length < memoW * memoH)
-            _skyMemo = new byte[memoW * memoH];
-        Array.Clear(_skyMemo, 0, memoW * memoH);
-        _skyMemoX = x0 - SkyInfluenceX;
-        _skyMemoY = y0;
-        _skyMemoW = memoW;
-        _skyMemoH = memoH;
+        int beach = Math.Min(380, Main.maxTilesX / 6);
+        bool hasOceanBand = depth >= 60 && e.Organic && y0 < e.RockLayer && y1 > 40
+            && (x0 < beach || x1 > Main.maxTilesX - beach);
+        if (hasOceanBand)
+        {
+            if (_oceanDelta.Length < slots)
+                _oceanDelta = new int[slots];
+            for (int tx = x0; tx < x1; tx++)
+            {
+                if (tx >= beach && tx < Main.maxTilesX - beach)
+                    continue;
+                int rowBase = (tx - minTx) * depth;
+                for (int z = 0; z < depth; z++)
+                    _oceanDelta[rowBase + z] = OceanDeltaValue(tx, z, depth / 2);
+            }
+        }
+
+        // Pre-build every lazy index on the main thread before filling columns.
+        bool hasEntrance = DungeonEntrance3D.OverlapsBox(x0, y0, x1, y1, depth);
+        bool hasSkyIsland = depth >= 60 && SkyIsland3D.OverlapsBox(x0, y0, x1, y1);
+        bool hasHive = depth >= 60 && Beehive3D.OverlapsBox(x0, y0, x1, y1, depth);
+        bool hasCrimson = depth >= 60 && e.Organic && CrimsonVeins3D.OverlapsBox(x0, y0, x1, y1, depth, e.Surface, e.Underworld);
+        bool hasLivingTree = depth >= 60 && LivingTree3D.OverlapsBox(x0, y0, x1, y1, depth);
+        Relief3D.Plan reliefPlan = Relief3D.GetPlan(depth, e.Surface);
+        bool hasRelief = reliefPlan != null && e.Organic && y0 < e.Surface + 2;
+        bool hasDrift = Relief3D.Shape == LandShape.Round && depth >= 60
+            && (y0 < e.Surface - Relief3D.Widen || CrimsonVeins3D.OverlapsDriftBox(x0, y0, x1, y1, depth, e.Surface, e.Underworld));
+        bool hasOverrides = OverrideColumns.Count > 0;
+        var box = new BoxContext(hasRimRaise, hasSkyIsland, hasHive, hasCrimson, hasLivingTree, hasRelief, hasDrift, reliefPlan);
+
+        bool hasSkyBand = y0 < Math.Max(Math.Max(40, Main.spawnTileY - 55), e.Surface - 25);
+        if (hasSkyBand || hasSkyIsland)
+            Natural3D.EnsureGroundTop();
+        if (hasSkyBand)
+        {
+            int memoW = x1 - x0 + 2 * SkyInfluenceX, memoH = y1 - y0;
+            if (_skyMemo.Length < memoW * memoH)
+                _skyMemo = new byte[memoW * memoH];
+            Array.Clear(_skyMemo, 0, memoW * memoH);
+            _skyMemoX = x0 - SkyInfluenceX;
+            _skyMemoY = y0;
+            _skyMemoW = memoW;
+            _skyMemoH = memoH;
+        }
+        else
+            _skyMemoW = 0;
         // A span cached before this call may predate an unreported tile change.
-        lastSkyTx = int.MinValue;
+        Interlocked.Increment(ref _skySpanEpoch);
         try
         {
-            for (int ty = y0; ty < y1; ty++)
-            {
-                for (int tx = x0; tx < x1; tx++)
-                {
-                    int i = ((ty - minTy) * width + (tx - minTx)) * depth;
-                    bool edited = OverrideColumns.Contains(Key(tx, ty, 0) >> 8);
-                    var entrance = DungeonEntrance3D.At(tx, ty, depth);
-                    if (entrance.Owned)
-                    {
-                        for (int z = 0; z < depth; z++)
-                            cells[i + z] = edited && Overrides.TryGetValue(Key(tx, ty, z), out ushort edit)
-                                ? OverrideVoxel(edit) : entrance.Voxel(z - e.HomeZ);
-                        continue;
-                    }
-                    var column = new Column(tx, ty) { Shared = true, SharedBase = (tx - minTx) * depth };
-                    for (int z = 0; z < depth; z++)
-                    {
-                        cells[i + z] = edited && Overrides.TryGetValue(Key(tx, ty, z), out ushort stored)
-                            ? OverrideVoxel(stored)
-                            : column.Voxel(e, z);
-                    }
-                }
-            }
+            FillColumnsRange(in e, in box, minTx, minTy, width, cells, x0, x1, y0, y1, hasEntrance, hasOverrides);
         }
         finally
         {
@@ -831,17 +851,59 @@ public static class World3D
         ConvertCells(e, minTx, minTy, width, cells, x0, x1, y0, y1);
     }
 
+    private static void FillColumnsRange(in Env e, in BoxContext box, int minTx, int minTy, int width, ushort[] cells,
+        int xStart, int xEnd, int y0, int y1, bool hasEntrance, bool hasOverrides)
+    {
+        int depth = e.Depth;
+        for (int tx = xStart; tx < xEnd; tx++)
+        {
+            int colIdx = tx - minTx;
+            LivingTree3D.Tree[] treeStrip = box.HasLivingTree ? LivingTree3D.StripBuilt(tx) : null;
+            if (treeStrip != null && treeStrip.Length == 0)
+                treeStrip = null;
+            for (int ty = y0; ty < y1; ty++)
+            {
+                int i = ((ty - minTy) * width + colIdx) * depth;
+                bool edited = hasOverrides && OverrideColumns.Contains(Key(tx, ty, 0) >> 8);
+                if (hasEntrance)
+                {
+                    var entrance = DungeonEntrance3D.At(tx, ty, depth);
+                    if (entrance.Owned)
+                    {
+                        for (int z = 0; z < depth; z++)
+                            cells[i + z] = edited && Overrides.TryGetValue(Key(tx, ty, z), out ushort edit)
+                                ? OverrideVoxel(edit) : entrance.Voxel(z - e.HomeZ);
+                        continue;
+                    }
+                }
+                var column = new Column(tx, ty, in e, in box, colIdx, treeStrip);
+                for (int z = 0; z < depth; z++)
+                    cells[i + z] = column.Voxel(e, z);
+                if (edited)
+                {
+                    long baseKey = Key(tx, ty, 0);
+                    for (int z = 0; z < depth; z++)
+                        if (Overrides.TryGetValue(baseKey + z, out ushort stored))
+                            cells[i + z] = OverrideVoxel(stored);
+                }
+            }
+        }
+    }
+
     // Spread3D's materials over a filled region. Platforms are in no conversion.
     private static void ConvertCells(in Env e, int minTx, int minTy, int width, ushort[] cells,
         int x0, int x1, int y0, int y1)
     {
+        if (!Spread3D.HasMarks)
+            return;
+        bool hasOverrides = OverrideColumns.Count > 0;
         for (int ty = y0; ty < y1; ty++)
             for (int tx = x0; tx < x1; tx++)
             {
                 if (!Spread3D.Marked(tx, ty, out ushort[] table))
                     continue;
                 int i = ((ty - minTy) * width + (tx - minTx)) * e.Depth;
-                bool edited = OverrideColumns.Contains(Key(tx, ty, 0) >> 8);
+                bool edited = hasOverrides && OverrideColumns.Contains(Key(tx, ty, 0) >> 8);
                 int home = Home(tx, ty);
                 for (int z = 0; z < e.Depth; z++)
                 {
@@ -856,6 +918,7 @@ public static class World3D
 
     private static int[] _raise = Array.Empty<int>();
     private static float[] _mound = Array.Empty<float>();
+    private static bool[] _moundReady = Array.Empty<bool>();
     private static int[] _oceanDelta = Array.Empty<int>();
 
     // What a stored override looks like as a voxel: a solid or a platform
@@ -1455,13 +1518,19 @@ public static class World3D
     private static void GrassCells(in Env e, int minTx, int minTy, int width, int height, ushort[] cells,
         int x0, int x1, int y0, int y1)
     {
+        int startTy = Math.Max(y0, e.Surface);
+        if (startTy >= y1)
+            return;
         const ushort mud = TileID.Mud + 1;
         int depth = e.Depth;
-        for (int ty = Math.Max(y0, e.Surface); ty < y1; ty++)
+        bool hasOverrides = OverrideColumns.Count > 0;
+        for (int ty = startTy; ty < y1; ty++)
             for (int tx = x0; tx < x1; tx++)
             {
                 int i = ((ty - minTy) * width + (tx - minTx)) * depth;
-                bool edited = OverrideColumns.Contains(Key(tx, ty, 0) >> 8);
+                if (cells.AsSpan(i, depth).IndexOf(mud) < 0)
+                    continue;
+                bool edited = hasOverrides && OverrideColumns.Contains(Key(tx, ty, 0) >> 8);
                 int grass = -1; // not looked up yet
                 for (int z = 0; z < depth && grass != 0; z++)
                 {
@@ -1484,7 +1553,7 @@ public static class World3D
         {
             if (z < 0 || z >= depth)
                 return false;
-            if (tx < x0 || tx >= x1 || ty < y0 || ty >= y1 || Overrides.ContainsKey(Key(tx, ty, z)))
+            if (tx < x0 || tx >= x1 || ty < y0 || ty >= y1 || hasOverrides && Overrides.ContainsKey(Key(tx, ty, z)))
                 return !NaturalSolid(env, tx, ty, z);
             int cell = cells[((ty - minTy) * width + (tx - minTx)) * depth + z] - 1;
             return cell < 0 || !Main.tileSolid[cell] || Main.tileSolidTop[cell];
@@ -1565,9 +1634,8 @@ public static class World3D
         }
     }
 
-    // Noise scratch of the column being evaluated, kept out of the Column struct
-    // so a single-voxel query does not zero it. One column is live at a time.
-    private static readonly NoiseColumn[] _noise = new NoiseColumn[7];
+    // Noise scratch of the column being evaluated, one array per thread.
+    [ThreadStatic] private static NoiseColumn[] _noise;
     private const int BroadNoise = 0, TrunkNoise = 1, CanopyNoise = 2, CloudNoise = 3,
         IslandNoise = 4, ReliefNoise = 5, DetailNoise = 6;
 
@@ -1601,15 +1669,19 @@ public static class World3D
         if (t.HasTile && t.TileType is TileID.LivingWood or TileID.LivingMahogany or TileID.LeafBlock
             or TileID.LivingMahoganyLeaves or TileID.ClosedDoor or TileID.OpenDoor)
             return TreeCell.Tree;
-        if (IsSolidPlane(x, y))
+        if (IsSolidPlane(t))
             return TreeCell.Ground;
         return t.WallType == WallID.LivingWoodUnsafe ? TreeCell.Tree : TreeCell.Air;
     }
 
     // The hollow of a grown Living Tree: its natural wall with nothing solid in it.
     private static bool IsTreeHollow(int x, int y)
-        => CellAt(x, y) == TreeCell.Tree && x >= 0 && x < Main.maxTilesX && y >= 0 && y < Main.maxTilesY
-            && Natural3D.At(x, y).WallType == WallID.LivingWoodUnsafe && !IsSolidPlane(x, y);
+    {
+        if (x < 0 || x >= Main.maxTilesX || y < 0 || y >= Main.maxTilesY)
+            return false;
+        NaturalTile t = Natural3D.At(x, y);
+        return t.WallType == WallID.LivingWoodUnsafe && !IsSolidPlane(t);
+    }
 
     // The voxel rules for one (tx, ty) column. Everything that does not depend
     // on z is computed on first use and kept for the following layers, so the
@@ -1620,6 +1692,13 @@ public static class World3D
         public bool Shared;     // _raise/_mound hold this tx (FillVoxels)
         public bool Natural;    // as if nothing had ever been edited
         public int SharedBase;
+        private int _sharedCol;
+        private bool _hasRimRaise, _tRead, _islandRead, _hiveRead, _crimsonRead, _reliefRead;
+        private NaturalTile _t;
+        private SkyIsland3D.Island _island;
+        private Beehive3D.ColumnMask _hive;
+        private CrimsonVeins3D.ColumnView _crimsonView;
+        private Relief3D.ColumnView _reliefView;
         private bool? _sky, _roomWall, _wet, _vault, _caveOpening, _airNeighbor, _nonHouseWall, _flankOk, _rockOk, _edgeOk, _oceanColumn, _banks;
         private int _oceanSandDy, _oceanUpDist;
         private bool _oceanSandScanned, _oceanUpScanned;
@@ -1648,10 +1727,52 @@ public static class World3D
             return ref _around;
         }
 
+        private NaturalTile Nat()
+        {
+            if (!_tRead) { _tRead = true; _t = Natural3D.At(tx, ty); }
+            return _t;
+        }
+
         public Column(int tx, int ty) : this()
         {
             this.tx = tx;
             this.ty = ty;
+        }
+
+        public Column(int tx, int ty, in Env world, in BoxContext box, int sharedCol, LivingTree3D.Tree[] treeStrip) : this()
+        {
+            this.tx = tx;
+            this.ty = ty;
+            Shared = true;
+            _sharedCol = sharedCol;
+            SharedBase = sharedCol * world.Depth;
+            _hasRimRaise = box.HasRimRaise;
+            _t = Natural3D.At(tx, ty);
+            _tRead = true;
+            _aroundRead = true;
+            if (!box.HasDrift)
+                _around = world;
+            else
+            {
+                int home = world.Depth / 2 + Relief3D.DriftFast(box.ReliefPlan, tx, ty, world.Depth, world.Surface);
+                _around = home == world.HomeZ ? world : new Env(world, home);
+            }
+            _islandRead = true;
+            if (box.HasSkyIsland) SkyIsland3D.TryFindBuilt(tx, ty, out _island);
+            _hiveRead = true;
+            if (box.HasHive) _hive = Beehive3D.GetColumn(tx, ty, world.Depth);
+            _crimsonRead = true;
+            if (box.HasCrimson && ty < world.Underworld - 10)
+                _crimsonView = CrimsonVeins3D.GetColumn(tx, ty, world.Depth, world.Surface, world.Underworld);
+            _reliefRead = true;
+            if (box.HasRelief && ty < world.Surface + 2)
+                _reliefView = new Relief3D.ColumnView(box.ReliefPlan, tx, ty, world.Surface, in _t);
+            _treeRead = true;
+            if (treeStrip != null)
+            {
+                LivingTree3D.ColumnFromStrip(treeStrip, tx, ty, out _treeWood, out _treeLeaves, out _woodType, out _leafType);
+                _treeHere = (_treeWood | _treeLeaves) != 0;
+            }
         }
 
         // FillVoxels value: solid or platform as type + 1, else 0. Ignores overrides.
@@ -1662,7 +1783,7 @@ public static class World3D
             ref readonly Env e = ref Around(world);
             if (e.Depth < 60 || ty >= e.Surface)
                 return false;
-            NaturalTile t = Natural3D.At(tx, ty);
+            NaturalTile t = Nat();
             return t.HasTile && t.TileType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[t.TileType]
                 && IsTreeHollow(tx, ty) && OutsideTrunk(e, z);
         }
@@ -1672,9 +1793,10 @@ public static class World3D
             ref readonly Env e = ref Around(world);
             if (Solid(e, z, out ushort type))
                 return (ushort)(type + 1);
-            if (e.Depth >= 60 && z != e.HomeZ && Beehive3D.Owns(tx, ty, z, e.HomeZ, e.Depth))
+            if (e.Depth >= 60 && z != e.HomeZ
+                && (_hiveRead ? _hive.Owns(z, e.HomeZ, e.Depth) : Beehive3D.Owns(tx, ty, z, e.HomeZ, e.Depth)))
                 return 0;
-            NaturalTile t = z == e.HomeZ ? NaturalTile.From(Main.tile[tx, ty]) : Natural3D.At(tx, ty);
+            NaturalTile t = z == e.HomeZ ? NaturalTile.From(Main.tile[tx, ty]) : Nat();
             if (ty >= e.Underworld && IsHellRuinedWall(t.WallType)
                 && (z < e.HellRoomZMin || z > e.HellRoomZMax))
                 return 0;
@@ -1712,12 +1834,19 @@ public static class World3D
         }
 
         private readonly int Raise(in Env e, int z)
-            => Shared ? _raise[SharedBase + z] : ValleyRimRaise(e.Depth, tx, z);
+            => Shared
+                ? (!_hasRimRaise || (z >= 10 && z < e.Depth - 10) ? 0 : _raise[SharedBase + z])
+                : ValleyRimRaise(e.Depth, tx, z);
 
-        private readonly float Mound(int z)
+        private readonly float Mound(in Env e, int z)
         {
             if (!Shared)
                 return SmoothNoise(tx * 0.05f, 0f, z * 0.05f);
+            if (!_moundReady[_sharedCol])
+            {
+                _moundReady[_sharedCol] = true;
+                _mound.AsSpan(SharedBase, e.Depth).Fill(float.NaN);
+            }
             float mound = _mound[SharedBase + z];
             if (float.IsNaN(mound))
                 _mound[SharedBase + z] = mound = SmoothNoise(tx * 0.05f, 0f, z * 0.05f);
@@ -1814,12 +1943,13 @@ public static class World3D
 
         private float Noise(int slot, float scaleX, float scaleY, float fz, float offsetX = 0f, float offsetY = 0f)
         {
+            NoiseColumn[] noise = _noise ??= new NoiseColumn[7];
             if ((_noiseReady & (1 << slot)) == 0)
             {
                 _noiseReady |= 1 << slot;
-                _noise[slot] = new NoiseColumn(tx * scaleX + offsetX, ty * scaleY + offsetY);
+                noise[slot] = new NoiseColumn(tx * scaleX + offsetX, ty * scaleY + offsetY);
             }
-            return _noise[slot].At(fz);
+            return noise[slot].At(fz);
         }
 
         private float Broad(int z) => Noise(BroadNoise, 0.08f, 0.08f, z * 0.08f);
@@ -1915,7 +2045,9 @@ public static class World3D
         // Past the trunk's surface: the ground it is buried in, or air.
         private bool Buried(in Env e, int z, out ushort tileType)
         {
-            int land = e.Organic && ty < e.Surface ? Relief3D.At(tx, ty, z, e.Depth, e.Surface, besideTree: true) : Relief3D.NoClaim;
+            int land = e.Organic && ty < e.Surface
+                ? (_reliefRead ? _reliefView.At(z, besideTree: true) : Relief3D.At(tx, ty, z, e.Depth, e.Surface, besideTree: true))
+                : Relief3D.NoClaim;
             if (land != Relief3D.NoClaim)
             {
                 _round = true;
@@ -2083,7 +2215,9 @@ public static class World3D
         public bool Solid(in Env world, int z, out ushort tileType)
         {
             ref readonly Env e = ref Around(world);
-            if (e.Depth >= 60 && Beehive3D.TryGetVoxel(tx, ty, z, e.HomeZ, e.Depth, out bool hiveSolid, out ushort hiveType))
+            if (e.Depth >= 60 && (_hiveRead
+                ? _hive.TryGetVoxel(tx, ty, z, e.HomeZ, e.Depth, out bool hiveSolid, out ushort hiveType)
+                : Beehive3D.TryGetVoxel(tx, ty, z, e.HomeZ, e.Depth, out hiveSolid, out hiveType)))
             {
                 tileType = hiveType;
                 return hiveSolid;
@@ -2097,7 +2231,9 @@ public static class World3D
             bool result = CaveDepth3D.Apply(ref _depth, tx, ty, Math.Clamp(z - e.HomeZ + e.Depth / 2, 0, e.Depth - 1),
                 e.Depth, e.Surface, e.Underworld, e.Organic, solid, ref tileType);
             if (result && tileType == TileID.Crimstone && e.Organic && e.Depth >= 60
-                && CrimsonVeins3D.TryOuterRock(tx, ty, z, e.Depth, e.Surface, e.HomeZ, out ushort outer))
+                && (_crimsonRead
+                    ? _crimsonView.HasOuter && _crimsonView.TryOuterRock(z, e.HomeZ, out ushort outer)
+                    : CrimsonVeins3D.TryOuterRock(tx, ty, z, e.Depth, e.Surface, e.HomeZ, out outer)))
                 tileType = outer;
             return result || e.Depth >= 60 && z != e.HomeZ && LivingTree(z, ref tileType);
         }
@@ -2129,26 +2265,32 @@ public static class World3D
             tileType = 0;
             _round = false;
             _crimson = false;
-            if (e.Depth >= 60 && SkyIsland3D.TryFind(tx, ty, out var island)
-                && !island.IsHouseCell(tx, ty, z))
+            if (e.Depth >= 60)
             {
-                if (z != e.HomeZ)
-                    return island.Solid(tx, ty, z, out tileType);
-                Tile lt = Main.tile[tx, ty];
-                if (lt.HasTile && lt.TileType < Main.tileSolid.Length && lt.TileType < Main.tileSolidTop.Length
-                    && Main.tileSolid[lt.TileType] && !Main.tileSolidTop[lt.TileType])
+                if (!_islandRead) { _islandRead = true; SkyIsland3D.TryFind(tx, ty, out _island); }
+                if (_island != null && !_island.IsHouseCell(tx, ty, z))
                 {
-                    tileType = lt.TileType;
-                    return true;
+                    if (z != e.HomeZ)
+                        return _island.Solid(tx, ty, z, out tileType);
+                    Tile lt = Main.tile[tx, ty];
+                    if (lt.HasTile && lt.TileType < Main.tileSolid.Length && lt.TileType < Main.tileSolidTop.Length
+                        && Main.tileSolid[lt.TileType] && !Main.tileSolidTop[lt.TileType])
+                    {
+                        tileType = lt.TileType;
+                        return true;
+                    }
+                    return false;
                 }
-                return false;
             }
             // Organic relief only touches outer layers; HomeZ +/- 1 stays 100%
             // faithful to the vanilla 2D slice so the floor near home never breaks.
             int fromHome = Math.Abs(z - e.HomeZ);
+            NaturalTile t = Nat();
             if (e.Organic && fromHome >= 1 && e.Depth >= 60 && ty < e.Underworld - 10)
             {
-                int crimson = CrimsonVeins3D.At(tx, ty, z, e.Depth, e.Surface, e.HomeZ);
+                int crimson = _crimsonRead
+                    ? (_crimsonView.HasAt ? _crimsonView.At(ty, z, e.Depth, e.Surface, e.HomeZ, in t) : CrimsonVeins3D.NoClaim)
+                    : CrimsonVeins3D.At(tx, ty, z, e.Depth, e.Surface, e.HomeZ);
                 if (crimson != CrimsonVeins3D.NoClaim)
                 {
                     _crimson = true;
@@ -2158,7 +2300,6 @@ public static class World3D
             }
             bool organic = e.Organic && fromHome >= 2;
 
-            NaturalTile t = Natural3D.At(tx, ty);
             if (!Natural)
             {
                 // The middle layer is vanilla: a block that was mined, placed or
@@ -2186,9 +2327,9 @@ public static class World3D
                     }
                 }
             }
-            if (organic && (!Sky(e) || Relief3D.AtLand(tx, ty, e.Depth, e.Surface)))
+            if (organic && (_reliefRead ? (_reliefView.Active && (_reliefView.AtLand || !Sky(e))) : (!Sky(e) || Relief3D.AtLand(tx, ty, e.Depth, e.Surface))))
             {
-                int round = Relief3D.At(tx, ty, z, e.Depth, e.Surface);
+                int round = _reliefRead ? _reliefView.At(z) : Relief3D.At(tx, ty, z, e.Depth, e.Surface);
                 if (round != Relief3D.NoClaim)
                 {
                     _round = true;
@@ -2196,8 +2337,8 @@ public static class World3D
                     return round >= 0;
                 }
                 // Around the hollow of a Living Tree lies the same land as around its wood.
-                if (t.WallType == WallID.LivingWoodUnsafe && !IsSolidPlane(tx, ty) && ty < e.Surface && !Wet() && OutsideTrunk(e, z)
-                    && Relief3D.At(tx, ty, z, e.Depth, e.Surface, besideTree: true) != Relief3D.NoClaim)
+                if (t.WallType == WallID.LivingWoodUnsafe && !IsSolidPlane(t) && ty < e.Surface && !Wet() && OutsideTrunk(e, z)
+                    && (_reliefRead ? _reliefView.At(z, besideTree: true) : Relief3D.At(tx, ty, z, e.Depth, e.Surface, besideTree: true)) != Relief3D.NoClaim)
                     return Buried(e, z, out tileType);
             }
             // Replaceable surface clutter (wild grass etc. at groundTy - 1) must
@@ -2396,7 +2537,7 @@ public static class World3D
                         && !IsSkyMaterial(below.TileType) && !IsStructuralTile(below.TileType)
                         && !IsLivingLeaves(below.TileType) && !IsLivingTrunk(below.TileType))
                     {
-                        float mound = Mound(z);
+                        float mound = Mound(e, z);
                         if (mound > 0.70f)
                         {
                             tileType = below.TileType;

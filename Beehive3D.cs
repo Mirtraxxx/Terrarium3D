@@ -182,68 +182,91 @@ internal static class Beehive3D
         return false;
     }
 
-    // Priority when overlapping hives share a box: shell > air/honey > enclosing rock.
-    internal static bool TryGetVoxel(int tx, int ty, int z, int homeZ, int depth, out bool isSolid, out ushort tileType)
+    internal static bool OverlapsBox(int x0, int y0, int x1, int y1, int depth)
     {
-        isSolid = false;
-        tileType = 0;
-        if (z == homeZ || z < 0 || z >= depth)
+        if (Relief3D.Shape == LandShape.Stretched || depth < 60)
             return false;
-        Hive[] near = Lookup(tx, ty, depth);
-        if (near == null)
+        Index idx = _index;
+        if (idx == null || idx.Version != Natural3D.Version || idx.Depth != depth)
+            idx = Built(depth);
+        if (idx.SpanX == 0 || x1 <= idx.MinX || x0 >= idx.MinX + idx.SpanX
+            || y1 <= idx.MinY || y0 >= idx.MinY + idx.SpanY)
             return false;
+        int s0 = Math.Max(0, x0 >> StripShift), s1 = Math.Min(idx.Strips.Length - 1, (x1 - 1) >> StripShift);
+        for (int s = s0; s <= s1; s++)
+            if (idx.Strips[s] is { } list)
+                foreach (Hive h in list)
+                    if (x1 > h.Box.Left && x0 < h.Box.Right && y1 > h.Box.Top && y0 < h.Box.Bottom)
+                        return true;
+        return false;
+    }
 
-        UInt128 bit = UInt128.One << z;
-        bool anyAir = false, anyRock = false;
-        ushort rockType = TileID.Mud;
-        for (int k = 0; k < near.Length; k++)
+    internal readonly struct ColumnMask(UInt128 hive, UInt128 air, UInt128 rock, ushort rockType, bool multiRock)
+    {
+        public readonly UInt128 OwnedBits = hive | air | rock;
+        public bool Active => OwnedBits != 0 || multiRock;
+
+        // Priority when overlapping hives share a box: shell > air/honey > enclosing rock.
+        public bool TryGetVoxel(int tx, int ty, int z, int homeZ, int depth, out bool isSolid, out ushort tileType)
         {
-            Hive h = near[k];
-            if (!h.Box.Contains(tx, ty)) continue;
-            int i = h.Index(tx, ty);
-            if ((h.HiveBits[i] & bit) != 0)
-            {
-                isSolid = true;
-                tileType = TileID.Hive;
-                return true;
-            }
-            if (((h.AirBits[i] | h.HoneyBits[i]) & bit) != 0)
-                anyAir = true;
-            else if ((h.RockBits[i] & bit) != 0)
-            {
-                anyRock = true;
-                rockType = h.Rock;
-            }
-        }
-        if (anyAir) return true;
-        if (anyRock)
-        {
-            isSolid = true;
-            tileType = rockType;
+            isSolid = false; tileType = 0;
+            if (!Active || z == homeZ || z < 0 || z >= depth)
+                return false;
+            UInt128 bit = UInt128.One << z;
+            if ((OwnedBits & bit) == 0)
+                return false;
+            if ((hive & bit) != 0) { isSolid = true; tileType = TileID.Hive; return true; }
+            if ((air & bit) != 0) return true;
+            if (multiRock) return TryGetMultiRock(tx, ty, bit, depth, out isSolid, out tileType);
+            isSolid = true; tileType = rockType;
             return true;
         }
-        return false;
+
+        public bool Owns(int z, int homeZ, int depth)
+            => Active && z != homeZ && z >= 0 && z < depth && ((OwnedBits & (UInt128.One << z)) != 0);
+    }
+
+    private static bool TryGetMultiRock(int tx, int ty, UInt128 bit, int depth, out bool isSolid, out ushort tileType)
+    {
+        isSolid = false; tileType = 0;
+        if (Lookup(tx, ty, depth) is not { } near) return false;
+        foreach (Hive h in near)
+            if (h.Box.Contains(tx, ty) && (h.RockBits[h.Index(tx, ty)] & bit) != 0)
+                (isSolid, tileType) = (true, h.Rock);
+        return isSolid;
+    }
+
+    internal static ColumnMask GetColumn(int tx, int ty, int depth)
+    {
+        if (Lookup(tx, ty, depth) is not { } near)
+            return default;
+        UInt128 hive = 0, air = 0, rock = 0;
+        ushort rockType = TileID.Mud;
+        bool hasRock = false, multiRock = false;
+        foreach (Hive h in near)
+        {
+            if (!h.Box.Contains(tx, ty)) continue;
+            int i = h.Index(tx, ty);
+            hive |= h.HiveBits[i];
+            air |= h.AirBits[i] | h.HoneyBits[i];
+            UInt128 rb = h.RockBits[i];
+            if (rb != 0)
+            {
+                if (hasRock && h.Rock != rockType) multiRock = true;
+                hasRock = true; rockType = h.Rock; rock |= rb;
+            }
+        }
+        return new ColumnMask(hive, air, rock, rockType, multiRock);
+    }
+
+    internal static bool TryGetVoxel(int tx, int ty, int z, int homeZ, int depth, out bool isSolid, out ushort tileType)
+    {
+        isSolid = false; tileType = 0;
+        return z != homeZ && z >= 0 && z < depth && GetColumn(tx, ty, depth).TryGetVoxel(tx, ty, z, homeZ, depth, out isSolid, out tileType);
     }
 
     internal static bool Owns(int tx, int ty, int z, int homeZ, int depth)
-    {
-        if (z == homeZ || z < 0 || z >= depth)
-            return false;
-        Hive[] near = Lookup(tx, ty, depth);
-        if (near == null)
-            return false;
-
-        UInt128 bit = UInt128.One << z;
-        for (int k = 0; k < near.Length; k++)
-        {
-            Hive h = near[k];
-            if (!h.Box.Contains(tx, ty)) continue;
-            int i = h.Index(tx, ty);
-            if (((h.HiveBits[i] | h.RockBits[i] | h.AirBits[i] | h.HoneyBits[i]) & bit) != 0)
-                return true;
-        }
-        return false;
-    }
+        => z != homeZ && z >= 0 && z < depth && GetColumn(tx, ty, depth).Owns(z, homeZ, depth);
 
     internal static bool TryQueryLiquid(int tx, int ty, int z, out bool hasHoney, out int liquidType, out float fill)
     {

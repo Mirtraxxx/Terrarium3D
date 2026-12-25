@@ -632,10 +632,23 @@ public static class SkyIsland3D
         return _islands;
     }
 
-    public static bool TryFind(int tx, int ty, out Island island)
+    internal static bool OverlapsBox(int x0, int y0, int x1, int y1)
     {
         EnsureBuilt();
-        foreach (var isl in _islands)
+        for (int i = 0; i < _islands.Count; i++)
+        {
+            Island isl = _islands[i];
+            if (x1 > isl.X0 && x0 < isl.X0 + isl.W && y1 > isl.Y0 - 16 && y0 < isl.Y0 + isl.H + 16)
+                return true;
+        }
+        return false;
+    }
+
+    internal static bool TryFindBuilt(int tx, int ty, out Island island)
+    {
+        for (int i = 0; i < _islands.Count; i++)
+        {
+            Island isl = _islands[i];
             if (tx >= isl.X0 && tx < isl.X0 + isl.W && ty >= isl.Y0 - 16 && ty < isl.Y0 + isl.H + 16)
             {
                 if (ty >= Natural3D.GroundTop(tx))
@@ -643,8 +656,15 @@ public static class SkyIsland3D
                 island = isl;
                 return true;
             }
+        }
         island = null;
         return false;
+    }
+
+    public static bool TryFind(int tx, int ty, out Island island)
+    {
+        EnsureBuilt();
+        return TryFindBuilt(tx, ty, out island);
     }
 
     public static bool IsInsideIsland(int x, int y) => TryFind(x, y, out _);

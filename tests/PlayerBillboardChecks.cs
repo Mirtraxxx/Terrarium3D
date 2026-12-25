@@ -24,9 +24,8 @@ internal static class PlayerBillboardChecks
     public static void Direction()
     {
         var chase = new Vector3(0, -0.2f, -1);
-        TerrariumSystem.GetDioramaCamera(new Player3D { Position = new(0, 0, 32) }, out _, out Vector3 diorama);
         Require(Facing(-MathHelper.PiOver2, chase, 0, 0) == 1, "chase");
-        Require(Facing(-MathHelper.PiOver2, diorama, 1, 1) == -1, "diorama reversal");
+        Require(Facing(-MathHelper.PiOver2, -chase, 1, 1) == -1, "reversal");
         Require(Facing(MathHelper.TwoPi - 0.3f, chase, -1, 0) == 1, "wrap");
         Require(Facing(0.079f, chase, 1, -1) == 1 && Facing(-0.079f, chase, -1, 1) == -1, "hysteresis");
         Require(Facing(0, chase, 0, -1) == -1 && Facing(0, chase, 0, 0) == 1, "fallback");

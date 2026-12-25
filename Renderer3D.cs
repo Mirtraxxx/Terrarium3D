@@ -555,7 +555,6 @@ namespace Terrarium3D
             EnsureTextures(gd);
             EnsureEffect(gd);
             CameraMode camMode = TerrariumSystem.CurrentCameraMode;
-            bool diorama = camMode == CameraMode.Diorama25D;
             bool thirdPerson = camMode == CameraMode.ThirdPersonBehind;
             RebuildIfNeeded(gd, player);
             GrassTops.Upload(gd);
@@ -578,10 +577,6 @@ namespace Terrarium3D
                 else
                     forward.Normalize();
             }
-            else if (diorama)
-            {
-                TerrariumSystem.GetDioramaCamera(player, out eye, out forward);
-            }
 
             BlendState savedBlend = gd.BlendState;
             DepthStencilState savedDepth = gd.DepthStencilState;
@@ -592,9 +587,8 @@ namespace Terrarium3D
             {
                 gd.SetVertexBuffer(null);
                 _effect.World = Matrix.Identity;
-                float fov = thirdPerson ? 66f : diorama ? 56f
-                    : Math.Clamp(TerrariumConfig.Instance?.FieldOfView ?? 75f, 60f, 100f);
-                bool firstPerson = !thirdPerson && !diorama;
+                float fov = thirdPerson ? 66f : Math.Clamp(TerrariumConfig.Instance?.FieldOfView ?? 75f, 60f, 100f);
+                bool firstPerson = !thirdPerson;
                 FirstPerson3D.Frame(player, eye);
                 if (firstPerson)
                     fov = FirstPerson3D.FieldOfView(fov);
@@ -617,7 +611,7 @@ namespace Terrarium3D
                 {
                     if (surfBgMode == BackgroundStyle.TerracedBiomeRidges)
                         BiomeBackground.UpdateSurface((int)MathF.Floor(player.Position.X), depth);
-                    DrawSkyDome(gd, eye, player.Position.X, diorama);
+                    DrawSkyDome(gd, eye, player.Position.X);
                 }
                 else if (ugBgMode != UndergroundBackgroundStyle.Today)
                 {
@@ -663,7 +657,7 @@ namespace Terrarium3D
 
                 if (!_underground && !inHell)
                 {
-                    Liquid3D.Prepare(player, diorama, false);
+                    Liquid3D.Prepare(player, false);
                     Horizon.Draw(gd, _effect, _frustum);
                     if (surfBgMode == BackgroundStyle.TerracedBiomeRidges)
                     {
@@ -675,12 +669,12 @@ namespace Terrarium3D
                 // Biome picture walls: wrapped UVs, visible from both sides.
                 gd.SamplerStates[0] = SamplerState.PointWrap;
                 gd.RasterizerState = RasterizerState.CullNone;
-                DrawLayers(gd, _effect, Layer.BiomeBack, Layer.BiomeFront, diorama ? Layer.BiomeFront : null);
+                DrawLayers(gd, _effect, Layer.BiomeBack, Layer.BiomeFront);
                 if (ugBgMode == UndergroundBackgroundStyle.ReliefRock)
                 {
                     gd.BlendState = BlendState.AlphaBlend;
                     gd.DepthStencilState = DepthStencilState.DepthRead;
-                    DrawLayers(gd, _effect, Layer.BiomeBlendBack, Layer.BiomeBlendFront, diorama ? Layer.BiomeBlendFront : null);
+                    DrawLayers(gd, _effect, Layer.BiomeBlendBack, Layer.BiomeBlendFront);
                     gd.BlendState = BlendState.Opaque;
                     gd.DepthStencilState = DepthStencilState.Default;
                 }
@@ -688,7 +682,7 @@ namespace Terrarium3D
                 gd.RasterizerState = RasterizerState.CullCounterClockwise;
                 _effect.Texture = _whiteTexture;
                 if (Minecart3D.IsRiding)
-                    DrawMinecart(gd, player, !thirdPerson && !diorama);
+                    DrawMinecart(gd, player, firstPerson);
 
                 // Pass-through cutout props (trees, plants, grass, ...).
                 // Live entities also need current matrices when the prop mesh is empty.
@@ -704,8 +698,8 @@ namespace Terrarium3D
                     gd.DepthStencilState = DepthStencilState.Default;
                     gd.RasterizerState = RasterizerState.CullNone;
                     gd.SamplerStates[0] = SamplerState.PointClamp;
-                    DrawLayers(gd, _propEffect, Layer.WallBack, Layer.TreeTop, diorama ? Layer.WallFront : null);
-                    ClearFloors(eye, diorama ? Vector3.Zero : forward, player);
+                    DrawLayers(gd, _propEffect, Layer.WallBack, Layer.TreeTop);
+                    ClearFloors(eye, forward, player);
                     DrawFloors(gd, solid: true);
                 }
 
@@ -731,7 +725,7 @@ namespace Terrarium3D
                 RangedMagic3D.DrawWorldProjectiles(gd, _effect.View, _effect.Projection);
                 WeaponVfx3D.Draw(gd, _effect.View, _effect.Projection, player);
                 MobilityVfx3D.Draw(gd, _effect.View, _effect.Projection, player);
-                Mount3D.Draw(gd, _effect.View, _effect.Projection, player, !thirdPerson && !diorama, diorama,
+                Mount3D.Draw(gd, _effect.View, _effect.Projection, player, firstPerson,
                     _effect.FogStart, _effect.FogEnd, _effect.FogColor);
                 Grapple3D.Draw(gd, _effect.View, _effect.Projection, player, PropFloor, fogStart, fogEnd, fogVec, _underground);
                 AreaBuffVfx3D.Draw(gd, _effect.View, _effect.Projection, player, eye, forward, Main.LocalPlayer);
@@ -749,8 +743,8 @@ namespace Terrarium3D
                 gd.DepthStencilState = DepthStencilState.Default;
 
                 // Crystal-clear 3D water, lava, honey, and shimmer volumes.
-                if (_underground || inHell) Liquid3D.Prepare(player, diorama, _underground);
-                Liquid3D.DrawPrepared(gd, _effect.View, _effect.Projection, player, diorama, _underground, fogStart, fogEnd, fogVec);
+                if (_underground || inHell) Liquid3D.Prepare(player, _underground);
+                Liquid3D.DrawPrepared(gd, _effect.View, _effect.Projection, player, _underground, fogStart, fogEnd, fogVec);
                 Waterfall3D.Draw(gd, _effect.View, _effect.Projection, player.Position, _underground, fogStart, fogEnd, fogVec);
                 Weather3D.Draw(gd, _effect, eye, firstPerson ? eye : player.Position + Vector3.Up * 2f, _underground);
 
@@ -804,7 +798,7 @@ namespace Terrarium3D
         // True 3D world-locked sky dome: gradient sphere, stars, sun/moon.
         // World is only a translation to the eye, so the dome rotates with
         // the world under Yaw/Pitch and can never be walked out of.
-        private void DrawSkyDome(GraphicsDevice gd, Vector3 eye, float playerX, bool diorama)
+        private void DrawSkyDome(GraphicsDevice gd, Vector3 eye, float playerX)
         {
             if (_effect == null || _whiteTexture == null)
                 return;
@@ -851,7 +845,7 @@ namespace Terrarium3D
             }
             _effect.World = Matrix.Identity;
             if (clearView)
-                DrawSurfaceSky(gd, eye, playerX, diorama);
+                DrawSurfaceSky(gd, eye, playerX);
             gd.BlendState = BlendState.Opaque;
             gd.DepthStencilState = DepthStencilState.Default;
             gd.RasterizerState = RasterizerState.CullCounterClockwise;
@@ -1041,7 +1035,7 @@ namespace Terrarium3D
 
         private VertexPositionColorTexture[] _horizon = new VertexPositionColorTexture[2048];
 
-        private void DrawSurfaceSky(GraphicsDevice gd, Vector3 eye, float playerX, bool diorama)
+        private void DrawSurfaceSky(GraphicsDevice gd, Vector3 eye, float playerX)
         {
             Color sky = Weather3D.ViewSky(Main.ColorOfTheSkies);
             Color tint = new(Math.Max(34, (int)sky.R), Math.Max(34, (int)sky.G), Math.Max(48, (int)sky.B));
@@ -1049,7 +1043,7 @@ namespace Terrarium3D
             bool spatialSurface = mode == BackgroundStyle.TerracedBiomeRidges;
             bool curved = mode == BackgroundStyle.CurvedHorizonMist || spatialSurface;
             bool classic = mode == BackgroundStyle.ElevatedClassicParallax;
-            bool oneSide = curved || (diorama && !classic);
+            bool oneSide = curved;
             Color haze = SkyHorizon(sky);
             Color mountainTint = Main.dayTime ? Color.Lerp(tint, Color.White, 0.68f * Weather3D.Clearness) : tint;
             var layers = SurfaceLayers();
@@ -2904,7 +2898,7 @@ namespace Terrarium3D
                             continue;
                         }
                         // Sealed rock is solid out to the glass. Nothing inside can see
-                        // its outermost faces, and they would block the diorama camera.
+                        // its outermost faces, and they would block the view from outside.
                         byte shape = (byte)(homeMeta & 0x7F);
                         if (shape != 0)
                             EmitShapedVoxelFaces(bucket, tx, ty, z, shape, info, own,
@@ -2946,7 +2940,7 @@ namespace Terrarium3D
         }
 
         // Draws layers first..last of every visible chunk with the current device state.
-        private void DrawLayers(GraphicsDevice gd, Effect effect, Layer first, Layer last, Layer? skip = null)
+        private void DrawLayers(GraphicsDevice gd, Effect effect, Layer first, Layer last)
         {
             foreach (Chunk chunk in _visibleChunks)
             {
@@ -2957,7 +2951,7 @@ namespace Terrarium3D
                 {
                     if (layer != range.Layer)
                         (layer, layerStart) = (range.Layer, range.Start);
-                    if (range.Layer < first || range.Layer > last || range.Layer == skip
+                    if (range.Layer < first || range.Layer > last
                         || TextureOf(chunk, range) is not { IsDisposed: false } texture)
                         continue;
                     if (effect == _effect) _effect.Texture = texture;

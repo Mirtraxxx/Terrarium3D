@@ -77,7 +77,7 @@ internal static class Chest3DChecks
         Main.gameMenu = false;
         var player = new Player { chest = -1, width = 20, height = 42 };
         Main.player[0] = player;
-        TerrariumSystem.SetCaptureMode(false);
+        TerrariumSystem.SetCaptureMode();
         return player;
     }
 

@@ -598,7 +598,7 @@ public static class ToolChecks
         // 2. Player3D passes right through actuated HomeZ wall
         var body = new Player3D { Position = new Vector3(157.5f, -FloorY, hz + 0.5f) };
         for (int t = 0; t < 120; t++)
-            body.UpdateDiorama(1f / 60f, 1f, 0f, false, false, false, p);
+            body.Walk(1f / 60f, 1f, 0f, false, false, false, p);
         Checks.Assert(body.Position.X > 161.5f, $"Player3D blocked by actuated wall: x={body.Position.X:F2}");
 
         // 3. Mob (Enemy3D) passes right through actuated HomeZ wall

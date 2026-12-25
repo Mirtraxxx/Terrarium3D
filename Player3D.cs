@@ -295,21 +295,6 @@ public partial class Player3D
         Simulate(dt, wish, jump, sprint, dropThrough, local, dashWish, dropThrough || forwardInput < 0f, forwardInput > 0f && Pitch > 0.45f);
     }
 
-    // Diorama (2.5D side-view) movement: direct world X/Z input independent of
-    // Yaw. Same physics, collisions and one-way platform landing as Update.
-    public void UpdateDiorama(float dt, float moveX, float moveZ, bool jump, bool sprint, bool dropThrough = false, Player local = null, Vector3 dashWish = default)
-    {
-        dt = Math.Clamp(dt, 0f, 0.05f);
-        if (dt <= 0f)
-            return;
-        Vector3 wish = new Vector3(moveX, 0f, moveZ);
-        if (wish.LengthSquared() > 1f)
-            wish.Normalize();
-        if (wish.Length() > 0.05f)
-            TurnFacingToward(MathF.Atan2(-wish.X, -wish.Z), dt);
-        Simulate(dt, wish, jump, sprint, dropThrough, local, dashWish, dropThrough || moveZ > 0f, moveZ < 0f && Pitch > 0.45f);
-    }
-
     // Fixed 60 Hz steps, so the result does not depend on the frame rate.
     private void Simulate(float dt, Vector3 wish, bool jump, bool sprint, bool dropThrough, Player local, Vector3 dashWish, bool ropeDown, bool ropeUpByLook)
     {

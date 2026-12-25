@@ -110,7 +110,7 @@ public static class MountChecks
             body.Position.Z = World3D.HomeZ + 0.5f;
             Vector3 before = body.Position;
             Main.myPlayer = 0;
-            body.UpdateDiorama(1f / 60f, alongZ ? 0f : move, alongZ ? -move : 0f, jump && t >= 0, false, false, local);
+            body.Walk(1f / 60f, alongZ ? 0f : move, alongZ ? -move : 0f, jump && t >= 0, false, false, local);
             if (t >= 0)
                 trace.Add(new Vector2(alongZ ? MathF.Abs(body.Position.Z - before.Z) : body.Position.X - before.X,
                     body.Position.Y - before.Y) * 16f);
@@ -218,7 +218,7 @@ public static class MountChecks
         Checks.Assert(picked == 0, "vanilla's 2D drill still ran");
         int version = World3D.Version;
         for (int t = 0; t < Ticks; t++)
-            Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, true, false, false);
+            Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, true, false);
         var gone = new HashSet<(int X, int Y, int Z)>(before);
         gone.ExceptWith(Solids());
         Console.WriteLine($"  {Ticks} ticks: vanilla {vanilla} blocks, 3D {gone.Count}; x {gone.Min(g => g.X)}..{gone.Max(g => g.X)}, "
@@ -234,7 +234,7 @@ public static class MountChecks
         before = Solids();
         body = OnDrill(out local, body.Position);
         for (int t = 0; t < 30; t++)
-            Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, true, false, false);
+            Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, true, false);
         int ore = before.Count - Solids().Count;
         Checks.Assert(ore == 20, $"chlorophyte: 60 hits broke {ore}, vanilla 20");
 
@@ -248,7 +248,7 @@ public static class MountChecks
         Main.chest[chest].item[0].SetDefaults(ItemID.IronBar);
         body = OnDrill(out local, body.Position);
         for (int t = 0; t < 120; t++)
-            Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, true, false, false);
+            Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, true, false);
         Main.chest[chest] = null;
         Checks.Assert(Main.tile[210, 139].HasTile, "broke a full chest");
         Checks.Assert(Main.tile[210, 141].HasTile && Main.tile[211, 141].HasTile, "dug out the floor of a chest");
@@ -267,7 +267,7 @@ public static class MountChecks
         }
         int walls = Walls(), solids = Solids().Count;
         for (int t = 0; t < 8; t++)
-            Mount3D.UpdateAbility(1f / 60f, local, body, eye, Vector3.UnitZ, false, true, false);
+            Mount3D.UpdateAbility(1f / 60f, local, body, eye, Vector3.UnitZ, false, true);
         Checks.Assert(walls - Walls() == 16, $"8 ticks removed {walls - Walls()} walls, vanilla 16");
         Checks.Assert(Main.tile[203, 140].WallType == 0, "the wall in front is still there");
         Checks.Assert(Solids().Count == solids, "the wall beam broke blocks");
@@ -276,7 +276,7 @@ public static class MountChecks
         Rock(TileID.Stone, 190);
         var clock = System.Diagnostics.Stopwatch.StartNew();
         for (int t = 0; t < 120; t++)
-            Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, true, true, false);
+            Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, true, true);
         Console.WriteLine($"  both buttons: {clock.Elapsed.TotalMilliseconds / 120:0.###} ms per tick");
     }
 
@@ -301,7 +301,7 @@ public static class MountChecks
                 void Tick(bool left)
                 {
                     TerrariumSystem.ThirdPersonAim(body, out eye, out dir, out _);
-                    Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, left, false, false);
+                    Mount3D.UpdateAbility(1f / 60f, local, body, eye, dir, left, false);
                 }
                 for (int t = 0; t < 30; t++)
                     Tick(false);
@@ -335,7 +335,7 @@ public static class MountChecks
             void Press(bool right)
             {
                 TerrariumSystem.ThirdPersonAim(rider, out from, out along, out _);
-                Mount3D.UpdateAbility(1f / 60f, user, rider, from, along, false, right, false);
+                Mount3D.UpdateAbility(1f / 60f, user, rider, from, along, false, right);
             }
             for (int t = 0; t < 30; t++)
                 Press(false);
@@ -356,11 +356,11 @@ public static class MountChecks
         Rock(TileID.Stone);
         var saddle = OnDrill(out Player pilot, at);
         Vector3 head = saddle.Position + Vector3.Up * Player3D.EyeHeight;
-        Mount3D.UpdateAbility(1f / 60f, pilot, saddle, head, Vector3.UnitX, false, false, false);
+        Mount3D.UpdateAbility(1f / 60f, pilot, saddle, head, Vector3.UnitX, false, false);
         var first = new HashSet<(int X, int Y, int Z)>(shown);
         var whole = Solids();
         for (int t = 0; t < first.Count; t++)
-            Mount3D.UpdateAbility(1f / 60f, pilot, saddle, head, Vector3.UnitX, true, false, false);
+            Mount3D.UpdateAbility(1f / 60f, pilot, saddle, head, Vector3.UnitX, true, false);
         whole.ExceptWith(Solids());
         Checks.Assert(first.Count > 0 && whole.SetEquals(first), $"outlined {first.Count} blocks, broke {whole.Count}");
     }
@@ -434,7 +434,7 @@ public static class MountChecks
         void Run(int ticks, float x, float z, bool up, bool down)
         {
             for (int t = 0; t < ticks; t++)
-                body.UpdateDiorama(1f / 60f, x, z, up, false, down, local);
+                body.Walk(1f / 60f, x, z, up, false, down, local);
         }
         Vector3 start = body.Position;
         Run(1, 0f, 0f, false, false);

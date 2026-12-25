@@ -24,7 +24,6 @@ namespace Terrarium3D
         public static bool Active3D { get; private set; }
         public static bool AutoBoss2D { get; private set; }
         public static CameraMode CurrentCameraMode { get; private set; } = CameraMode.FirstPerson;
-        public static bool DioramaMode => CurrentCameraMode == CameraMode.Diorama25D;
         public static bool ThirdPersonMode => CurrentCameraMode == CameraMode.ThirdPersonBehind;
         public static Player3D Player { get; } = new Player3D();
         public static Raycast3D.HitResult? CurrentTarget { get; private set; }
@@ -53,7 +52,7 @@ namespace Terrarium3D
         private static int _motionItem;
         private float _torchCooldown;
         private readonly List<Vector3> _torchLightScratch = new();
-        private float _dioramaCooldown;
+        private float _cameraCooldown;
         private bool _wasDead;
         private float _mineDamage;
         private int _mineTx, _mineTy, _mineZ;
@@ -217,7 +216,7 @@ namespace Terrarium3D
             _torchCooldown = 0f;
             _announcedBossDead = false;
             _announcedBoss3D = false;
-            _dioramaCooldown = 0f;
+            _cameraCooldown = 0f;
             _wasDead = false;
             _mineDamage = 0f;
             _hasMineTarget = false;
@@ -334,10 +333,10 @@ namespace Terrarium3D
             _renderer = null;
         }
 
-        internal static void SetCaptureMode(bool diorama)
+        internal static void SetCaptureMode()
         {
             Active3D = true;
-            CurrentCameraMode = diorama ? CameraMode.Diorama25D : CameraMode.FirstPerson;
+            CurrentCameraMode = CameraMode.FirstPerson;
             CurrentTarget = null;
         }
 
@@ -346,12 +345,6 @@ namespace Terrarium3D
             Active3D = true;
             CurrentCameraMode = mode;
             CurrentTarget = null;
-        }
-
-        internal static void GetDioramaCamera(Player3D player, out Vector3 eye, out Vector3 forward)
-        {
-            eye = new Vector3(player.Position.X, player.Position.Y + 6.5f, -19.5f);
-            forward = Vector3.Normalize(player.Position + Vector3.Up * 1.8f - eye);
         }
 
         // Mario-3D style behind-the-back chase camera: 8.5 tiles behind the
@@ -385,21 +378,7 @@ namespace Terrarium3D
         // Aim ray for the current camera mode (shared by PostUpdateEverything and 3D teleport rods).
         internal static void GetAimRay(out Vector3 eye, out Vector3 dir, out float reach, int mouseX = -1, int mouseY = -1)
         {
-            if (DioramaMode)
-            {
-                int mx = mouseX >= 0 ? mouseX : Main.mouseX;
-                int my = mouseY >= 0 ? mouseY : Main.mouseY;
-                GetDioramaCamera(Player, out eye, out Vector3 fwd);
-                Vector3 right = Vector3.Normalize(Vector3.Cross(fwd, Vector3.UnitY));
-                float kx = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenWidth * 0.5f);
-                float ky = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenHeight * 0.5f);
-                dir = Vector3.Normalize(
-                    fwd
-                    + right * ((mx - Main.screenWidth * 0.5f) * kx)
-                    - Vector3.UnitY * ((my - Main.screenHeight * 0.5f) * ky));
-                reach = 60f;
-            }
-            else if (ThirdPersonMode)
+            if (ThirdPersonMode)
                 ThirdPersonAim(Player, out eye, out dir, out reach);
             else
             {
@@ -619,18 +598,17 @@ namespace Terrarium3D
             const bool sprint = true;
             bool dropThrough = keyboard.IsKeyDown(Keys.C);
 
-            // [K] / [L] Cycle FirstPerson -> ThirdPersonBehind -> Diorama25D -> FirstPerson.
+            // [K] / [L] Cycle FirstPerson -> ThirdPersonBehind -> FirstPerson.
             // Cheat Sheet's CheatSheetPlayer.ProcessTriggers toggles its hotbar
             // on its ToggleCheatSheetHotbar keybind, which is also K, so with
             // Cheat Sheet loaded every K press would flip both. Camera uses L
             // then, keeping K for the hotbar; without Cheat Sheet, K stays.
-            if (keyboard.IsKeyDown(CameraKey()) && _dioramaCooldown <= 0f)
+            if (keyboard.IsKeyDown(CameraKey()) && _cameraCooldown <= 0f)
             {
-                _dioramaCooldown = 0.3f;
+                _cameraCooldown = 0.3f;
                 CurrentCameraMode = CurrentCameraMode switch
                 {
                     CameraMode.FirstPerson => CameraMode.ThirdPersonBehind,
-                    CameraMode.ThirdPersonBehind => CameraMode.Diorama25D,
                     _ => CameraMode.FirstPerson,
                 };
                 if (TerrariumConfig.Instance != null)
@@ -639,7 +617,6 @@ namespace Terrarium3D
                 Main.NewText(CurrentCameraMode switch
                 {
                     CameraMode.ThirdPersonBehind => "Modo 3a Pessoa ativo!",
-                    CameraMode.Diorama25D => "Modo Diorama 2.5D ativo!",
                     _ => "Modo 1a Pessoa ativo!",
                 }, 150, 210, 255);
             }
@@ -695,18 +672,15 @@ namespace Terrarium3D
                     Player.Position.Z = z + 0.5f;
             }
 
-            // Arrow-key backup look (first/third person only).
-            if (!DioramaMode)
-            {
-                if (keyboard.IsKeyDown(Keys.Left))
-                    Player.Yaw += ArrowLookRate * dt;
-                if (keyboard.IsKeyDown(Keys.Right))
-                    Player.Yaw -= ArrowLookRate * dt;
-                if (keyboard.IsKeyDown(Keys.Up))
-                    Player.Pitch = Math.Clamp(Player.Pitch + ArrowLookRate * dt, -PitchLimit, PitchLimit);
-                if (keyboard.IsKeyDown(Keys.Down))
-                    Player.Pitch = Math.Clamp(Player.Pitch - ArrowLookRate * dt, -PitchLimit, PitchLimit);
-            }
+            // Arrow-key backup look.
+            if (keyboard.IsKeyDown(Keys.Left))
+                Player.Yaw += ArrowLookRate * dt;
+            if (keyboard.IsKeyDown(Keys.Right))
+                Player.Yaw -= ArrowLookRate * dt;
+            if (keyboard.IsKeyDown(Keys.Up))
+                Player.Pitch = Math.Clamp(Player.Pitch + ArrowLookRate * dt, -PitchLimit, PitchLimit);
+            if (keyboard.IsKeyDown(Keys.Down))
+                Player.Pitch = Math.Clamp(Player.Pitch - ArrowLookRate * dt, -PitchLimit, PitchLimit);
 
             // A click with a UI open belongs to the UI, never to the world behind it.
             MouseState mouse = !uiOpen ? Mouse.GetState()
@@ -715,8 +689,7 @@ namespace Terrarium3D
             Vector2 lookDelta = Vector2.Zero;
             // Mouse look around the viewport center; skip recenter on the first
             // frame after enabling 3D or closing a UI so the camera never jumps.
-            // Diorama mode keeps the free cursor for point-and-click aiming.
-            if (!DioramaMode && !uiOpen)
+            if (!uiOpen)
             {
                 int cx = Main.screenWidth / 2;
                 int cy = Main.screenHeight / 2;
@@ -743,22 +716,14 @@ namespace Terrarium3D
             bool mountPressed = keyboard.IsKeyDown(Keys.R) && !_wasR;
             _wasR = keyboard.IsKeyDown(Keys.R);
 
-            float cartAccel;
-            if (DioramaMode)
-            {
-                cartAccel = (keyboard.IsKeyDown(Keys.D) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.A) ? 1f : 0f);
-            }
-            else
-            {
-                Vector3 fwd = new(-MathF.Sin(Player.Yaw), 0f, -MathF.Cos(Player.Yaw));
-                Vector3 right = new(MathF.Cos(Player.Yaw), 0f, -MathF.Sin(Player.Yaw));
-                cartAccel = Math.Clamp(fwd.X * forwardInput + right.X * rightInput, -1f, 1f);
-            }
+            Vector3 fwd = new(-MathF.Sin(Player.Yaw), 0f, -MathF.Cos(Player.Yaw));
+            Vector3 right = new(MathF.Cos(Player.Yaw), 0f, -MathF.Sin(Player.Yaw));
+            float cartAccel = Math.Clamp(fwd.X * forwardInput + right.X * rightInput, -1f, 1f);
 
             mountPressed &= !Mount3D.TookMountKey();
-            // Junctions follow the look, as ropes do: W and S already drive the cart. The diorama has no look.
-            bool cartUp = DioramaMode ? forwardInput > 0f : Player.Pitch > 0.45f;
-            bool cartDown = dropThrough || (DioramaMode ? forwardInput < 0f : Player.Pitch < -0.45f);
+            // Junctions follow the look, as ropes do: W and S already drive the cart.
+            bool cartUp = Player.Pitch > 0.45f;
+            bool cartDown = dropThrough || Player.Pitch < -0.45f;
             bool ridingCart = Minecart3D.Update(dt, local, Player, cartAccel, jump, mountPressed, cartUp, cartDown);
             _tapClock += dt;
             Vector3 dashWish = Vector3.Zero;
@@ -778,36 +743,16 @@ namespace Terrarium3D
             if (dDown && !_wasD) _lastTapD = _tapClock;
             if (xDown && !_wasX) _lastTapX = _tapClock;
             _wasW = wDown; _wasS = sDown; _wasA = aDown; _wasD = dDown; _wasX = xDown;
-            if (DioramaMode)
-            {
-                float moveX = (dDown ? 1f : 0f) - (aDown ? 1f : 0f);
-                float moveZ = (sDown ? 1f : 0f) - (wDown ? 1f : 0f);
-                if (doubleD || doubleA || doubleW || doubleS)
-                    dashWish = new Vector3(moveX, 0f, moveZ);
-                else if (xPressed)
-                    dashWish = (moveX != 0f || moveZ != 0f) ? new Vector3(moveX, 0f, moveZ)
-                        : new Vector3(-MathF.Sin(Player.FacingYaw), 0f, -MathF.Cos(Player.FacingYaw));
-                if (!ridingCart)
-                {
-                    // Classic side-scroller + depth: A/D along X, W/S into/out of Z.
-                    Player.UpdateDiorama(dt, moveX, moveZ, jump, sprint, dropThrough, local, dashWish);
-                }
-            }
-            else
-            {
-                Vector3 fwd = new(-MathF.Sin(Player.Yaw), 0f, -MathF.Cos(Player.Yaw));
-                Vector3 right = new(MathF.Cos(Player.Yaw), 0f, -MathF.Sin(Player.Yaw));
-                if (doubleW) dashWish = fwd;
-                else if (doubleS) dashWish = -fwd;
-                else if (doubleD) dashWish = right;
-                else if (doubleA) dashWish = -right;
-                else if (xPressed)
-                    dashWish = (forwardInput != 0f || rightInput != 0f)
-                        ? fwd * forwardInput + right * rightInput
-                        : fwd;
-                if (!ridingCart)
-                    Player.Update(dt, forwardInput, rightInput, jump, sprint, dropThrough, local, dashWish);
-            }
+            if (doubleW) dashWish = fwd;
+            else if (doubleS) dashWish = -fwd;
+            else if (doubleD) dashWish = right;
+            else if (doubleA) dashWish = -right;
+            else if (xPressed)
+                dashWish = (forwardInput != 0f || rightInput != 0f)
+                    ? fwd * forwardInput + right * rightInput
+                    : fwd;
+            if (!ridingCart)
+                Player.Update(dt, forwardInput, rightInput, jump, sprint, dropThrough, local, dashWish);
             if (!ridingCart)
                 Liquid3D.UpdatePlayerLiquid(dt, Player, jump);
             LiquidFlow3D.Step();
@@ -825,7 +770,7 @@ namespace Terrarium3D
             MobilityVfx3D.Update(dt);
 
             GetAimRay(out Vector3 eye, out Vector3 dir, out float reach, mouse.X, mouse.Y);
-            if (!DioramaMode && !Mount3D.IsDrill)
+            if (!Mount3D.IsDrill)
                 reach = ToolReach(local, local.HeldItem, reach, placing: local.HeldItem?.createTile >= TileID.Dirt);
             _aimed = CurrentTarget = Raycast3D.Cast(eye, dir, reach, out Raycast3D.HitResult hit) ? hit : null;
             (_aimEye, _aimDir) = (eye, dir);
@@ -837,9 +782,9 @@ namespace Terrarium3D
                 CurrentTarget = prop;
                 toolLimit = prop.Distance + 0.15f;
             }
-            else if (SandboxHooks.SmartCursorActive && !DioramaMode && !Mount3D.IsDrill && local.HeldItem != null && local.HeldItem.pick > 0)
+            else if (SandboxHooks.SmartCursorActive && !Mount3D.IsDrill && local.HeldItem != null && local.HeldItem.pick > 0)
                 ApplySmartCursor(eye, dir, reach);
-            else if (!DioramaMode && !Mount3D.IsDrill && SmartTools3D.IsPlatformItem(local.HeldItem))
+            else if (!Mount3D.IsDrill && SmartTools3D.IsPlatformItem(local.HeldItem))
                 TryFindPlaceCell(local, eye, dir, out _); // shows where it goes
             RangedMagic3D.UpdateChanneling(dt, local, Player, eye, dir, mouse.LeftButton == ButtonState.Pressed && !Mount3D.BlocksItems);
             _enemyInView = FindEnemyInCone(eye, dir);
@@ -872,41 +817,26 @@ namespace Terrarium3D
                 SandboxHooks.TreeShakeTimer = MathF.Max(0f, SandboxHooks.TreeShakeTimer - dt);
             _placeCooldown -= dt;
             _rightPress.Track(mouse.RightButton == ButtonState.Pressed);
-            UpdateHeldMotion(dt, local.HeldItem, mouse.LeftButton == ButtonState.Pressed && !DioramaMode && !Mount3D.BlocksItems, lookDelta);
+            UpdateHeldMotion(dt, local.HeldItem, mouse.LeftButton == ButtonState.Pressed && !Mount3D.BlocksItems, lookDelta);
             _torchCooldown -= dt;
-            _dioramaCooldown -= dt;
-            if (Mount3D.UpdateAbility(dt, local, Player, eye, dir, mouse.LeftButton == ButtonState.Pressed, mouse.RightButton == ButtonState.Pressed, DioramaMode))
+            _cameraCooldown -= dt;
+            if (Mount3D.UpdateAbility(dt, local, Player, eye, dir, mouse.LeftButton == ButtonState.Pressed, mouse.RightButton == ButtonState.Pressed))
                 _mineCooldown = _placeCooldown = 0.05f; // the drill owns both buttons
 
             if (mouse.LeftButton == ButtonState.Pressed && _mineCooldown <= 0f)
             {
                 bool broke = local.HeldItem is { IsAir: false } tool && (tool.pick > 0 || tool.axe > 0 || tool.hammer > 0)
                     && Breakables3D.Swing(eye, dir, 3f) > 0;
-                Vector3 meleeOrigin = DioramaMode ? Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f) : eye;
-                Vector3 meleeDir = dir;
-                if (DioramaMode)
-                {
-                    if (CurrentTarget.HasValue)
-                    {
-                        Vector3 hitCenter = new Vector3(CurrentTarget.Value.Tx + 0.5f, -(CurrentTarget.Value.Ty + 0.5f), CurrentTarget.Value.Z + 0.5f);
-                        Vector3 delta = hitCenter - meleeOrigin;
-                        meleeDir = delta.LengthSquared() > 1e-4f ? Vector3.Normalize(delta) : new Vector3(-MathF.Sin(Player.FacingYaw), 0f, -MathF.Cos(Player.FacingYaw));
-                    }
-                    else
-                    {
-                        meleeDir = new Vector3(-MathF.Sin(Player.FacingYaw), 0f, -MathF.Cos(Player.FacingYaw));
-                    }
-                }
 
-                if (Melee3D.TryAttack(local, Player, meleeOrigin, meleeDir, out float meleeCooldown))
+                if (Melee3D.TryAttack(local, Player, eye, dir, out float meleeCooldown))
                 {
-                    PlayerBillboard3D.Use(local.HeldItem, meleeDir, meleeCooldown);
+                    PlayerBillboard3D.Use(local.HeldItem, dir, meleeCooldown);
                     _mineCooldown = meleeCooldown;
                 }
                 else if (RangedMagic3D.IsCustom3D(local.HeldItem)
-                    && RangedMagic3D.TryUse(local, Player, meleeOrigin, meleeDir, out float rangedCooldown))
+                    && RangedMagic3D.TryUse(local, Player, eye, dir, out float rangedCooldown))
                 {
-                    PlayerBillboard3D.Use(local.HeldItem, meleeDir, rangedCooldown);
+                    PlayerBillboard3D.Use(local.HeldItem, dir, rangedCooldown);
                     _mineCooldown = rangedCooldown;
                 }
                 else if (Placing3D.IsExtractinatorItem(local.HeldItem)
@@ -1078,9 +1008,8 @@ namespace Terrarium3D
                 foreach (GameInterfaceLayer layer in layers)
                     if (FloatingHud3D.Marks2DWorld(layer.Name))
                         layer.Active = false;
-            // Hide Terraria's red cursor in 1st/3rd person gameplay; UI,
-            // Diorama and 2D modes keep it automatically.
-            if (Active3D && !DioramaMode && !Main.gameMenu && !IsUiOpen(Main.LocalPlayer))
+            // Hide Terraria's red cursor in 3D gameplay; UI and 2D keep it.
+            if (Active3D && !Main.gameMenu && !IsUiOpen(Main.LocalPlayer))
             {
                 for (int i = 0; i < layers.Count; i++)
                 {
@@ -1251,9 +1180,7 @@ namespace Terrarium3D
                 }
 
                 Vector3 camEye;
-                if (DioramaMode)
-                    camEye = new Vector3(Player.Position.X, Player.Position.Y + 6.5f, -19.5f);
-                else if (ThirdPersonMode)
+                if (ThirdPersonMode)
                     GetChaseCamera(Player, out camEye, out _);
                 else
                     camEye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
@@ -1263,7 +1190,7 @@ namespace Terrarium3D
                 DrawCrosshairAndStatus(spriteBatch, _renderer?.SampleHandLight(Player) ?? Color.White);
                 if (!Main.gameMenu && !IsUiOpen(Main.LocalPlayer))
                     Grapple3D.DrawAimMarker(spriteBatch, _backgroundPixel, Main.LocalPlayer, Player,
-                        _renderer?.LastViewProjection ?? Matrix.Identity, Main.screenWidth, Main.screenHeight, !DioramaMode);
+                        _renderer?.LastViewProjection ?? Matrix.Identity, Main.screenWidth, Main.screenHeight);
                 Danger3D.DrawHud(spriteBatch);
                 DebugCapture.SceneDrawn();
             }
@@ -1280,7 +1207,7 @@ namespace Terrarium3D
                 return;
 
             Vector2 center = new Vector2(Main.screenWidth / 2f, Main.screenHeight / 2f);
-            if (!DioramaMode && !IsUiOpen(Main.LocalPlayer))
+            if (!IsUiOpen(Main.LocalPlayer))
             {
                 Vector2 plusSize = font.MeasureString("+");
                 Vector2 plusOrigin = plusSize * 0.5f;
@@ -1327,21 +1254,13 @@ namespace Terrarium3D
 
             float fx = -MathF.Sin(Player.Yaw);
             float fz = -MathF.Cos(Player.Yaw);
-            string cameraLabel = CurrentCameraMode switch
-            {
-                CameraMode.FirstPerson => "1a Pessoa",
-                CameraMode.ThirdPersonBehind => "3a Pessoa",
-                _ => "Diorama 2.5D",
-            };
-            string dirLabel = DioramaMode ? ""
-                : MathF.Abs(fx) >= MathF.Abs(fz)
-                    ? (fx >= 0f ? "Leste (->)" : "Oeste (<-)")
-                    : (fz < 0f ? "Vidro Frente" : "Vidro Fundo");
+            string cameraLabel = ThirdPersonMode ? "3a Pessoa" : "1a Pessoa";
+            string dirLabel = MathF.Abs(fx) >= MathF.Abs(fz)
+                ? (fx >= 0f ? "Leste (->)" : "Oeste (<-)")
+                : (fz < 0f ? "Vidro Frente" : "Vidro Fundo");
             Renderer3D.GetBiomeColors(out _, out _, out string biomeName);
             string camKey = CameraKey().ToString();
-            string status = DioramaMode
-                ? $"3D | {cameraLabel} | Z {Player.CurrentLayer}/{World3D.Depth} | {biomeName} | [V] 2D  [{camKey}] Camera"
-                : $"3D | {cameraLabel} | Z {Player.CurrentLayer}/{World3D.Depth} | {dirLabel} | {biomeName} | [V] 2D  [{camKey}] Camera";
+            string status = $"3D | {cameraLabel} | Z {Player.CurrentLayer}/{World3D.Depth} | {dirLabel} | {biomeName} | [V] 2D  [{camKey}] Camera";
             Vector2 statusPos = new Vector2(12f, Main.screenHeight - 36f);
             spriteBatch.DrawString(font, status, statusPos + new Vector2(1f, 1f), Color.Black, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
             spriteBatch.DrawString(font, status, statusPos, Color.White, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
@@ -2131,7 +2050,7 @@ namespace Terrarium3D
         private bool TryFindPlaceCell(Player local, Vector3 eye, Vector3 dir, out SmartTools3D.Point3 cell)
         {
             bool found = FindPlaceCell(local, eye, dir, out cell);
-            SmartTools3D.PlaceTarget = found && !DioramaMode && SmartTools3D.IsPlatformItem(local.HeldItem) ? cell : null;
+            SmartTools3D.PlaceTarget = found && SmartTools3D.IsPlatformItem(local.HeldItem) ? cell : null;
             return found;
         }
 
@@ -2139,9 +2058,9 @@ namespace Terrarium3D
         {
             Item held = local.HeldItem;
             float reach = ToolReach(local, held, 7f, placing: true);
-            if (SandboxHooks.SmartCursorActive && !DioramaMode && SmartTools3D.IsTorch(held))
+            if (SandboxHooks.SmartCursorActive && SmartTools3D.IsTorch(held))
                 return SmartTools3D.FindTorchCell(eye, dir, reach, out cell);
-            if (SandboxHooks.SmartCursorActive && !DioramaMode && SmartTools3D.IsPlatformItem(held))
+            if (SandboxHooks.SmartCursorActive && SmartTools3D.IsPlatformItem(held))
                 return SmartTools3D.FindPlatformCell(eye, dir, reach, Player, out cell);
             if (SmartTools3D.FindPlatformFace(eye, dir, CurrentTarget?.Distance ?? reach, out cell))
                 return SmartTools3D.IsPlatformItem(held) || Player.CanPlaceAt(cell.X, cell.Y, cell.Z); // a platform does not trap the player
@@ -2151,7 +2070,7 @@ namespace Terrarium3D
                 return Player.CanPlaceAt(cell.X, cell.Y, cell.Z);
             }
             cell = default;
-            if (!SandboxHooks.SmartCursorActive || DioramaMode)
+            if (!SandboxHooks.SmartCursorActive)
                 return false;
             bool platform = TileID.Sets.Platforms[held.createTile];
             return (platform || Main.tileSolid[held.createTile] && !Main.tileSolidTop[held.createTile] && !Main.tileFrameImportant[held.createTile])

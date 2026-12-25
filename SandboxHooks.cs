@@ -31,7 +31,7 @@ public static class SandboxHooks
         set => Terraria.Main.SmartCursorWanted_Mouse = value;
     }
 
-    // Active Last Prism continuous beam state for both Original3D and Astra3D VFX.
+    // Active Last Prism continuous beam state.
     public static bool LastPrismActive { get; set; }
     public static float LastPrismCharge { get; set; } // 0..1 convergence
     public static Vector3 LastPrismOrigin { get; set; }

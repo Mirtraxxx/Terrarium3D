@@ -309,9 +309,7 @@ public static partial class Grapple3D
         int kind = KindOf(type);
         float rangePx = Range(kind);
         float speedBlocks = item.shootSpeed / 16f;
-        Vector3 defaultTarget = TerrariumSystem.DioramaMode && MathF.Abs(look.Z) > 1e-3f
-            ? eye + look * ((center.Z - eye.Z) / look.Z)
-            : eye + look * AimReach;
+        Vector3 defaultTarget = eye + look * AimReach;
         Vector3 defaultDir = defaultTarget - center;
         defaultDir = defaultDir.LengthSquared() > 1e-4f ? Vector3.Normalize(defaultDir) : look;
 
@@ -400,22 +398,13 @@ public static partial class Grapple3D
             Vector3.Distance(center, defaultTarget) * 16f, rangePx, type);
     }
 
-    // From the player's camera toward the crosshair (or the diorama cursor).
+    // From the player's camera toward the crosshair.
     private static void GetLookRay(Player3D body, Vector3 center, out Vector3 eye, out Vector3 look)
     {
         eye = body.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
         look = new Vector3(-MathF.Sin(body.Yaw) * MathF.Cos(body.Pitch), MathF.Sin(body.Pitch),
             -MathF.Cos(body.Yaw) * MathF.Cos(body.Pitch));
-        if (TerrariumSystem.DioramaMode)
-        {
-            TerrariumSystem.GetDioramaCamera(body, out eye, out Vector3 forward);
-            Vector3 right = Vector3.Normalize(Vector3.Cross(forward, Vector3.UnitY));
-            float tan = MathF.Tan(MathHelper.ToRadians(28f));
-            look = Vector3.Normalize(forward
-                + right * ((PlayerInput.MouseX - Main.screenWidth * 0.5f) * tan / Math.Max(1f, Main.screenWidth * 0.5f))
-                - Vector3.UnitY * ((PlayerInput.MouseY - Main.screenHeight * 0.5f) * tan / Math.Max(1f, Main.screenHeight * 0.5f)));
-        }
-        else if (TerrariumSystem.ThirdPersonMode)
+        if (TerrariumSystem.ThirdPersonMode)
         {
             TerrariumSystem.GetChaseCamera(body, out Vector3 camera, out look);
             eye = camera + look * MathF.Max(0f, Vector3.Dot(center - camera, look));
@@ -959,7 +948,7 @@ public static partial class Grapple3D
     // ------------------------------------------------------------------
 
     internal static void DrawAimMarker(SpriteBatch spriteBatch, Texture2D pixel, Player local, Player3D body,
-        Matrix viewProjection, int screenWidth, int screenHeight, bool showAtCrosshair)
+        Matrix viewProjection, int screenWidth, int screenHeight)
     {
         if (spriteBatch == null || pixel == null || pixel.IsDisposed || local == null || body == null)
             return;
@@ -968,14 +957,12 @@ public static partial class Grapple3D
             return;
 
         Vector2 crosshair = new(screenWidth * 0.5f, screenHeight * 0.5f);
-        if (!showAtCrosshair && TerrariumSystem.DioramaMode)
-            crosshair = new Vector2(PlayerInput.MouseX, PlayerInput.MouseY);
 
         if (aim.CanCatch)
         {
             Vector2 at = crosshair;
             bool projected = false;
-            if (aim.AimAssisted || TerrariumSystem.DioramaMode)
+            if (aim.AimAssisted)
             {
                 Vector4 clip = Vector4.Transform(new Vector4(aim.Spot, 1f), viewProjection);
                 if (clip.W > 0.01f)

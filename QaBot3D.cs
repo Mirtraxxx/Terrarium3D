@@ -33,7 +33,6 @@ internal static class QaBot3D
     private static bool mounted, torchPlaced, weaponSpawned, qa3OffCenter, qa4OffCenter, qa4TorchPlaced, qa10Touching, qa10ClimbingTouching;
     private static string qa1WallType = "";
     private static BackgroundStyle origBackground;
-    private static WeaponVfxStyle origWeapon;
     private static bool origGod, origFly, origInstant, origMining, origSmart, origPrism;
     private static float origMiningProgress, origPrismCharge, origPrismLength;
     private static Vector3 origPrismOrigin, origPrismDir;
@@ -106,7 +105,6 @@ internal static class QaBot3D
         try
         {
             origBackground = TerrariumConfig.Instance?.BackgroundMode ?? BackgroundStyle.CloseDiorama;
-            origWeapon = TerrariumConfig.Instance?.WeaponVfxMode ?? WeaponVfxStyle.AstraCreative3D;
             origGod = SandboxHooks.GodMode;
             origFly = SandboxHooks.FlyMode;
             origInstant = SandboxHooks.InstantMine;
@@ -132,7 +130,6 @@ internal static class QaBot3D
             if (cfg != null)
             {
                 cfg.BackgroundMode = origBackground;
-                cfg.WeaponVfxMode = origWeapon;
             }
         }
         catch { }
@@ -200,7 +197,7 @@ internal static class QaBot3D
     }
 
     private static void SetScene(Vector3 pos, float yaw, float pitch, CameraMode mode,
-        BackgroundStyle? background = null, WeaponVfxStyle? weapon = null,
+        BackgroundStyle? background = null,
         bool clearLighting = false, double? time = null, bool? dayTime = null)
     {
         var camera = TerrariumSystem.Player;
@@ -217,7 +214,6 @@ internal static class QaBot3D
             if (cfg != null)
             {
                 if (background.HasValue) cfg.BackgroundMode = background.Value;
-                if (weapon.HasValue) cfg.WeaponVfxMode = weapon.Value;
             }
         }
         catch { }
@@ -275,15 +271,10 @@ internal static class QaBot3D
         new() { Id = "bg_03_elevated_parallax", Shot = "bg_03_elevated_parallax.png", WaitFrames = 20 },
         new() { Id = "tour_forest_36depth", Shot = "tour_forest_36depth.png", WaitFrames = 20 },
         new() { Id = "tour_thirdperson_behind", Shot = "tour_thirdperson_behind.png", WaitFrames = 20 },
-        new() { Id = "tour_diorama_25d", Shot = "tour_diorama_25d.png", WaitFrames = 20 },
         new() { Id = "tour_snow_biome", Shot = "tour_snow_biome.png", WaitFrames = 20 },
         new() { Id = "tour_cave_torch", Shot = "tour_cave_torch.png", WaitFrames = 25 },
-        new() { Id = "weapon_terrablade_original", Shot = "weapon_terrablade_original.png", WaitFrames = 20, SpawnDelay = 7 },
-        new() { Id = "weapon_terrablade_astra", Shot = "weapon_terrablade_astra.png", WaitFrames = 20, SpawnDelay = 7 },
-        new() { Id = "weapon_daedalus_original", Shot = "weapon_daedalus_original.png", WaitFrames = 22, SpawnDelay = 12 },
-        new() { Id = "weapon_daedalus_astra", Shot = "weapon_daedalus_astra.png", WaitFrames = 22, SpawnDelay = 12 },
-        new() { Id = "weapon_lastprism_original", Shot = "weapon_lastprism_original.png", WaitFrames = 20 },
-        new() { Id = "weapon_lastprism_astra", Shot = "weapon_lastprism_astra.png", WaitFrames = 20 },
+        new() { Id = "weapon_daedalus", Shot = "weapon_daedalus.png", WaitFrames = 22, SpawnDelay = 12 },
+        new() { Id = "weapon_lastprism", Shot = "weapon_lastprism.png", WaitFrames = 20 },
     };
 
     internal static bool TickWorld(TerrariumSystem system)
@@ -959,11 +950,6 @@ internal static class QaBot3D
                 }
                 break;
             }
-            case "tour_diorama_25d":
-                TrySurfaceSpot(out var diorama);
-                SetScene(diorama, -MathF.PI / 2f, 0f, CameraMode.Diorama25D,
-                    background: BackgroundStyle.CloseDiorama, clearLighting: true, time: 27000, dayTime: true);
-                break;
             case "tour_snow_biome":
             {
                 if (TryFindSnow(out int snowX, out int snowY) && TryGround(snowX, out int gy))
@@ -1005,15 +991,9 @@ internal static class QaBot3D
                     -MathF.PI / 2f, -0.18f, CameraMode.FirstPerson, clearLighting: true, time: 27000, dayTime: true);
                 break;
             }
-            case "weapon_terrablade_original":
-            case "weapon_daedalus_original":
-            case "weapon_lastprism_original":
-                PrepareWeapon(step, WeaponVfxStyle.TerrariaOriginal3D);
-                break;
-            case "weapon_terrablade_astra":
-            case "weapon_daedalus_astra":
-            case "weapon_lastprism_astra":
-                PrepareWeapon(step, WeaponVfxStyle.AstraCreative3D);
+            case "weapon_daedalus":
+            case "weapon_lastprism":
+                PrepareWeapon(step);
                 break;
             default:
                 TrySurfaceSpot(out var any);
@@ -1022,7 +1002,7 @@ internal static class QaBot3D
         }
     }
 
-    private static void PrepareWeapon(Step step, WeaponVfxStyle style)
+    private static void PrepareWeapon(Step step)
     {
         Vector3 pos;
         if (TryFindForestSpot(out int fx, out int gy))
@@ -1033,7 +1013,7 @@ internal static class QaBot3D
             pos = fallback;
         }
         SetScene(pos, -MathF.PI / 2f, 0f, CameraMode.FirstPerson,
-            background: BackgroundStyle.CurvedHorizonMist, weapon: style, clearLighting: true, time: 50000, dayTime: false);
+            background: BackgroundStyle.CurvedHorizonMist, clearLighting: true, time: 50000, dayTime: false);
         WeaponVfx3D.Reset();
         if (step.Id.Contains("lastprism"))
         {
@@ -1123,9 +1103,7 @@ internal static class QaBot3D
                 weaponSpawned = true;
                 var eye = camera.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
                 var fwd = Forward(camera.Yaw, camera.Pitch);
-                if (step.Id.Contains("terrablade"))
-                    WeaponVfx3D.SpawnTerraWave(eye + fwd * 1.4f, fwd, 22f);
-                else if (step.Id.Contains("daedalus"))
+                if (step.Id.Contains("daedalus"))
                     WeaponVfx3D.SpawnDaedalusVolley(eye + fwd * 11f + Vector3.Up * 11f, eye + fwd * 11f - Vector3.Up * 1.5f, fwd, ItemID.HolyArrow);
             }
         }
@@ -1184,8 +1162,7 @@ internal static class QaBot3D
                     $"mounted={mounted} dx={camera.Position.X - startX:F3} startX={startX:F3} endX={camera.Position.X:F3} {FpsDetail()}");
                 try { Minecart3D.Dismount(camera, jumpOff: false); } catch { }
                 break;
-            case "weapon_lastprism_original":
-            case "weapon_lastprism_astra":
+            case "weapon_lastprism":
                 SandboxHooks.LastPrismActive = false;
                 break;
             default:

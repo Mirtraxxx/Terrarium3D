@@ -179,7 +179,7 @@ public static class OceanChecks
         void Take(string kind, int cx, int cy)
         {
             if (fresh) Liquid3D.Reset();
-            rebuild.Invoke(null, new object[] { cx, cy, World3D.Depth, false, cy > 165 });
+            rebuild.Invoke(null, new object[] { cx, cy, World3D.Depth, cy > 165 });
             ulong hash = 14695981039346656037;
             int total = 0;
             void Mix(float f) => hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(f)) * 1099511628211;

@@ -174,7 +174,7 @@ public static class PlayerMechanicsChecks
     {
         Main.myPlayer = 0;
         p.Update(0);
-        TerrariumSystem.Player.UpdateDiorama(1f / 60f, moveX, moveZ, jump, sprint, down, p, dashWish);
+        TerrariumSystem.Player.Walk(1f / 60f, moveX, moveZ, jump, sprint, down, p, dashWish);
         Liquid3D.UpdatePlayerLiquid(1f / 60f, TerrariumSystem.Player, jump);
         TerrariumSystem.Player.SyncToTerraria(p);
         Liquid3D.UpdatePlayerBreath(p, TerrariumSystem.Player);
@@ -1129,7 +1129,7 @@ public static class PlayerMechanicsChecks
         {
             p.GetDamage(Terraria.ModLoader.DamageClass.Melee) *= 2f;
             p.GetCritChance(Terraria.ModLoader.DamageClass.Melee) += 100f;
-            TerrariumSystem.Player.UpdateDiorama(1f / 60f, 0f, 0f, false, false, false, p, t == 0 ? Vector3.UnitX : default);
+            TerrariumSystem.Player.Walk(1f / 60f, 0f, 0f, false, false, false, p, t == 0 ? Vector3.UnitX : default);
             if (target.life < 2000)
             {
                 eocImmune = p.immuneTime;
@@ -1168,7 +1168,7 @@ public static class PlayerMechanicsChecks
         for (int t = 0; t < 10 && !hitPrimary; t++)
         {
             p.GetCritChance(Terraria.ModLoader.DamageClass.Melee) += 100f;
-            TerrariumSystem.Player.UpdateDiorama(1f / 60f, 0f, 0f, false, false, false, p, t == 0 ? Vector3.UnitX : default);
+            TerrariumSystem.Player.Walk(1f / 60f, 0f, 0f, false, false, false, p, t == 0 ? Vector3.UnitX : default);
             if (primary.life < 2000)
             {
                 hitPrimary = true;

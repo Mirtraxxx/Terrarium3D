@@ -1,6 +1,6 @@
 # Terrarium 3D
 
-Mod de [tModLoader](https://store.steampowered.com/app/1281930/tModLoader/) que transforma o teu mundo de Terraria em 3D, com câmera em primeira pessoa, terceira pessoa ou diorama. O mapa 2D ganha 96 blocos de profundidade, e a fatia do meio continua sendo o mundo normal.
+Mod de [tModLoader](https://store.steampowered.com/app/1281930/tModLoader/) que transforma o teu mundo de Terraria em 3D, com câmera em primeira ou terceira pessoa. O mapa 2D ganha 96 blocos de profundidade, e a fatia do meio continua sendo o mundo normal.
 
 Ainda está em desenvolvimento, então espera uns bugs. Faz backup do teu mundo antes, ou testa num mundo novo.
 

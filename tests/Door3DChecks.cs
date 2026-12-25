@@ -119,7 +119,7 @@ internal static class Door3DChecks
             // Walking east into closed door is blocked.
             Player3D body = TerrariumSystem.Player;
             for (int t = 0; t < 40; t++)
-                body.UpdateDiorama(1f / 60f, 1f, 0f, false, false, false, Main.LocalPlayer);
+                body.Walk(1f / 60f, 1f, 0f, false, false, false, Main.LocalPlayer);
             Checks.Assert(body.Position.X < DoorX, $"closed off-HomeZ door did not block player (X={body.Position.X:F2})");
 
             // Right-click opens it.
@@ -136,7 +136,7 @@ internal static class Door3DChecks
 
             // Walking east passes through the open door.
             for (int t = 0; t < 60; t++)
-                body.UpdateDiorama(1f / 60f, 1f, 0f, false, false, false, Main.LocalPlayer);
+                body.Walk(1f / 60f, 1f, 0f, false, false, false, Main.LocalPlayer);
             Checks.Assert(body.Position.X > DoorX + 1.5f, $"player could not walk through open off-HomeZ door (X={body.Position.X:F2})");
 
             // Standing inside the doorway blocks closing.

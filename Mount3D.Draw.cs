@@ -66,7 +66,7 @@ public static partial class Mount3D
             * Matrix.CreateTranslation(pivot + Vector3.Up * _lift);
     }
 
-    public static void Draw(GraphicsDevice gd, Matrix view, Matrix projection, Player3D body, bool firstPerson, bool diorama,
+    public static void Draw(GraphicsDevice gd, Matrix view, Matrix projection, Player3D body, bool firstPerson,
         float fogStart, float fogEnd, Vector3 fogColor)
     {
         Parts.Clear();
@@ -101,7 +101,7 @@ public static partial class Mount3D
             if (riding)
             {
                 _inHand = firstPerson && IsDrill;
-                model = BuildParts(gd, body, firstPerson, diorama);
+                model = BuildParts(gd, body, firstPerson);
                 // The clamp and the ghost are drawn last, over the whole scene.
                 if (_inHand)
                     HoldClamp(view, projection);
@@ -123,7 +123,7 @@ public static partial class Mount3D
 
     // Collects this frame's sprites from Mount.Draw, places their meshes and
     // returns the model-to-world matrix.
-    private static Matrix BuildParts(GraphicsDevice gd, Player3D body, bool firstPerson, bool diorama)
+    private static Matrix BuildParts(GraphicsDevice gd, Player3D body, bool firstPerson)
     {
         Parts.Clear();
         Player local = Main.LocalPlayer;
@@ -187,8 +187,6 @@ public static partial class Mount3D
                         * Matrix.CreateRotationZ(rotation)
                         * Matrix.CreateScale(1f / 16f, -1f / 16f, 1f / 16f);
                     Vector3 at = new(d.position.X / 16f, (pxHalf - d.position.Y) / 16f, 0f);
-                    if (ring && diorama)
-                        at.Z = 0.8f * Math.Clamp(-MathF.Sin(yaw) * 3f, -1f, 1f); // behind the rider, as in 2D
                     if (_inHand)
                     {
                         Parts.Add(new Part(mesh, d.texture, sheet, d.color));

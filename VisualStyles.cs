@@ -15,12 +15,6 @@ public enum UndergroundBackgroundStyle : byte
     ReliefRock = 1
 }
 
-public enum WeaponVfxStyle
-{
-    TerrariaOriginal3D = 0,
-    AstraCreative3D = 1
-}
-
 // What the open edges of natural ground do. Buildings are square in all three.
 public enum GroundShape : byte
 {

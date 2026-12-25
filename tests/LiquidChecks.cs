@@ -313,7 +313,7 @@ public static class LiquidChecks
     {
         typeof(World3D).GetField("lastSkyTx", Any).SetValue(null, int.MinValue);
         if (fresh) Liquid3D.Reset();
-        typeof(Liquid3D).GetMethod("Rebuild", Any).Invoke(null, new object[] { cx, cy, World3D.Depth, false, cy > 165 });
+        typeof(Liquid3D).GetMethod("Rebuild", Any).Invoke(null, new object[] { cx, cy, World3D.Depth, cy > 165 });
         var meshes = new[] { typeof(Liquid3D).GetField("Clear", Any).GetValue(null), typeof(Liquid3D).GetField("Molten", Any).GetValue(null) };
         var verticesField = meshes[0].GetType().GetField("Vertices", Any);
         var countField = meshes[0].GetType().GetField("Count", Any);
@@ -393,7 +393,7 @@ public static class LiquidChecks
             (lastX, lastY) = (cx, cy);
             if (fresh) Liquid3D.Reset();
             var clock = Stopwatch.StartNew();
-            rebuild.Invoke(null, new object[] { cx, cy, World3D.Depth, false, cy > 165 });
+            rebuild.Invoke(null, new object[] { cx, cy, World3D.Depth, cy > 165 });
             double ms = clock.Elapsed.TotalMilliseconds;
             ulong hash = 14695981039346656037;
             int total = 0;

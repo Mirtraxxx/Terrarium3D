@@ -42,7 +42,7 @@ internal static class CraftingChecks
         Main.myPlayer = 0;
         var player = new Player();
         Main.player[0] = player;
-        TerrariumSystem.SetCaptureMode(false);
+        TerrariumSystem.SetCaptureMode();
         return player;
     }
 

@@ -63,7 +63,7 @@ public static class Liquid3D
     private static int rippleScroll, magmaScroll;
     private static int centerX, centerY, version, cachedDepth, _flowVersion = -1, cachedLightVersion;
     private static ulong lastScan, lastLiquidHash;
-    private static bool valid, wasWet, cachedDiorama, cachedUnderground;
+    private static bool valid, wasWet, cachedUnderground;
 
     // Column solidity survives between rebuilds, so a rebuild only queries
     // tiles that are new or near a change. A column depends on tiles around it
@@ -548,7 +548,7 @@ public static class Liquid3D
 
     // Flow-override column: per-z liquid from LiquidFlow3D.TryGet, grouping
     // consecutive z with matching (type, quantized fill, face mask).
-    private static (Mesh Mesh, Color Tint, Color Side, Color Edge) FlowColors(int type, Color water, bool diorama, bool underground, int x, int y, float zMid)
+    private static (Mesh Mesh, Color Tint, Color Side, Color Edge) FlowColors(int type, Color water, bool underground, int x, int y, float zMid)
     {
         Mesh mesh = type == LiquidID.Lava ? Molten : Clear;
         Color tint = Tint(type, water);
@@ -572,11 +572,11 @@ public static class Liquid3D
         if (type == LiquidID.Water)
             side.A = 64;
         Color edge = side;
-        edge.A = (byte)(side.A * (diorama ? 0.48f : 0.72f));
+        edge.A = (byte)(side.A * 0.72f);
         return (mesh, tint, side, edge);
     }
 
-    private static void RebuildFlowColumn(int x, int y, int zLimit, bool diorama, bool underground, Color water, ref ulong hash)
+    private static void RebuildFlowColumn(int x, int y, int zLimit, bool underground, Color water, ref ulong hash)
     {
         float bottom = -y - 1f;
         bool belowDry = y + 1 >= Main.maxTilesY
@@ -620,7 +620,7 @@ public static class Liquid3D
                 if (rightDry && rightOpen[z]) curMask |= 8;
                 if (z == 0 || z == zLimit - 1)
                 {
-                    var (mesh, _, _, edge) = FlowColors(zt, water, diorama, underground, x, y, z + 0.5f);
+                    var (mesh, _, _, edge) = FlowColors(zt, water, underground, x, y, z + 0.5f);
                     mesh.Quad(new Vector3(x, bottom, z == 0 ? 0 : zLimit), Vector3.UnitX, Vector3.UnitY * zf, edge);
                 }
             }
@@ -629,7 +629,7 @@ public static class Liquid3D
                 continue;
             if (prevType != -1)
             {
-                var (mesh, tint, side, _) = FlowColors(prevType, water, diorama, underground, x, y, (runStart + z) * 0.5f);
+                var (mesh, tint, side, _) = FlowColors(prevType, water, underground, x, y, (runStart + z) * 0.5f);
                 Vector3 p = new(x, bottom, runStart);
                 Vector3 span = Vector3.UnitZ * (z - runStart);
                 Vector3 rise = Vector3.UnitY * prevFill;
@@ -645,7 +645,7 @@ public static class Liquid3D
         }
     }
 
-    private static void RebuildHiveColumn(int x, int y, int zLimit, bool diorama, bool underground, Color water, ref ulong hash)
+    private static void RebuildHiveColumn(int x, int y, int zLimit, bool underground, Color water, ref ulong hash)
     {
         float bottom = -y - 1f;
         Span<bool> open = _colSelf;
@@ -670,7 +670,7 @@ public static class Liquid3D
                 if (!TryGetFill(x + 1, y, z, out _, out _) && !World3D.IsSolid(x + 1, y, z)) curMask |= 8;
                 if (z == 0 || z == zLimit - 1)
                 {
-                    var (mesh, _, _, edge) = FlowColors(zt, water, diorama, underground, x, y, z + 0.5f);
+                    var (mesh, _, _, edge) = FlowColors(zt, water, underground, x, y, z + 0.5f);
                     mesh.Quad(new Vector3(x, bottom, z == 0 ? 0 : zLimit), Vector3.UnitX, Vector3.UnitY * zf, edge);
                 }
             }
@@ -679,7 +679,7 @@ public static class Liquid3D
                 continue;
             if (prevType != -1)
             {
-                var (mesh, tint, side, _) = FlowColors(prevType, water, diorama, underground, x, y, (runStart + z) * 0.5f);
+                var (mesh, tint, side, _) = FlowColors(prevType, water, underground, x, y, (runStart + z) * 0.5f);
                 Vector3 p = new(x, bottom, runStart);
                 Vector3 span = Vector3.UnitZ * (z - runStart);
                 Vector3 rise = Vector3.UnitY * prevFill;
@@ -695,7 +695,7 @@ public static class Liquid3D
         }
     }
 
-    private static void Rebuild(int cx, int cy, int depth, bool diorama, bool underground)
+    private static void Rebuild(int cx, int cy, int depth, bool underground)
     {
         int zLimit = Math.Min(depth, 128);
         RefreshColumns(cx, cy, depth);
@@ -711,12 +711,12 @@ public static class Liquid3D
             bool skyWater = island && SkyIsland3D.ColumnHasWater(x, y);
             if (LiquidFlow3D.ColumnHasOverride(x, y))
             {
-                RebuildFlowColumn(x, y, zLimit, diorama, underground, water, ref hash);
+                RebuildFlowColumn(x, y, zLimit, underground, water, ref hash);
                 continue;
             }
             if (Beehive3D.ColumnHasHoney(x, y) || (t.LiquidAmount > 0 && Beehive3D.IsInsideHive(x, y)))
             {
-                RebuildHiveColumn(x, y, zLimit, diorama, underground, water, ref hash);
+                RebuildHiveColumn(x, y, zLimit, underground, water, ref hash);
                 continue;
             }
             if (t.LiquidAmount == 0 && !skyWater)
@@ -747,7 +747,7 @@ public static class Liquid3D
                 Color dipSide = dipTint;
                 dipSide.A = 64;
                 Color dipEdge = dipSide;
-                dipEdge.A = (byte)(dipSide.A * (diorama ? 0.48f : 0.72f));
+                dipEdge.A = (byte)(dipSide.A * 0.72f);
                 float dipBottom = -y - 1f;
                 Vector3 dipRise = Vector3.UnitY * dipFill;
                 bool dipBelowDry = y + 1 >= Main.maxTilesY || Main.tile[x, y + 1].LiquidAmount == 0;
@@ -831,7 +831,7 @@ public static class Liquid3D
             if (type == LiquidID.Water)
                 side.A = 64;
             Color edge = side;
-            edge.A = (byte)(side.A * (diorama ? 0.48f : 0.72f));
+            edge.A = (byte)(side.A * 0.72f);
 
             float bottom = -y - 1f;
             Vector3 rise = Vector3.UnitY * fill;
@@ -923,7 +923,6 @@ public static class Liquid3D
         centerX = cx;
         centerY = cy;
         cachedDepth = depth;
-        cachedDiorama = diorama;
         cachedUnderground = underground;
         version = World3D.Version;
         _flowVersion = LiquidFlow3D.Version;
@@ -956,23 +955,23 @@ public static class Liquid3D
         return texture;
     }
 
-    public static void DrawWorldLiquids(GraphicsDevice gd, Matrix view, Matrix projection, Player3D player, bool diorama, bool underground, float fogStart, float fogEnd, Vector3 fogColor)
+    public static void DrawWorldLiquids(GraphicsDevice gd, Matrix view, Matrix projection, Player3D player, bool underground, float fogStart, float fogEnd, Vector3 fogColor)
     {
-        Prepare(player, diorama, underground);
-        DrawPrepared(gd, view, projection, player, diorama, underground, fogStart, fogEnd, fogColor);
+        Prepare(player, underground);
+        DrawPrepared(gd, view, projection, player, underground, fogStart, fogEnd, fogColor);
     }
 
     internal static (int Left, int Right) CommittedX =>
         (Math.Max(0, centerX - LiquidRadiusX), Math.Min(Main.maxTilesX, centerX + LiquidRadiusX + 1));
     internal static int CommittedY => centerY;
 
-    internal static void Prepare(Player3D player, bool diorama, bool underground)
+    internal static void Prepare(Player3D player, bool underground)
     {
         int x = (int)MathF.Floor(player.Position.X);
         int y = (int)MathF.Floor(-player.Position.Y);
         int depth = World3D.Depth;
         bool needRebuild = !valid || Math.Abs(x - centerX) >= 8 || Math.Abs(y - centerY) >= 8 ||
-            depth != cachedDepth || diorama != cachedDiorama || underground != cachedUnderground
+            depth != cachedDepth || underground != cachedUnderground
             || _flowVersion != LiquidFlow3D.Version
             || (underground && cachedLightVersion != CaveLight3D.LiveVersion);
         if (version != World3D.Version)
@@ -983,19 +982,19 @@ public static class Liquid3D
                 version = World3D.Version;
         }
         if (needRebuild)
-            Rebuild(x, y, depth, diorama, underground);
+            Rebuild(x, y, depth, underground);
         else if (Main.GameUpdateCount - lastScan >= 90)
         {
             // 1.5s: cheap integer hash of LiquidAmount/Type only (zero
             // World3D.IsSolid calls). Rebuild only when liquid actually flowed.
             if (LiquidHash(centerX, centerY) != lastLiquidHash)
-                Rebuild(x, y, depth, diorama, underground);
+                Rebuild(x, y, depth, underground);
             else
                 lastScan = Main.GameUpdateCount;
         }
     }
 
-    internal static void DrawPrepared(GraphicsDevice gd, Matrix view, Matrix projection, Player3D player, bool diorama, bool underground, float fogStart, float fogEnd, Vector3 fogColor)
+    internal static void DrawPrepared(GraphicsDevice gd, Matrix view, Matrix projection, Player3D player, bool underground, float fogStart, float fogEnd, Vector3 fogColor)
     {
         if (Clear.Count + Molten.Count == 0)
             return;

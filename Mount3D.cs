@@ -471,7 +471,7 @@ public static partial class Mount3D
         => body.Position + new Vector3(0f, (42 + Main.LocalPlayer.mount.HeightBoost) / 32f, 0f);
 
     // Runs every tick; true while the drill owns the mouse buttons.
-    public static bool UpdateAbility(float dt, Player local, Player3D body, Vector3 eye, Vector3 dir, bool left, bool right, bool diorama)
+    public static bool UpdateAbility(float dt, Player local, Player3D body, Vector3 eye, Vector3 dir, bool left, bool right)
     {
         UpdateSparks(dt);
         _beamCount = 0;
@@ -485,7 +485,7 @@ public static partial class Mount3D
         }
 
         Vector3 center = Center(body);
-        Vector3 aim = DrillAim(center, eye, dir, diorama, out float length, out _);
+        Vector3 aim = DrillAim(center, eye, dir, out float length, out _);
         Vector3 smooth = _aim * 0.85f + aim * 0.15f;
         _aim = smooth.LengthSquared() > 1e-4f ? Vector3.Normalize(smooth) : aim;
 
@@ -496,34 +496,20 @@ public static partial class Mount3D
         if (right)
             DrillWalls(local, center, eye, dir);
         // Aimed again: the outline is of what the next tick would break.
-        aim = DrillAim(center, eye, dir, diorama, out length, out _target);
+        aim = DrillAim(center, eye, dir, out length, out _target);
         UpdateOutline(local, center, aim, length, eye, dir);
         UpdateView(body, true, left || right, _target);
         return true;
     }
 
     // The drill's ray from the machine towards the crosshair, and how far it digs.
-    private static Vector3 DrillAim(Vector3 center, Vector3 eye, Vector3 dir, bool diorama, out float length, out Vector3 target)
+    private static Vector3 DrillAim(Vector3 center, Vector3 eye, Vector3 dir, out float length, out Vector3 target)
     {
-        float reach = BlockReach;
-        Vector3 aim;
-        if (diorama)
-        {
-            // The cursor ray starts at the far camera: aim at what it points to.
-            target = TerrariumSystem.CurrentTarget is { } hit
-                ? new Vector3(hit.Tx + 0.5f, -(hit.Ty + 0.5f), hit.Z + 0.5f)
-                : eye + dir * (MathF.Abs(dir.Z) > 0.01f ? (center.Z - eye.Z) / dir.Z : 20f);
-            aim = target - center;
-            reach = MathF.Min(BlockReach, aim.Length());
-        }
-        else
-        {
-            // Over the shoulder the two rays meet on the block under the crosshair;
-            // from the rider's own eye they meet at full reach.
-            target = eye + dir * (ThirdPerson && Raycast3D.Cast(eye, dir, BlockReach, out var hit) ? hit.Distance + 0.05f : BlockReach);
-            aim = target - center;
-        }
-        length = reach + BlockOvershoot;
+        // Over the shoulder the two rays meet on the block under the crosshair;
+        // from the rider's own eye they meet at full reach.
+        target = eye + dir * (ThirdPerson && Raycast3D.Cast(eye, dir, BlockReach, out var hit) ? hit.Distance + 0.05f : BlockReach);
+        Vector3 aim = target - center;
+        length = BlockReach + BlockOvershoot;
         return aim.LengthSquared() > 1e-4f ? Vector3.Normalize(aim) : Vector3.UnitX;
     }
 

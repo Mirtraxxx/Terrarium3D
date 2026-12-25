@@ -240,22 +240,9 @@ internal static class PlayerBillboard3D
         try
         {
             Player3D body = TerrariumSystem.Player;
-            Vector3 camera, forward;
-            if (TerrariumSystem.ThirdPersonMode)
-            {
-                TerrariumSystem.GetChaseCamera(body, out camera, out forward);
-                Right = Turn(body.FacingYaw, View(camera, body.Position, forward), TurnLimit, Math.Min(_tick - _turned, 10),
-                    ref _direction, ref _angle, p.direction);
-            }
-            else
-            {
-                // The diorama sees from too far for a turned plane to read as
-                // depth: it only looked thinner, so the sprite faces it.
-                TerrariumSystem.GetDioramaCamera(body, out _, out forward);
-                _direction = Facing(body.FacingYaw, forward, _direction, p.direction);
-                Right = Renderer3D.BillboardRight(forward);
-                _angle = 0;
-            }
+            TerrariumSystem.GetChaseCamera(body, out Vector3 camera, out Vector3 forward);
+            Right = Turn(body.FacingYaw, View(camera, body.Position, forward), TurnLimit, Math.Min(_tick - _turned, 10),
+                ref _direction, ref _angle, p.direction);
             _turned = _tick;
             if (_target == null || _target.IsDisposed || _target.GraphicsDevice != gd || _target.IsContentLost)
             {

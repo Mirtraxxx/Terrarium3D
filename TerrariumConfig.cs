@@ -105,11 +105,14 @@ public class TerrariumConfig : ModConfig
     [DefaultValue(CaveHeight.Double)]
     public CaveHeight CaveHeight { get; set; } = CaveHeight.Double;
 
-    [DefaultValue(WeaponVfxStyle.AstraCreative3D)]
-    public WeaponVfxStyle WeaponVfxMode { get; set; } = WeaponVfxStyle.AstraCreative3D;
+    private CameraMode _defaultCameraMode;
 
     [DefaultValue(CameraMode.FirstPerson)]
-    public CameraMode DefaultCameraMode { get; set; } = CameraMode.FirstPerson;
+    public CameraMode DefaultCameraMode
+    {
+        get => _defaultCameraMode;
+        set => _defaultCameraMode = System.Enum.IsDefined(value) ? value : CameraMode.FirstPerson; // a view that is gone
+    }
 
     public static TerrariumConfig Instance => ModContent.GetInstance<TerrariumConfig>();
 }

@@ -201,7 +201,7 @@ public static class MovementChecks
             if (p.Position.X > 320f) p.Position.X -= 200f;
             p.Position.Z = z;
             Vector3 before = p.Position;
-            p.UpdateDiorama(1f / 60f, alongZ ? 0f : move, alongZ ? -move : 0f, j, false, false, local);
+            p.Walk(1f / 60f, alongZ ? 0f : move, alongZ ? -move : 0f, j, false, false, local);
             if (t >= 0)
                 trace.Add(new Vector2(alongZ ? MathF.Abs(p.Velocity.Z) / 60f : p.Position.X - before.X,
                     before.Y - p.Position.Y) * (alongZ ? new Vector2(16f, 16f) : new Vector2(16f, 16f)));
@@ -316,7 +316,7 @@ public static class MovementChecks
             Tick(local, false, false);
             var p = new Player3D { Position = new Vector3(160f, -FloorY + 4 + Drop, z) };
             for (int t = 0; t < 240; t++)
-                p.UpdateDiorama(1f / 60f, t < 150 ? 0f : 1f, 0f, false, false, down, local);
+                p.Walk(1f / 60f, t < 150 ? 0f : 1f, 0f, false, false, down, local);
             return p.Position;
         }
         float surface = -FloorY + 4;
@@ -356,19 +356,19 @@ public static class MovementChecks
 
         var p = new Player3D { Position = new Vector3(150f, -FloorY, z) };
         for (int t = 0; t < 240; t++)
-            p.UpdateDiorama(0.05f, 1f, 0f, false, false, false, local);
+            p.Walk(0.05f, 1f, 0f, false, false, false, local);
         Checks.Assert(p.Position.X < 200f, $"ran through a one-block wall: x={p.Position.X}");
 
         p = new Player3D { Position = new Vector3(245f, -FloorY, z) };
         for (int t = 0; t < 120; t++)
         {
-            p.UpdateDiorama(0.05f, 0f, 0f, true, false, false, local);
+            p.Walk(0.05f, 0f, 0f, true, false, false, local);
             Checks.Assert(p.Position.Y + Player3D.Height <= -100.99f, $"flew through a one-block ceiling: y={p.Position.Y}");
         }
 
         p = new Player3D { Position = new Vector3(250f, -FloorY, z) };
         for (int t = 0; t < 400 && p.Position.X < 320f; t++)
-            p.UpdateDiorama(1f / 60f, 1f, 0f, false, false, false, local);
+            p.Walk(1f / 60f, 1f, 0f, false, false, false, local);
         Checks.Assert(p.Position.X >= 320f && p.Position.Y > -FloorY + 3.5f, $"failed a step-up at speed: {p.Position}");
     }
 
@@ -383,7 +383,7 @@ public static class MovementChecks
         {
             var p = new Player3D { Position = new Vector3(150f, -FloorY, World3D.HomeZ + 0.5f) };
             for (int i = 0; i < fps * 2; i++)
-                p.UpdateDiorama(1f / fps, 1f, 0f, true, false, false, local);
+                p.Walk(1f / fps, 1f, 0f, true, false, false, local);
             return p.Position;
         }
         Vector3 reference = At(60);

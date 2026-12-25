@@ -227,7 +227,7 @@ public static class RampChecks
         for (; ticks < 1500 && p.Position.X < 214f; ticks++)
         {
             float before = p.Position.Y;
-            p.UpdateDiorama(1f / 60f, 1f, 0f, false, false, false, local);
+            p.Walk(1f / 60f, 1f, 0f, false, false, false, local);
             jolt = MathF.Max(jolt, MathF.Abs(p.Position.Y - before));
             peak = MathF.Max(peak, p.Position.Y);
             if (!p.OnGround) air++;

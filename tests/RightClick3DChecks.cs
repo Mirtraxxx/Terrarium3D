@@ -207,7 +207,7 @@ internal static class RightClick3DChecks
         var activeProp = typeof(TerrariumSystem).GetProperty("Active3D", Any);
         var interact = typeof(TerrariumSystem).GetMethod("TryInteractNearbyChestOrDoor", Any);
         var rangeCheck = typeof(Player).GetMethod("HandleBeingInChestRange", Any);
-        TerrariumSystem.SetCaptureMode(false);
+        TerrariumSystem.SetCaptureMode();
         var sys = new TerrariumSystem();
         var chestSys = new Chest3DSystem();
 

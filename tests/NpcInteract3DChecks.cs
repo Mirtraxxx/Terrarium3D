@@ -94,7 +94,7 @@ internal static class NpcInteract3DChecks
         Main.player[0] = player;
 
         var activeProp = typeof(TerrariumSystem).GetProperty("Active3D", Any);
-        TerrariumSystem.SetCaptureMode(false);
+        TerrariumSystem.SetCaptureMode();
         var sys = new TerrariumSystem();
 
         bool prevGoblin = NPC.savedGoblin, prevWizard = NPC.savedWizard, prevMech = NPC.savedMech,

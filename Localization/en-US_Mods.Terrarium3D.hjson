@@ -56,12 +56,6 @@ Mods: {
 				DisplayName: Organic Depth
 				Tooltip: Carve organic caves, arches and rocky ledges into the outer 3D layers instead of flat extruded slices.
 			}
-
-			Diorama25D: {
-				$parentVal: Diorama 2.5D
-				DisplayName: Diorama 2.5D
-				Tooltip: Angled side-view camera mode. Toggle in-game with [K].
-			}
 		}
 
 		Toggle3DMode: {
@@ -138,11 +132,6 @@ Configs: {
 			Tooltip: ""
 		}
 
-		Diorama25D: {
-			Label: Diorama 2.5D
-			Tooltip: ""
-		}
-
 		DefaultCameraMode: {
 			Label: Default Camera Mode
 			Tooltip: ""
@@ -166,11 +155,6 @@ Configs: {
 		UndergroundBackgroundMode: {
 			Label: Underground Background
 			Tooltip: How underground biome backgrounds and cave depth atmosphere are drawn.
-		}
-
-		WeaponVfxMode: {
-			Label: Weapon Vfx Mode
-			Tooltip: ""
 		}
 
 		CaveWidth: {
@@ -239,11 +223,6 @@ Configs: {
 
 		ThirdPersonBehind: {
 			Label: Third Person Behind
-			Tooltip: ""
-		}
-
-		Diorama25D: {
-			Label: Diorama25 D
 			Tooltip: ""
 		}
 	}
@@ -434,20 +413,6 @@ Configs: {
 
 		Slats: {
 			Label: C: old slats
-			Tooltip: ""
-		}
-	}
-
-	WeaponVfxStyle: {
-		Tooltip: ""
-
-		TerrariaOriginal3D: {
-			Label: Terraria Original3 D
-			Tooltip: ""
-		}
-
-		AstraCreative3D: {
-			Label: Astra Creative3 D
 			Tooltip: ""
 		}
 	}

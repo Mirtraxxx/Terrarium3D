@@ -14,7 +14,7 @@ internal static class DebugCapture
     private const string Trigger = Root + "Terrarium3D_autorun.txt";
     private const string Output = Root + "Terrarium3D_shots";
     private static readonly string[] Names = ["01_surface_fp.png", "02_surface_thirdperson.png",
-        "03_surface_diorama25d.png", "04_cave_dark.png", "05_cave_torch.png"];
+        "03_cave_dark.png", "04_cave_torch.png"];
     internal static bool Enabled { get; private set; } = File.Exists(Trigger) || QaBot3D.Enabled;
     private static readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
     private static int menuTicks, shot, frames;
@@ -70,7 +70,6 @@ internal static class DebugCapture
             CameraMode capMode = shot switch
             {
                 1 => CameraMode.ThirdPersonBehind,
-                2 => CameraMode.Diorama25D,
                 _ => CameraMode.FirstPerson
             };
             TerrariumSystem.SetCaptureCameraMode(capMode);
@@ -79,7 +78,7 @@ internal static class DebugCapture
             if (!prepared)
             {
                 if (shot == 1) FindTree();
-                if (shot == 3)
+                if (shot == 2)
                 {
                     cave = FindCave();
                     Lighting.Clear();
@@ -90,7 +89,7 @@ internal static class DebugCapture
                             && player.inventory[i].type != ItemID.StickyGlowstick && player.inventory[i].type != ItemID.Campfire
                             && player.inventory[i].type != ItemID.Flare);
                 }
-                if (shot == 4)
+                if (shot == 3)
                 {
                     int x = cave.X + 3, y = cave.Y - 1;
                     placed = WorldGen.PlaceTile(x, y, TileID.Torches, mute: true, forced: true);
@@ -102,14 +101,14 @@ internal static class DebugCapture
                 Point view = shot switch
                 {
                     0 => new Point(Main.spawnTileX - 10, Main.spawnTileY),
-                    1 or 2 => treeView,
+                    1 => treeView,
                     _ => cave
                 };
                 camera.Position = new Vector3(view.X + 0.5f, -view.Y, World3D.Home(view.X, view.Y - 1) + 0.5f);
                 camera.Velocity = Vector3.Zero;
                 camera.Yaw = -MathHelper.PiOver2;
                 camera.FacingYaw = camera.Yaw;
-                camera.Pitch = shot == 1 ? -0.10f : shot >= 3 ? -0.18f : 0f;
+                camera.Pitch = shot == 1 ? -0.10f : shot >= 2 ? -0.18f : 0f;
                 if (shot == 1)
                 {
                     player.selectedItem = 0;
@@ -194,7 +193,7 @@ internal static class DebugCapture
         if (QaBot3D.Enabled) { QaBot3D.CaptureAfterDraw(gd); return; }
         if (!Enabled || !drawn) return;
         drawn = false;
-        if (++frames < (shot == 4 ? 30 : 25)) return;
+        if (++frames < (shot == 3 ? 30 : 25)) return;
         try
         {
             int width = gd.PresentationParameters.BackBufferWidth;

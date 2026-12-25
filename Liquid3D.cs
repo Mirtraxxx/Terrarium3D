@@ -201,19 +201,22 @@ public static class Liquid3D
         => IsPointSubmerged(player.Position + new Vector3(0f, Player3D.EyeHeight, 0f), out liquidType);
 
     // Vanilla checks only Main.tile[x, y] on HomeZ, so it drains breath in
-    // mid-air when HomeZ holds water and misses off-HomeZ water. Drive wet
-    // and breath from the 3D body/head instead, one tick per call.
+    // mid-air when HomeZ holds water and misses off-HomeZ water. When Player.Update
+    // already ran vanilla CheckDrowning through Hazards3D's 3D DrownCollision hook,
+    // leave breath/drowning damage to vanilla; otherwise drive breath directly.
     public static void UpdatePlayerBreath(Player local, Player3D player)
     {
-        bool bodyInLiquid = IsPlayerInLiquid(player, out int bodyType);
-        local.wet = bodyInLiquid && bodyType != LiquidID.Lava;
         if (SandboxHooks.GodMode)
         {
             local.breath = local.breathMax;
             return;
         }
+        if (Hazards3D.ConsumeVanillaBreathHandled(local, player))
+            return;
+        bool bodyInLiquid = IsPlayerInLiquid(player, out int bodyType);
+        local.wet = bodyInLiquid && bodyType != LiquidID.Lava;
         bool headSubmerged = IsHeadSubmerged(player, out int headType);
-        if (!headSubmerged || headType == LiquidID.Lava || local.gills || local.accMerman)
+        if (!headSubmerged || headType == LiquidID.Lava || headType == LiquidID.Shimmer || local.gills || local.accMerman)
         {
             // Dry 3D air (even if HomeZ has water): recover at vanilla cadence.
             local.breathCD = 0;

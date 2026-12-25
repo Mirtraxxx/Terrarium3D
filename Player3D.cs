@@ -210,6 +210,16 @@ public partial class Player3D
             ClampToWorld();
             return;
         }
+        if (local is { shimmering: true })
+        {
+            Velocity = new Vector3(0f, -3.75f, 0f);
+            Position.Y += Velocity.Y * dt;
+            OnGround = false;
+            _fallPeakY = Position.Y;
+            ClampToWorld();
+            Position.Z = Math.Clamp(Position.Z, HalfWidth, World3D.Depth - HalfWidth);
+            return;
+        }
         if (MoveGrappled(dt, local, wish, jump, dropThrough, ropeUpByLook))
             return;
         if (Mount3D.UpdateRide(this, local, wish, jump, dropThrough, out Mount3D.Ride ride))

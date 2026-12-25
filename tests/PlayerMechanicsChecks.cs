@@ -1,0 +1,412 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using Microsoft.Xna.Framework;
+using MonoMod.RuntimeDetour;
+using Terraria;
+using Terraria.DataStructures;
+using Terraria.ID;
+using Terraria.ObjectData;
+
+namespace Terrarium3D.Tests;
+
+// Headless checks for 3D player mechanics against vanilla Terraria 1.4.4.9.
+public static class PlayerMechanicsChecks
+{
+    private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+    private const int FloorY = 150;
+    private static bool _initDone;
+    private static readonly List<object> _hooks = new();
+    private static readonly List<(int X, int Y)> _switchesHit = new();
+
+    private static float Home => World3D.HomeZ + 0.5f;
+    private static float OffZ => World3D.HomeZ + 20.5f;
+
+    private static void Set3D(bool active)
+        => typeof(TerrariumSystem).GetProperty("Active3D", Any).SetValue(null, active);
+
+    private static void EnsureInit()
+    {
+        RangedChecks.Setup();
+        if (_initDone)
+            return;
+        _initDone = true;
+
+        Main.netMode = 2;
+        Mount.Initialize();
+        Minecart.Initialize();
+        Main.netMode = 0;
+        TileObjectData.Initialize();
+        Terraria.GameInput.PlayerInput.Initialize();
+
+        for (int k = 0; k < Projectile.perIDStaticNPCImmunity.Length; k++)
+            Projectile.perIDStaticNPCImmunity[k] ??= new uint[Main.maxNPCs + 1];
+
+        foreach (string loader in new[]
+        {
+            "ItemLoader", "ProjectileLoader", "NPCLoader", "TileLoader", "WallLoader",
+            "BuffLoader", "PlayerLoader", "SystemLoader", "CombinedHooks"
+        })
+        {
+            Type t = typeof(Main).Assembly.GetType("Terraria.ModLoader." + loader);
+            if (t == null) continue;
+            foreach (FieldInfo f in t.GetFields(Any))
+            {
+                if (f.IsStatic && f.FieldType.IsArray && f.GetValue(null) == null
+                    && (f.Name.StartsWith("Hook") || f.Name.StartsWith("hook")))
+                    f.SetValue(null, Array.CreateInstance(f.FieldType.GetElementType(), 0));
+            }
+        }
+
+        // Guard headless-unsafe UI / particle / notification calls.
+        foreach (var (type, name) in new[]
+        {
+            (typeof(Main), "NotifyOfEvent"),
+            (typeof(Lighting), "Clear"),
+            (typeof(Player), "ForceUpdateBiomes"),
+            (typeof(Recipe), "FindRecipes"),
+            (typeof(Terraria.GameInput.TriggersSet), "CopyInto"),
+            (typeof(Terraria.GameContent.Achievements.AchievementsHelper), "HandleSpecialEvent"),
+            (typeof(Terraria.GameContent.Achievements.AchievementsHelper), "HandleRunning")
+        })
+        {
+            MethodInfo m = type.GetMethod(name, Any);
+            if (m != null)
+                _hooks.Add(new ILHook(m, il => { il.Body.Instructions.Clear(); il.IL.Emit(Mono.Cecil.Cil.OpCodes.Ret); }));
+        }
+
+        _hooks.Add(new Hook(typeof(Wiring).GetMethod("HitSwitch", new[] { typeof(int), typeof(int) }),
+            new Action<Action<int, int>, int, int>((_, x, y) => _switchesHit.Add((x, y)))));
+
+        // Install Hazards3D hooks if present (reflection so check runs before fix exists too).
+        Type hazards = typeof(TerrariumSystem).Assembly.GetType("Terrarium3D.Hazards3D");
+        hazards?.GetMethod("InstallHooks", Any)?.Invoke(null, null);
+    }
+
+    private static void ResetArena()
+    {
+        EnsureInit();
+        RangedChecks.Setup();
+        Set3D(false);
+        _switchesHit.Clear();
+        Melee3D.Reset();
+        RangedMagic3D.Reset();
+        Item3D.Reset();
+        Projectile3D.Reset();
+        Mount3D.Reset();
+        Minecart3D.Reset();
+        Placing3D.Reset();
+        Crafting3D.Reset();
+        Liquid3D.Reset();
+        LiquidFlow3D.Reset();
+        SandboxHooks.GodMode = false;
+        SandboxHooks.FlyMode = false;
+        Main.gameMenu = false;
+        Main.netMode = NetmodeID.SinglePlayer;
+        Main.myPlayer = 0;
+        Main.GameMode = GameModeID.Normal;
+        Main.dayTime = true;
+        Main.time = 18000;
+        Main.worldSurface = 12;
+        Main.rockLayer = 250;
+        Main.rand = new Terraria.Utilities.UnifiedRandom(42);
+        for (int i = 0; i < Main.item.Length; i++) Main.item[i] = new Item();
+        for (int i = 0; i < Main.projectile.Length; i++) Main.projectile[i] = new Projectile { whoAmI = i };
+        for (int i = 0; i < Main.npc.Length; i++) Main.npc[i] = new NPC { whoAmI = i };
+
+        for (int x = 100; x <= 260; x++)
+        {
+            for (int y = FloorY - 45; y < FloorY; y++)
+            {
+                SyntheticWorld.Clear(x, y);
+                Main.tile[x, y].LiquidAmount = 0;
+            }
+            SyntheticWorld.Set(x, FloorY, TileID.Stone);
+            Main.tile[x, FloorY].LiquidAmount = 0;
+        }
+        World3D.Reset();
+        Liquid3D.Reset();
+        LiquidFlow3D.Reset();
+        OpenCorridor();
+    }
+
+    private static void OpenCorridor()
+    {
+        // Keep 3D test corridor open air across z = HomeZ+1..HomeZ+40.
+        var ox = new List<int>(); var oy = new List<int>(); var oz = new List<int>();
+        for (int x = 130; x <= 200; x++)
+            for (int y = FloorY - 40; y < FloorY; y++)
+                for (int z = World3D.HomeZ + 1; z <= World3D.HomeZ + 40; z++)
+                {
+                    ox.Add(x); oy.Add(y); oz.Add(z);
+                }
+        World3D.ImportOverrides(ox.ToArray(), oy.ToArray(), oz.ToArray(), new ushort[ox.Count]);
+    }
+
+    private static Player MakePlayer(int tx = 160, float z = -1f)
+    {
+        if (z < 0f) z = Home;
+        var p = new Player { whoAmI = 0, active = true };
+        p.ConsumedLifeCrystals = 15;
+        p.ConsumedLifeFruit = 20;
+        p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
+        p.ConsumedManaCrystals = 9;
+        p.statMana = p.statManaMax = p.statManaMax2 = 200;
+        p.position = new Vector2(tx * 16f, FloorY * 16f - Player.defaultHeight);
+        p.fallStart = p.fallStart2 = (int)(p.position.Y / 16f);
+        Main.player[0] = p;
+        Main.myPlayer = 0;
+        TerrariumSystem.Player.Position = new Vector3(tx + 0.5f, -FloorY, z);
+        TerrariumSystem.Player.Velocity = Vector3.Zero;
+        TerrariumSystem.Player.OnGround = true;
+        TerrariumSystem.Player.Yaw = -MathF.PI * 0.5f;
+        TerrariumSystem.Player.Pitch = 0f;
+        TerrariumSystem.Player.FacingYaw = TerrariumSystem.Player.Yaw;
+        return p;
+    }
+
+    private static void Tick3D(Player p, float moveX = 0f, float moveZ = 0f, bool jump = false, bool sprint = false, bool down = false, Vector3 dashWish = default)
+    {
+        Main.myPlayer = 0;
+        p.Update(0);
+        TerrariumSystem.Player.UpdateDiorama(1f / 60f, moveX, moveZ, jump, sprint, down, p, dashWish);
+        Liquid3D.UpdatePlayerLiquid(1f / 60f, TerrariumSystem.Player, jump);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Liquid3D.UpdatePlayerBreath(p, TerrariumSystem.Player);
+    }
+
+    // Check 1: Lava, spikes, thorns, hot blocks, pressure plates, honey, shimmer and drowning
+    // act strictly from the 3D cells the player body touches on every layer.
+    public static void Hazards3DCheck()
+    {
+        int offLayer = World3D.HomeZ + 20;
+
+        // 1. Spikes: HomeZ spikes must not hurt at OffZ; OffZ spikes must hurt at OffZ with i-frames.
+        ResetArena();
+        for (int x = 158; x <= 162; x++) SyntheticWorld.Set(x, FloorY, TileID.Spikes);
+        World3D.Reset();
+        OpenCorridor();
+        for (int x = 158; x <= 162; x++)
+        {
+            World3D.MineBlock(x, FloorY, offLayer);
+            Checks.Assert(World3D.PlaceBlock(x, FloorY, offLayer, TileID.Stone), "fixture: stone floor at OffZ");
+        }
+        Set3D(true);
+        Player p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 10; t++) Tick3D(p);
+        Checks.Assert(p.statLife == 500, $"HomeZ spikes hurt player at OffZ: lost {500 - p.statLife} HP");
+
+        ResetArena();
+        Set3D(true);
+        for (int x = 158; x <= 162; x++)
+        {
+            World3D.MineBlock(x, FloorY, offLayer);
+            Checks.Assert(World3D.PlaceBlock(x, FloorY, offLayer, TileID.Spikes), "fixture: spikes at OffZ");
+        }
+        p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 5; t++) Tick3D(p);
+        int spikeDmg = 500 - p.statLife;
+        Checks.Assert(spikeDmg > 0, $"OffZ spikes dealt 0 damage");
+        Checks.Assert(p.hurtCooldowns[0] > 0, $"OffZ spikes did not apply vanilla tile hurt i-frames (cd={p.hurtCooldowns[0]})");
+
+        // 2. Thorns: HomeZ thorns must not hurt at OffZ; OffZ thorns must hurt and break without breaking HomeZ.
+        ResetArena();
+        SyntheticWorld.Set(160, FloorY - 1, TileID.CorruptThorns);
+        World3D.Reset();
+        OpenCorridor();
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 5; t++) Tick3D(p);
+        Checks.Assert(p.statLife == 500, $"HomeZ thorns hurt player at OffZ: lost {500 - p.statLife} HP");
+
+        ResetArena();
+        SyntheticWorld.Set(160, FloorY - 1, TileID.Torches); // distinct tile on HomeZ that must NOT be broken
+        World3D.Reset();
+        OpenCorridor();
+        Checks.Assert(World3D.PlaceProp(160, FloorY - 1, offLayer, TileID.CorruptThorns), "fixture: thorns at OffZ");
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 5; t++) Tick3D(p);
+        Checks.Assert(p.statLife < 500, "OffZ thorns dealt 0 damage");
+        Checks.Assert(!World3D.TryGetOverride(160, FloorY - 1, offLayer, out _), "OffZ thorns were not destroyed on touch");
+        Checks.Assert(Main.tile[160, FloorY - 1].HasTile && Main.tile[160, FloorY - 1].TileType == TileID.Torches,
+            "Touching OffZ thorns destroyed HomeZ tile");
+
+        // 3. Hot blocks (Hellstone): HomeZ hellstone doesn't burn at OffZ; OffZ hellstone burns without fireWalk, not with Obsidian Skull.
+        ResetArena();
+        for (int x = 158; x <= 162; x++) SyntheticWorld.Set(x, FloorY, TileID.Hellstone);
+        World3D.Reset();
+        OpenCorridor();
+        for (int x = 158; x <= 162; x++)
+        {
+            World3D.MineBlock(x, FloorY, offLayer);
+            Checks.Assert(World3D.PlaceBlock(x, FloorY, offLayer, TileID.Stone), "fixture: stone over hellstone");
+        }
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 5; t++) Tick3D(p);
+        Checks.Assert(!p.HasBuff(BuffID.Burning), "HomeZ Hellstone applied Burning at OffZ");
+
+        ResetArena();
+        for (int x = 158; x <= 162; x++)
+        {
+            World3D.MineBlock(x, FloorY, offLayer);
+            Checks.Assert(World3D.PlaceBlock(x, FloorY, offLayer, TileID.Hellstone), "fixture: hellstone at OffZ");
+        }
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 5; t++) Tick3D(p);
+        Checks.Assert(p.HasBuff(BuffID.Burning), "OffZ Hellstone did not apply Burning");
+
+        p = MakePlayer(160, OffZ);
+        p.armor[3].SetDefaults(ItemID.ObsidianSkull);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 5; t++) Tick3D(p);
+        Checks.Assert(!p.HasBuff(BuffID.Burning), "Obsidian Skull did not prevent OffZ Hellstone Burning");
+
+        // 4. Pressure plates: HomeZ plate must not trigger from OffZ; HomeZ triggers at HomeZ; OffZ triggers at OffZ.
+        ResetArena();
+        SyntheticWorld.Set(162, FloorY - 1, TileID.PressurePlates, 0, 0);
+        World3D.Reset();
+        OpenCorridor();
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 25; t++) Tick3D(p, moveX: 1f);
+        Checks.Assert(_switchesHit.Count == 0, $"HomeZ pressure plate fired from OffZ ({_switchesHit.Count} hits)");
+
+        _switchesHit.Clear();
+        p = MakePlayer(160, Home);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 25; t++) Tick3D(p, moveX: 1f);
+        Checks.Assert(_switchesHit.Contains((162, FloorY - 1)), "HomeZ pressure plate did not fire at HomeZ");
+
+        ResetArena();
+        Checks.Assert(World3D.PlaceProp(162, FloorY - 1, offLayer, TileID.PressurePlates), "fixture: plate at OffZ");
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 25; t++) Tick3D(p, moveX: 1f);
+        Checks.Assert(_switchesHit.Contains((162, FloorY - 1)), "OffZ pressure plate did not fire at OffZ");
+
+        // 5. Lava: HomeZ lava must not burn dry OffZ; OffZ lava must burn, Obsidian Skin cancels.
+        ResetArena();
+        SyntheticWorld.Pool(158, FloorY - 3, 162, FloorY - 1, LiquidID.Lava);
+        World3D.Reset(); Liquid3D.Reset(); OpenCorridor();
+        Set3D(true);
+        for (int y = FloorY - 3; y < FloorY; y++)
+            LiquidFlow3D.SetCell(160, y, offLayer, (byte)LiquidID.Water, 0);
+        p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 15; t++) Tick3D(p);
+        Checks.Assert(p.statLife == 500 && !p.lavaWet, $"HomeZ lava hurt dry OffZ: lost {500 - p.statLife} HP, lavaWet={p.lavaWet}");
+
+        ResetArena();
+        Set3D(true);
+        for (int y = FloorY - 2; y < FloorY; y++)
+            LiquidFlow3D.SetCell(160, y, offLayer, (byte)LiquidID.Lava, 255);
+        p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 10; t++) Tick3D(p);
+        Checks.Assert(p.statLife < 500 && p.HasBuff(BuffID.OnFire) && p.lavaWet,
+            $"OffZ lava failed: lost={500 - p.statLife}, onFire={p.HasBuff(BuffID.OnFire)}, lavaWet={p.lavaWet}");
+
+        p = MakePlayer(160, OffZ);
+        p.AddBuff(BuffID.ObsidianSkin, 600);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 10; t++) Tick3D(p);
+        Checks.Assert(p.statLife == 500, $"Obsidian Skin did not protect from OffZ lava: lost {500 - p.statLife} HP");
+
+        // 6. Honey: HomeZ honey must not grant Honey buff at dry OffZ; OffZ honey must grant it.
+        ResetArena();
+        SyntheticWorld.Pool(158, FloorY - 3, 162, FloorY - 1, LiquidID.Honey);
+        World3D.Reset(); Liquid3D.Reset(); OpenCorridor();
+        Set3D(true);
+        for (int y = FloorY - 3; y < FloorY; y++)
+            LiquidFlow3D.SetCell(160, y, offLayer, (byte)LiquidID.Water, 0);
+        p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 10; t++) Tick3D(p);
+        Checks.Assert(!p.HasBuff(BuffID.Honey), "HomeZ honey granted Honey buff at dry OffZ");
+
+        ResetArena();
+        Set3D(true);
+        for (int y = FloorY - 2; y < FloorY; y++)
+            LiquidFlow3D.SetCell(160, y, offLayer, (byte)LiquidID.Honey, 255);
+        p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 10; t++) Tick3D(p);
+        Checks.Assert(p.HasBuff(BuffID.Honey), "OffZ honey did not grant Honey buff");
+
+        // 7. Shimmer (above Main.UnderworldLayer = maxTilesY - 200 = 100): HomeZ shimmer must not
+        // shimmer dry OffZ; OffZ shimmer must apply Shimmer debuff and Chromatic Cloak cancels it.
+        const int ShimFloor = 70;
+        ResetArena();
+        for (int x = 155; x <= 165; x++) SyntheticWorld.Set(x, ShimFloor, TileID.Stone);
+        SyntheticWorld.Pool(158, ShimFloor - 4, 162, ShimFloor - 1, LiquidID.Shimmer);
+        World3D.Reset(); Liquid3D.Reset();
+        var sx = new List<int>(); var sy = new List<int>(); var sz = new List<int>();
+        for (int x = 155; x <= 165; x++)
+            for (int y = ShimFloor - 10; y < ShimFloor; y++)
+                for (int z = World3D.HomeZ + 1; z <= World3D.HomeZ + 40; z++)
+                { sx.Add(x); sy.Add(y); sz.Add(z); }
+        World3D.ImportOverrides(sx.ToArray(), sy.ToArray(), sz.ToArray(), new ushort[sx.Count]);
+        Set3D(true);
+        for (int y = ShimFloor - 4; y < ShimFloor; y++)
+            LiquidFlow3D.SetCell(160, y, offLayer, (byte)LiquidID.Water, 0);
+        p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.Position = new Vector3(160.5f, -ShimFloor, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 10; t++) Tick3D(p);
+        Checks.Assert(!p.HasBuff(BuffID.Shimmer), "HomeZ shimmer applied Shimmer at dry OffZ");
+
+        ResetArena();
+        for (int x = 155; x <= 165; x++) SyntheticWorld.Set(x, ShimFloor, TileID.Stone);
+        World3D.Reset(); Liquid3D.Reset();
+        World3D.ImportOverrides(sx.ToArray(), sy.ToArray(), sz.ToArray(), new ushort[sx.Count]);
+        Set3D(true);
+        for (int y = ShimFloor - 4; y < ShimFloor; y++)
+            LiquidFlow3D.SetCell(160, y, offLayer, (byte)LiquidID.Shimmer, 255);
+        p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.Position = new Vector3(160.5f, -ShimFloor, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 10; t++) Tick3D(p);
+        Checks.Assert(p.HasBuff(BuffID.Shimmer), "OffZ shimmer did not apply Shimmer debuff");
+
+        p = MakePlayer(160, OffZ);
+        p.armor[3].SetDefaults(ItemID.ShimmerCloak);
+        TerrariumSystem.Player.Position = new Vector3(160.5f, -ShimFloor, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 10; t++) Tick3D(p);
+        Checks.Assert(!p.HasBuff(BuffID.Shimmer), "Shimmer Cloak did not prevent OffZ Shimmer debuff");
+
+        // 8. Drowning: OffZ submerged water drains breath AND deals drowning damage; Gills & Neptune's Shell prevent it.
+        ResetArena();
+        Set3D(true);
+        for (int y = FloorY - 5; y < FloorY; y++)
+            LiquidFlow3D.SetCell(160, y, offLayer, (byte)LiquidID.Water, 255);
+        p = MakePlayer(160, OffZ);
+        p.breath = 10;
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 200; t++) Tick3D(p);
+        Checks.Assert(p.breath == 0 && p.statLife < 500,
+            $"OffZ water did not drown player: breath={p.breath}, hp={p.statLife}");
+
+        p = MakePlayer(160, OffZ);
+        p.armor[3].SetDefaults(ItemID.NeptunesShell);
+        p.breath = 10;
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 70; t++) Tick3D(p);
+        Checks.Assert(p.merman && p.statLife == 500 && p.breath == p.breathMax,
+            $"Neptune's Shell failed in OffZ water: merman={p.merman}, hp={p.statLife}, breath={p.breath}");
+
+        Set3D(false);
+        Console.WriteLine("  spikes, thorns, hot blocks, pressure plates, lava, honey, shimmer, drowning: all 3D-exact");
+    }
+}

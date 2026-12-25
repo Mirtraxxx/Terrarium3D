@@ -72,7 +72,6 @@ Mods: {
 }
 
 Keybinds.Toggle3DMode.DisplayName: Toggle3 D Mode
-
 WorldGen.CaveHeight: Raising cave ceilings
 
 Configs: {
@@ -265,17 +264,17 @@ Configs: {
 		Tooltip: ""
 
 		Today: {
-			Label: "Narrow (old)"
+			Label: Narrow (old)
 			Tooltip: ""
 		}
 
 		Larga: {
-			Label: "Wide"
+			Label: Wide
 			Tooltip: ""
 		}
 
 		Gigante: {
-			Label: "Huge"
+			Label: Huge
 			Tooltip: ""
 		}
 	}

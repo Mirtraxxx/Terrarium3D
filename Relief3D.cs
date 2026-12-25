@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Terraria;
 using Terraria.ID;
@@ -28,6 +29,7 @@ internal static class Relief3D
     private const int HillHalf = 45;    // land up to twice this wide is a hill on the ground
     private const int MaxRadius = 44;
     private const int Blend = 16;       // tiles from a kept column to fully round land
+    internal const int Widen = 22;       // rows above the surface line where openings start to widen
     private const int NearTop = 14;     // rows under the ground's top where a building keeps the whole column
     private const int GrassRows = 26;   // how far down holes grass grows on bare soil
     private const byte Kept = 255;
@@ -48,7 +50,12 @@ internal static class Relief3D
         public int Version, Surface, Width, Depth, First, Rows;
         public bool[] Round;        // per column
         public short[] Top;         // first ground row per column and layer
+        public int[] Ground, Land;  // per column: the 2D ground, and the same with its holes closed
         public ushort[] Cover, Under; // per column: its top block, and the one below grass
+        public ushort[] Fill;       // per cell from row First on: the rock beside an opening + 1, or 0
+        // Per column at a hole lined with evil stone: that stone + 1, and the layers it goes from the middle.
+        public ushort[] Lining;
+        public byte[] Ring;
         // Per cell from row First on: layers the opening reaches from the middle, 0 for rock, or
         // Kept where the stretched rules still decide.
         public byte[] Reach;
@@ -79,19 +86,26 @@ internal static class Relief3D
         bool solid = IsSolid(t);
         if (reach >= away)
             return Loose(p, tx, ty) && solid && away <= 3 ? t.TileType : Air;
+        bool ring = p.Lining[tx] != 0 && away <= p.Ring[tx];
         if (ty == top)
-            return p.Cover[tx];
+            return ring ? p.Lining[tx] - 1 : p.Cover[tx];
         ushort rock = p.Under[tx];
         if (solid && !(ty - top <= 3 && t.TileType is TileID.Stone or TileID.ClayBlock))
             rock = Soil(t.TileType);
-        else if (!solid && ty - top >= GrassRows && World3D.TryCaveRock(tx, ty, out ushort cave))
-            rock = Soil(cave);
+        else if (!solid && ty >= p.Land[tx] && row >= 0 && p.Fill[tx * p.Rows + row] is > 0 and ushort beside)
+            rock = (ushort)(beside - 1);
+        if (p.Lining[tx] != 0 && !ring && Evil(rock) && ty < surface - Widen)
+            rock = p.Under[tx];
         // Like in 2D, soil has grass on it where it is open to the air, here on this layer.
         if (rock == p.Under[tx] && ty - top < GrassRows || solid && Soil(t.TileType) != t.TileType)
             if (Open(p, tx, ty, z, away))
                 return solid && Soil(t.TileType) != t.TileType ? t.TileType : p.Cover[tx];
         return rock;
     }
+
+    // Over a deep chasm the 2D ground is its far bottom, so its rim counts as sky; not here.
+    internal static bool AtLand(int tx, int ty, int depth, int surface)
+        => Shape == LandShape.Round && depth >= 60 && ty < surface + 2 && ty >= Current(depth, surface).Land[tx] - 24;
 
     // The first ground row of a layer, or -1 where the stretched land decides.
     internal static int GroundRow(int tx, int z, int depth)
@@ -102,8 +116,12 @@ internal static class Relief3D
         return p.Round[tx] && Math.Abs(z - depth / 2) >= 2 ? p.Top[tx * depth + z] : -1;
     }
 
+    // Whether the round land left a voxel of the 2D map's ground in the open.
+    internal static bool Uncovered(int tx, int ty, int z, int depth)
+        => ty < GroundRow(tx, z, depth) && ty >= Natural3D.GroundTop(tx);
+
     // Blocks that hang in the air over the ground.
-    private static bool Loose(Plan p, int tx, int ty) => ty < Natural3D.GroundTop(tx);
+    private static bool Loose(Plan p, int tx, int ty) => ty < p.Ground[tx];
 
     // Whether one of the six blocks around a block of land is air.
     private static bool Open(Plan p, int tx, int ty, int z, int away)
@@ -167,7 +185,10 @@ internal static class Relief3D
         var ground = new int[width];
         int first = bottom - 1;
         for (int x = 0; x < width; x++)
-            first = Math.Min(first, ground[x] = Math.Min(Natural3D.GroundTop(x), bottom - 1));
+            ground[x] = Math.Min(Natural3D.GroundTop(x), bottom - 1);
+        Undermined(ground);
+        foreach (int row in ground)
+            first = Math.Min(first, row);
         first = Math.Max(0, first - 12);
         var p = new Plan
         {
@@ -175,21 +196,123 @@ internal static class Relief3D
             First = first, Rows = bottom - first,
             Round = new bool[width], Top = new short[width * depth],
             Cover = new ushort[width], Under = new ushort[width], Reach = new byte[width * (bottom - first)],
+            // Rows count down, so the highest ground is the smallest row.
+            Ground = ground, Land = Slide(Slide(ground, HoleHalf, highest: true), HoleHalf, highest: false),
+            Fill = new ushort[width * (bottom - first)], Lining = new ushort[width], Ring = new byte[width],
         };
         float[] round = RoundShare(ground, surface);
         for (int x = 0; x < width; x++)
-        {
             p.Round[x] = round[x] > 0f;
-            NaturalTile top = Natural3D.At(x, ground[x]);
-            p.Cover[x] = IsSolid(top) ? top.TileType : TileID.Dirt;
-            if (p.Cover[x] is TileID.Stone or TileID.ClayBlock && x > 0)
-                p.Cover[x] = p.Cover[x - 1];
-            p.Under[x] = Soil(p.Cover[x]);
-        }
+        Covers(p);
         Tops(p, ground, round);
         Openings(p, ground, round);
+        Rocks(p);
         return p;
     }
+
+    // Land cut off from the ground by a tunnel under it still is land, not something in the air.
+    private static void Undermined(int[] ground)
+    {
+        const int Above = 60, Gap = 20, Enough = 60;
+        int width = ground.Length;
+        var found = (int[])ground.Clone();
+        var seen = new HashSet<(int X, int Y)>();
+        var next = new Stack<(int X, int Y)>();
+        var piece = new List<(int X, int Y)>();
+        bool Hangs(int x, int y) => x >= 0 && x < width && y >= Math.Max(0, ground[x] - Above) && y < ground[x]
+            && Natural3D.At(x, y) is var t && IsSolid(t) && Rock(t.TileType);
+        for (int x = 0; x < width; x++)
+            for (int y = Math.Max(0, ground[x] - Gap); y < ground[x]; y++)
+            {
+                if (!Hangs(x, y) || !seen.Add((x, y)))
+                    continue;
+                piece.Clear();
+                next.Push((x, y));
+                while (next.TryPop(out var at))
+                {
+                    piece.Add(at);
+                    foreach (var to in new[] { (at.X - 1, at.Y), (at.X + 1, at.Y), (at.X, at.Y - 1), (at.X, at.Y + 1) })
+                        if (Hangs(to.Item1, to.Item2) && seen.Add(to))
+                            next.Push(to);
+                }
+                if (piece.Count >= Enough)
+                    foreach (var at in piece)
+                        found[at.X] = Math.Min(found[at.X], at.Y);
+            }
+        found.CopyTo(ground, 0);
+    }
+
+    // Plain land, not ore or anything built or grown.
+    private static bool Rock(ushort type)
+        => !TileID.Sets.Ore[type] && !World3D.IsStructuralTile(type) && !LivingTree(type)
+            && type is not (TileID.Cloud or TileID.RainCloud or TileID.SnowCloud);
+
+    private static bool Evil(ushort type) => type is TileID.Ebonstone or TileID.Crimstone;
+
+    // What the land is covered with. A hole, its lining and stray rock take it from the land beside them.
+    private static void Covers(Plan p)
+    {
+        var own = new int[p.Width];
+        for (int x = 0; x < p.Width; x++)
+        {
+            NaturalTile top = Natural3D.At(x, p.Ground[x]);
+            own[x] = IsSolid(top) && Rock(top.TileType) && p.Ground[x] <= p.Land[x] + 2 && !Evil(top.TileType)
+                && top.TileType is not (TileID.Stone or TileID.ClayBlock) ? top.TileType : -1;
+        }
+        for (int x = 0; x < p.Width; x++)
+        {
+            int type = -1;
+            for (int d = 0; d <= HoleHalf && type < 0; d++)
+                type = Math.Max(x - d >= 0 ? own[x - d] : -1, x + d < p.Width ? own[x + d] : -1);
+            if (type < 0)
+                type = Natural3D.At(x, p.Ground[x]) is var t && IsSolid(t) ? t.TileType : TileID.Dirt;
+            p.Cover[x] = (ushort)type;
+            p.Under[x] = Soil(p.Cover[x]);
+        }
+    }
+
+    // The rock beside every opening, and the evil stone around the holes in the ground.
+    private static void Rocks(Plan p)
+    {
+        const int Lined = 18, Lip = 7;
+        Parallel.For(0, p.Rows, r =>
+        {
+            int y = p.First + r, last = -1000;
+            ushort type = 0;
+            void Look(int x)
+            {
+                NaturalTile t = Natural3D.At(x, y);
+                if (IsSolid(t))
+                {
+                    if (Rock(t.TileType) && t.TileType != TileID.ClayBlock)
+                        (type, last) = ((ushort)(Soil(t.TileType) + 1), x);
+                }
+                else if (Math.Abs(x - last) <= MaxRadius && (p.Fill[x * p.Rows + r] == 0 || Math.Abs(x - last) < Math.Abs(x - _side[x])))
+                    (p.Fill[x * p.Rows + r], _side[x]) = (type, last);
+            }
+            _side ??= Array.Empty<int>();
+            if (_side.Length != p.Width) _side = new int[p.Width];
+            for (int x = 0; x < p.Width; x++) Look(x);
+            last = -1000;
+            for (int x = p.Width - 1; x >= 0; x--) Look(x);
+        });
+        for (int hole = 0; hole < p.Width; hole++)
+        {
+            if (p.Ground[hole] <= p.Land[hole] + 2)
+                continue;
+            int at = hole * p.Rows + Math.Min(p.Rows - 1, p.Land[hole] + 4 - p.First);
+            if (p.Fill[at] == 0 || !Evil((ushort)(p.Fill[at] - 1)) || p.Reach[at] == Kept)
+                continue;
+            for (int x = Math.Max(0, hole - Lined); x <= Math.Min(p.Width - 1, hole + Lined); x++)
+            {
+                p.Lining[x] = p.Fill[at];
+                if (Math.Abs(x - hole) <= Lip)
+                    p.Ring[x] = Math.Max(p.Ring[x], (byte)Math.Clamp(p.Reach[at] + 5 - Math.Abs(x - hole) / 2, 0, 200));
+            }
+        }
+    }
+
+    [ThreadStatic] private static int[] _side;
 
     // ---- what stays stretched ----
 
@@ -230,8 +353,7 @@ internal static class Relief3D
     private static void Tops(Plan p, int[] ground, float[] round)
     {
         int width = p.Width, depth = p.Depth, home = depth / 2;
-        // Rows count down, so the highest ground is the smallest row.
-        int[] land = Slide(Slide(ground, HoleHalf, highest: true), HoleHalf, highest: false);
+        int[] land = p.Land;
         int[] floor = Slide(Slide(land, HillHalf, highest: false), HillHalf, highest: true);
         var flat = new float[width];
         for (int x = 0; x < width; x++)
@@ -364,7 +486,7 @@ internal static class Relief3D
                 float bend = 1f + 0.45f * (World3D.SmoothNoise(x * 0.11f, y * 0.11f, 7.7f) - 0.5f);
                 float reach = 1.5f + 1.3f * ball * bend;
                 // The caves below the surface line open far wider: widen towards them.
-                float deep = Smooth(Math.Clamp((y - (p.Surface - 22)) / 24f, 0f, 1f));
+                float deep = Smooth(Math.Clamp((y - (p.Surface - Widen)) / 24f, 0f, 1f));
                 if (y >= ground[x])
                     reach += Math.Max(0f, World3D.UndergroundHalfSpan + 6 - reach) * deep;
                 reach /= Math.Max(0.05f, round[x]);

@@ -405,8 +405,6 @@ public static class World3D
             or TileID.Heart or TileID.Containers or TileID.Containers2);
     }
 
-    internal static bool TryCaveRock(int tx, int ty, out ushort rock) => TryBiomeCaveRock(tx, ty, out rock);
-
     private static bool TryBiomeCaveRock(int tx, int ty, out ushort rock)
     {
         rock = TileID.Stone;
@@ -1956,10 +1954,14 @@ public static class World3D
 
 
         private CaveDepth3D.Profile _depth;
+        private bool _round; // Relief3D decided the last voxel
 
         public bool Solid(in Env e, int z, out ushort tileType)
         {
             bool solid = Shape(e, z, out tileType);
+            // A cave open to the sky counts its mouth and the air over it; the round land shaped those.
+            if (_round && ty < e.Surface - Relief3D.Widen)
+                return solid || e.Depth >= 60 && z != e.HomeZ && LivingTree(z, ref tileType);
             return CaveDepth3D.Apply(ref _depth, tx, ty, z,
                 e.Depth, e.Surface, e.Underworld, e.Organic, solid, ref tileType)
                 || e.Depth >= 60 && z != e.HomeZ && LivingTree(z, ref tileType);
@@ -1990,6 +1992,7 @@ public static class World3D
         private bool Shape(in Env e, int z, out ushort tileType)
         {
             tileType = 0;
+            _round = false;
             if (e.Depth >= 60 && SkyIsland3D.TryFind(tx, ty, out var island)
                 && !island.IsHouseCell(tx, ty, z))
             {
@@ -2037,11 +2040,12 @@ public static class World3D
                     }
                 }
             }
-            if (organic && !Sky(e))
+            if (organic && (!Sky(e) || Relief3D.AtLand(tx, ty, e.Depth, e.Surface)))
             {
                 int round = Relief3D.At(tx, ty, z, e.Depth, e.Surface);
                 if (round != Relief3D.NoClaim)
                 {
+                    _round = true;
                     tileType = (ushort)Math.Max(0, round);
                     return round >= 0;
                 }

@@ -1963,7 +1963,8 @@ namespace Terrarium3D
                         frontVoxel = 0;
                         backVoxel = depth - 1;
                     }
-                    if (!IsSolid(backVoxel))
+                    // No wall stands on the glass above land that slopes down to it.
+                    if (!IsSolid(backVoxel) && (isRoom || !Relief3D.Uncovered(tx, ty, backVoxel, depth)))
                     {
                         Color shade = Warm(wallLight, tx, ty, zBack);
                         shade.A = 255;
@@ -1972,7 +1973,7 @@ namespace Terrarium3D
                             new(tx + 1, -ty, zBack), new(tx, -ty, zBack),
                             Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, wallUv, contactBack);
                     }
-                    if (!IsSolid(frontVoxel))
+                    if (!IsSolid(frontVoxel) && (isRoom || !Relief3D.Uncovered(tx, ty, frontVoxel, depth)))
                     {
                         Color shade = Warm(wallLight, tx, ty, zFront);
                         shade.A = 255;

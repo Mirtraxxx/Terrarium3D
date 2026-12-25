@@ -10,7 +10,7 @@ namespace Terrarium3D.Tests;
 // cave mouth under it, a bent burrow, a narrow crack and a shaft with a shelf; then a lake and a house.
 internal static class ReliefChecks
 {
-    internal const int Surface = 330, Hill = 480, Holes = 640, Lake = 905, House = 965;
+    internal const int Surface = 330, Hill = 480, Holes = 640, Lake = 905, House = 965, Chasm = 270, Cut = 320;
     internal static int Width { get; private set; }
 
     private static double Tab(double x, params double[] t)
@@ -81,6 +81,14 @@ internal static class ReliefChecks
         for (int x = Holes + 128; x < Holes + 131; x++) for (int y = 238; y < 243; y++) Set(x, y, TileID.Dirt);
         Tunnel(9, Holes + 118, 272, Holes + 120, 273);
         Tunnel(8, Holes + 160, 266, Holes + 161, 270);
+        // A chasm lined with ebonstone, and a hill with a tunnel all the way under it.
+        for (int x = Chasm - 9; x <= Chasm + 9; x++)
+            for (int y = Ground(x); y < Surface + 30; y++)
+                if (Math.Abs(x - Chasm) <= 4) Dig(x, y); else Set(x, y, TileID.Ebonstone);
+        for (int x = Cut; x <= Cut + 40; x++)
+            for (int y = 256; y < Ground(x); y++) Set(x, y, TileID.Dirt);
+        Tunnel(4, Cut - 6, 262, Cut + 10, 270, Cut + 30, 270, Cut + 46, 262);
+        Tunnel(9, Chasm - 30, Surface + 26, Chasm + 30, Surface + 28);
         // Lake: 30 wide, 9 deep.
         for (int x = Lake; x <= Lake + 30; x++)
         {
@@ -197,6 +205,18 @@ internal static class ReliefChecks
                                 || World3D.IsSolid(x + dx, y + dy, z + dz), $"the lake is open at {x + dx},{y + dy},{z + dz}");
                     }
 
+            ushort At(int x, int y, int z) => World3D.TryGetTileType(x, y, z, out ushort t) ? t : ushort.MaxValue;
+            foreach (int side in new[] { -1, 1 })
+            {
+                int far = home + side * 30, near = home + side * 11;
+                Checks.Assert(At(Chasm, Top(Chasm, far), far) == TileID.Grass && At(Chasm + 7, Top(Chasm + 7, far), far) == TileID.Grass,
+                    "the chasm leaves a stripe across the land");
+                for (int x = Chasm - 20; x <= Chasm + 20; x++)
+                    for (int z = 4; z < World3D.Depth - 4; z++)
+                        Checks.Assert(Math.Abs(z - home) < 3 || Top(x, z) >= Relief3D.GroundRow(x, z, World3D.Depth), $"a ridge is left beside the chasm at {x},{z}");
+                Checks.Assert(At(Chasm, 285, near) == TileID.Ebonstone, $"the chasm's end is not ebonstone but {At(Chasm, 285, near)}");
+                Checks.Assert(Top(Cut + 20, home + side * 4) <= 260, "a hill with a tunnel under it is gone off the middle");
+            }
             Alike("untouched");
             World3D.EditTiles(Hill + 32, top, () => Dig(Hill + 32, top));
             Alike("after digging");

@@ -946,7 +946,17 @@ public static class VanillaDraw3D
         Vector3 eye, Vector3 camRight, Vector3 camUp, Color light,
         bool fogEnabled, float fogStart, float fogEnd, Vector3 fogColor)
     {
-        if (!Capture(proj, light)) return false;
+        bool dragon = Projectile3D.IsDragon(proj);
+        var (turn, side) = (proj.rotation, proj.spriteDirection);
+        if (dragon)
+        {
+            // Each piece lies along the body, back up, so the pieces join from every side.
+            (proj.rotation, proj.spriteDirection) = (0f, 1);
+            LieAlong(Projectile3D.DragonAhead(proj), new Vector3(proj.Center.X / 16f, -proj.Center.Y / 16f, Projectile3D.GetZ(proj)) - eye, ref camRight, ref camUp);
+        }
+        bool captured = Capture(proj, light);
+        (proj.rotation, proj.spriteDirection) = (turn, side);
+        if (!captured) return false;
 
         var prevBlend = gd.BlendState;
         var prevDepth = gd.DepthStencilState;
@@ -987,6 +997,24 @@ public static class VanillaDraw3D
             gd.Textures[0] = prevTex;
         }
         return true;
+    }
+
+    // Axes for a sprite whose top points along `way`, turned about it toward the camera. Seen from
+    // right behind or ahead it is tilted, or there would be nothing left of it to see.
+    private static void LieAlong(Vector3 way, Vector3 look, ref Vector3 right, ref Vector3 up)
+    {
+        look = look.LengthSquared() > 1e-6f ? Vector3.Normalize(look) : Vector3.Cross(up, right);
+        const float most = 0.8f;
+        float deep = Vector3.Dot(way, look);
+        if (MathF.Abs(deep) > most)
+        {
+            Vector3 flat = way - look * deep;
+            flat = flat.LengthSquared() > 1e-4f ? Vector3.Normalize(flat) : up;
+            way = flat * MathF.Sqrt(1f - most * most) + look * (most * MathF.Sign(deep));
+        }
+        Vector3 belly = Vector3.Normalize(Vector3.Cross(way, look));
+        up = way;
+        right = belly.Y > 0f ? -belly : belly;
     }
 
     // Deterministic slight roll around the player's aim plane so flat vertical swings
@@ -1174,18 +1202,25 @@ public static class VanillaDraw3D
             or ProjectileID.Excalibur or ProjectileID.TrueExcalibur
             or ProjectileID.TheHorsemansBlade or ProjectileID.LightsBane;
         bool isMinionLike = proj.minion || Main.projPet[proj.type];
+        float planeX = Projectile3D.PlaneSpeed(proj);
         if (!isPlanarSlash && !isMinionLike && (MathF.Abs(vz) > 0.05f) && (vel != Vector2.Zero || vz != 0f))
         {
             float across = vel.X * camRight.X + vz * camRight.Z;
             if (across * across + vel.Y * vel.Y >= 0.04f * (vel.LengthSquared() + vz * vz))
             {
-                angleDelta = MathF.Atan2(vel.Y, across) - MathF.Atan2(vel.Y, vel.X);
+                angleDelta = MathF.Atan2(vel.Y, across) - MathF.Atan2(vel.Y, planeX);
             }
         }
-        else if (isMinionLike && MathF.Abs(vz) > 0.05f)
+        else if (isMinionLike && MathF.Abs(vz) > 0.05f && !Projectile3D.IsDragon(proj))
         {
             float across = vel.X * camRight.X + vz * camRight.Z;
-            flipTravel = across * vel.X < 0f;
+            flipTravel = across * planeX < 0f;
+            // Those that point where they fly also point there as this camera sees it.
+            float drawn = flipTravel ? -planeX : planeX;
+            float off = MathF.IEEERemainder(proj.rotation - MathF.Atan2(vel.Y, planeX), MathHelper.PiOver2);
+            if (MathF.Abs(off) < 0.02f && planeX * planeX + vel.Y * vel.Y > 1f
+                && across * across + vel.Y * vel.Y >= 0.04f * (vel.LengthSquared() + vz * vz))
+                angleDelta = MathF.Atan2(vel.Y, across) - MathF.Atan2(vel.Y, drawn);
         }
 
         // Batch consecutive sprites sharing the same Texture + BlendKind
@@ -1509,7 +1544,7 @@ public static class VanillaDraw3D
             }
 
             // Keep swung attachment segments (chains, whips) aligned along the 3D vector to the projectile
-            float angle = sp.Rotation + (isPlanarSlash || _lastSwungAttach ? 0f : angleDelta);
+            float angle = (flipTravel ? -sp.Rotation : sp.Rotation) + (isPlanarSlash || _lastSwungAttach ? 0f : angleDelta);
             (float sin, float cos) = MathF.SinCos(angle);
             Vector3 ax = camRight * cos - camUp * sin;
             Vector3 ay = camRight * sin + camUp * cos;

@@ -161,6 +161,8 @@ public static class Checks
         ("fish-3d", RangedChecks.Fish3D),
         ("shot-homing", RangedChecks.ShotHoming),
         ("shot-following", RangedChecks.ShotFollowing),
+        ("summons", SummonChecks.Run),
+        ("stardust-dragon", SummonChecks.Dragon),
         ("walker-doors", DoorChecks.Steered),
         ("ranged-doors", DoorChecks.Ranged),
         ("door-3d", Door3DChecks.Run),

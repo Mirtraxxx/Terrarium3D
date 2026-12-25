@@ -25,6 +25,8 @@ public static partial class Projectile3D
         public float Vz;        // px per update, like Projectile.velocity
         public float Turn;      // px per update, the homing strength seen in X/Y
         public float HeadingX, HeadingZ; // Drifts(), Planar(), PlayerShot: the plane its AI runs in
+        public Vector3 Ahead;   // unit, +Y up: where a piece of the Stardust Dragon points
+        public Vector3 Start;   // tiles: where a circling minion began its attack
         public Vector2 Seen;    // the newest of oldPos whose depth is in Trail
         public int TrailCount;  // how many entries in Trail[slot, *] belong to this projectile
     }

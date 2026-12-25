@@ -323,6 +323,7 @@ public static partial class Projectile3D
         => ProjectileID.Sets.IsAWhip[p.type]
             || p.aiStyle is ProjAIStyleID.Spear or 190
             || (p.aiStyle == ProjAIStyleID.Flail && p.ai[0] == 0f)
+            || (p.minion && !IsDragon(p)) // reaches as far in depth as sideways: tongues, claws
             || p.type is ProjectileID.ChargedBlasterLaser or ProjectileID.LastPrismLaser
                 or ProjectileID.MoonlordTurretLaser or ProjectileID.SolarWhipSword
                 or ProjectileID.JoustingLance or ProjectileID.HallowJoustingLance or ProjectileID.ShadowJoustingLance
@@ -431,8 +432,64 @@ public static partial class Projectile3D
             (SwungNpcX[i], Main.npc[SwungNpcIds[i]].position.X) = (Main.npc[SwungNpcIds[i]].position.X, SwungNpcX[i]);
     }
 
+    // The Stardust Dragon's body: vanilla hangs each piece on the one ahead of it, in X/Y only.
+    private static bool IsDragonBody(Projectile p)
+        => p.type is ProjectileID.StardustDragon2 or ProjectileID.StardustDragon3 or ProjectileID.StardustDragon4;
+
+    internal static bool IsDragon(Projectile p) => p.type == ProjectileID.StardustDragon1 || IsDragonBody(p);
+
+    // Unit, +Y up.
+    internal static Vector3 DragonAhead(Projectile p)
+    {
+        if (!Owns(p))
+            return Vector3.UnitX;
+        Vector3 way = IsDragonBody(p) ? States[p.whoAmI].Ahead : new Vector3(p.velocity.X, -p.velocity.Y, States[p.whoAmI].Vz);
+        return way.LengthSquared() > 1e-6f ? Vector3.Normalize(way) : Vector3.UnitX;
+    }
+
+    private static void UpdateDragonBody(On_Projectile.orig_VanillaAI orig, Projectile p, ref State s)
+    {
+        Vector2 before = p.Center;
+        orig(p); // life, links, size and fading
+        s.PlayerShot = true;
+        int slot = p.active ? Projectile.GetByUUID(p.owner, (int)p.ai[0]) : -1;
+        if (slot < 0 || slot >= Main.maxProjectiles || Main.projectile[slot] is not { active: true } front || !IsDragon(front))
+            return;
+        var joint = new Vector3(front.Center.X / 16f, -front.Center.Y / 16f, GetZ(front));
+        Vector3 ahead = DragonAhead(front), way = joint - new Vector3(before.X / 16f, -before.Y / 16f, s.Z);
+        way = way.LengthSquared() > 1e-6f ? Vector3.Normalize(way) : ahead;
+        way = Vector3.Lerp(way, ahead, 0.1f); // vanilla too straightens a tenth of the bend
+        way = way.LengthSquared() > 1e-6f ? Vector3.Normalize(way) : ahead;
+        Vector3 at = joint - way * p.scale; // 16 px at scale 1
+        p.Center = new Vector2(at.X * 16f, -at.Y * 16f);
+        s.Z = Math.Clamp(at.Z, 0f, World3D.Depth - 0.01f);
+        s.Ahead = way;
+        s.Vz = 0f;
+    }
+
+    // The speed along the plane its AI runs in: what vanilla turned its sprite by.
+    internal static float PlaneSpeed(Projectile p)
+    {
+        if (!Owns(p) || !States[p.whoAmI].Set || !States[p.whoAmI].PlayerShot)
+            return p.velocity.X;
+        ref State s = ref States[p.whoAmI];
+        return s.HeadingX == 0f && s.HeadingZ == 0f ? p.velocity.X : p.velocity.X * s.HeadingX + s.Vz * s.HeadingZ;
+    }
+
+    // Sanguine bats and Terraprismas remember where an attack began (localAI[0], in X only) and
+    // pick their own target; with none they belong at the player's side.
+    private static bool Circles(Projectile p) => p.type is ProjectileID.BatOfLight or ProjectileID.EmpressBlade;
+
+    private static NPC CircledNpc(Projectile p)
+        => p.ai[0] > 0f && p.ai[1] >= 0f && p.ai[1] < Main.maxNPCs && Main.npc[(int)p.ai[1]] is { active: true } npc ? npc : null;
+
     private static void UpdatePlayerAI(On_Projectile.orig_VanillaAI orig, Projectile p, ref State s)
     {
+        if (IsDragonBody(p))
+        {
+            UpdateDragonBody(orig, p, ref s);
+            return;
+        }
         Player owner = p.owner >= 0 && p.owner < Main.player.Length ? Main.player[p.owner] : Main.player[Main.myPlayer];
         Vector3 ownerOrigin = PlayerOrigin(owner);
 
@@ -490,7 +547,8 @@ public static partial class Projectile3D
             else
             {
                 bool follower = p.minion || Main.projPet[p.type] || IsLightPetOrCrystal(p.type);
-                NPC target = p.minion || p.sentry || s.Homing || p.type == ProjectileID.CrystalLeaf
+                NPC target = Circles(p) ? CircledNpc(p)
+                    : p.minion || p.sentry || s.Homing || p.type == ProjectileID.CrystalLeaf
                     ? BestTarget3D(p, owner, s.Z) : null;
                 if (target != null)
                 {
@@ -563,11 +621,19 @@ public static partial class Projectile3D
 
         SwingActiveNpcs(anchor.X, anchor.Z, cx, hx, hz);
         float planeCenterBefore = p.Center.X;
+        float startX = 0f;
+        if (Circles(p))
+            startX = p.localAI[0] = cx + ((s.Start.X - anchor.X) * hx + (s.Start.Z - anchor.Z) * hz) * 16f;
 
         try
         {
             orig(p);
             TransformPlayerSpawns(spawnStart);
+            if (Circles(p) && p.localAI[0] != startX)
+            {
+                float along = (p.localAI[0] - cx) / 16f;
+                s.Start = new Vector3(anchor.X + along * hx, 0f, anchor.Z + along * hz);
+            }
         }
         finally
         {

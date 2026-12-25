@@ -119,6 +119,7 @@ install: `-p:tML=<folder>\`.
 | two-worlds | two worlds created in a row without entering the first: the second keeps its own shape off the middle layer |
 | hazards-3d | spikes, thorns, hot blocks, pressure plates, lava, honey, shimmer and drowning act strictly from the 3D cells the player body touches on every layer with vanilla damage, immunities and i-frames |
 | area-buffs-3d | campfire, heart lantern, star in a bottle, sunflower, bast statue, banners and water candle count near the player in 3D depth on any layer without leaking 40 layers away, while biome detection stays intact |
+| falls-3d | water, honey, Frog Leg / Amphibian Boots (`extraFall`), Featherfall, Djinn's Curse, Umbrella (with and without boots) and fall-negating blocks stop or slow falls as in vanilla |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 

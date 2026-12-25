@@ -75,6 +75,28 @@ public partial class Player3D
     // The vanilla layer where the player stands.
     internal int HomeLayer => World3D.Home((int)MathF.Floor(Position.X), (int)MathF.Floor(-Position.Y) - 1);
 
+    internal void ResetFallPeak() => _fallPeakY = Position.Y;
+
+    private static bool HoldingUmbrella(Player local)
+        => local?.HeldItem is { IsAir: false, type: ItemID.Umbrella or ItemID.TragicUmbrella };
+
+    private bool StandingOnFallNegatingTile()
+    {
+        int x0 = (int)MathF.Floor(Position.X - HalfWidth);
+        int x1 = (int)MathF.Floor(Position.X + HalfWidth - Eps);
+        int z0 = (int)MathF.Floor(Position.Z - HalfWidth);
+        int z1 = (int)MathF.Floor(Position.Z + HalfWidth - Eps);
+        int iyBelow = (int)MathF.Floor(Position.Y - 0.1f);
+        int ty = -iyBelow - 1;
+        for (int ix = x0; ix <= x1; ix++)
+        for (int iz = z0; iz <= z1; iz++)
+            if (World3D.TryGetTileType(ix, ty, iz, out ushort type)
+                && type < TileID.Sets.NegatesFallDamage.Length
+                && TileID.Sets.NegatesFallDamage[type])
+                return true;
+        return false;
+    }
+
     public int CurrentLayer => Math.Clamp((int)MathF.Floor(Position.Z) + 1, 1, World3D.Depth);
 
     // World bounds in 3D coordinates: Position.Y is up-positive, so the
@@ -343,7 +365,24 @@ public partial class Player3D
                 // Variable jump height (tap = short hop, hold Space = full ~6.2 block Terraria leap).
                 Velocity.Y = MathF.Max(9.5f, Velocity.Y - Gravity * 1.4f * dt);
             }
-            Velocity.Y -= Gravity * dt;
+            if (local is { slowFall: true } && !dropThrough)
+            {
+                float grav = (local.gravity > 0f ? local.gravity : Player.defaultGravity) / (ropeUpByLook ? 10f : 3f);
+                Velocity.Y -= grav * Px * (dt / Tick);
+                float maxFall = (local.maxFallSpeed > 0f ? local.maxFallSpeed : 10f) / (ropeUpByLook ? 10f : 3f) * Px;
+                if (Velocity.Y < -maxFall)
+                    Velocity.Y = -maxFall;
+                _fallPeakY = Position.Y;
+            }
+            else
+                Velocity.Y -= Gravity * dt;
+
+            if (HoldingUmbrella(local))
+            {
+                _fallPeakY = Position.Y;
+                if (!dropThrough && Velocity.Y < -2f * Px)
+                    Velocity.Y = -2f * Px;
+            }
         }
 
         UpdateDash(dt, local);
@@ -359,21 +398,41 @@ public partial class Player3D
         if (!dropThrough && Velocity.Y <= 0f)
             Land(prevY, local);
 
+        bool inLiquid = Liquid3D.IsPlayerInLiquid(this, out _);
+        bool umbrella = HoldingUmbrella(local);
+        if (inLiquid || local is { slowFall: true } || umbrella)
+            _fallPeakY = Position.Y;
+
         if (!wasOnGround && OnGround)
         {
-            float fallBlocks = _fallPeakY - Position.Y;
-            if (local != null && fallBlocks > 25f && !local.noFallDmg && local.wingTimeMax <= 0 && !local.slowFall
-                && !SandboxHooks.GodMode && !SandboxHooks.FlyMode)
+            float fallBlocks = StandingOnFallNegatingTile() ? 0f : _fallPeakY - Position.Y;
+            if (local != null && !SandboxHooks.GodMode && !SandboxHooks.FlyMode)
             {
-                int dmg = (int)MathF.Round((fallBlocks - 25f) * 10f);
-                if (dmg > 0)
+                if (local.stoned)
                 {
-                    try { local.Hurt(Terraria.DataStructures.PlayerDeathReason.ByOther(0), dmg, 0); } catch { }
+                    int dmg = (int)MathF.Round((fallBlocks - 2f) * 20f);
+                    if (dmg > 0)
+                    {
+                        try { local.Hurt(Terraria.DataStructures.PlayerDeathReason.ByOther(5), dmg, 0); } catch { }
+                    }
+                }
+                else if (!local.noFallDmg && local.equippedWings == null && local.wingTimeMax <= 0
+                    && !local.slowFall && !umbrella)
+                {
+                    float safeFall = 25f + local.extraFall;
+                    if (fallBlocks > safeFall)
+                    {
+                        int dmg = (int)MathF.Round((fallBlocks - safeFall) * 10f);
+                        if (dmg > 0)
+                        {
+                            try { local.Hurt(Terraria.DataStructures.PlayerDeathReason.ByOther(0), dmg, 0); } catch { }
+                        }
+                    }
                 }
             }
             RefreshExtraJumps(local);
         }
-        if (OnGround)
+        if (OnGround || inLiquid || local is { slowFall: true } || umbrella)
             _fallPeakY = Position.Y;
         else if (!IsTouchingRope())
             _fallPeakY = MathF.Max(_fallPeakY, Position.Y);
@@ -517,6 +576,12 @@ public partial class Player3D
         vy = MathF.Min(vy, local.maxFallSpeed);
         if (local.slowFall && !down)
             vy = MathF.Min(vy, local.maxFallSpeed / (up ? 5f : 3f));
+        if (HoldingUmbrella(local))
+        {
+            _fallPeakY = Position.Y;
+            if (!down && vy > 2f)
+                vy = 2f;
+        }
 
         if (_wingsLogic is 22 or 28 or 30 or 31 or 33 or 35 or 37 or 45 && hovering)
         {

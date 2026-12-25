@@ -140,6 +140,7 @@ public static class Checks
         ("round-land", ReliefChecks.Run),
         ("hazards-3d", PlayerMechanicsChecks.Hazards3DCheck),
         ("area-buffs-3d", PlayerMechanicsChecks.AreaBuffs3DCheck),
+        ("falls-3d", PlayerMechanicsChecks.Falls3DCheck),
     };
 
     // Opening a door must only clear the doorway: the walls beside it in depth

@@ -219,7 +219,10 @@ public static class Liquid3D
             try { SoundEngine.PlaySound(SoundID.Splash); }
             catch (Exception) { /* Audio may be unavailable during world transitions. */ }
         }
-        if (!wet || type == LiquidID.Lava)
+        if (!wet)
+            return;
+        player.ResetFallPeak();
+        if (type == LiquidID.Lava)
             return;
 
         dt = Math.Clamp(dt, 0f, 0.05f);

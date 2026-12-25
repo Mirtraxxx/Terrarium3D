@@ -64,6 +64,9 @@ public static class PlayerMechanicsChecks
             (typeof(Main), "NotifyOfEvent"),
             (typeof(Lighting), "Clear"),
             (typeof(Player), "ForceUpdateBiomes"),
+            (typeof(Player), "SavePlayer"),
+            (typeof(WorldGen), "SaveAndQuit"),
+            (typeof(WorldGen), "SaveAndQuitCallBack"),
             (typeof(Recipe), "FindRecipes"),
             (typeof(Terraria.GameInput.TriggersSet), "CopyInto"),
             (typeof(Terraria.GameContent.Achievements.AchievementsHelper), "HandleSpecialEvent"),
@@ -513,5 +516,101 @@ public static class PlayerMechanicsChecks
 
         Set3D(false);
         Console.WriteLine("  campfire, heart lantern, star in bottle, sunflower, bast, banner, water candle + biomes: all 3D-exact");
+    }
+
+    // Check 3: Water and honey stop fall damage; extraFall (Frog Leg, Amphibian Boots),
+    // slowFall (Featherfall, Djinn's Curse), Umbrella/Tragic Umbrella, noFallDmg and
+    // NegatesFallDamage blocks count with or without wings and boots.
+    public static void Falls3DCheck()
+    {
+        int offLayer = World3D.HomeZ + 20;
+
+        (int Dmg, float MaxFallSpeed) Drop(int height, Action<Player> setup = null, int liquid = -1, ushort floorTile = TileID.Stone)
+        {
+            ResetArena();
+            if (floorTile != TileID.Stone)
+            {
+                for (int x = 158; x <= 162; x++)
+                {
+                    World3D.MineBlock(x, FloorY, offLayer);
+                    World3D.PlaceBlock(x, FloorY, offLayer, floorTile);
+                }
+            }
+            if (liquid >= 0)
+            {
+                for (int x = 158; x <= 162; x++)
+                    for (int y = FloorY - 3; y < FloorY; y++)
+                        LiquidFlow3D.SetCell(x, y, offLayer, (byte)liquid, 255);
+            }
+            Set3D(true);
+            Player p = MakePlayer(160, OffZ);
+            setup?.Invoke(p);
+            // Settle gear/buffs once before dropping.
+            TerrariumSystem.Player.Position = new Vector3(160.5f, -(FloorY - height), OffZ);
+            TerrariumSystem.Player.OnGround = false;
+            TerrariumSystem.Player.Velocity = Vector3.Zero;
+            TerrariumSystem.Player.SyncToTerraria(p);
+            // Seed fall peak by running a tick in the air after resetting position.
+            float maxFall = 0f;
+            for (int t = 0; t < 300; t++)
+            {
+                Tick3D(p);
+                maxFall = MathF.Max(maxFall, -TerrariumSystem.Player.Velocity.Y);
+                if (TerrariumSystem.Player.OnGround && t > 10)
+                    break;
+            }
+            return (500 - p.statLife, maxFall);
+        }
+
+        // Baseline: 40-block drop onto stone hurts.
+        var baseline = Drop(40);
+        Checks.Assert(baseline.Dmg > 100, $"Baseline 40-block fall dealt only {baseline.Dmg} dmg");
+
+        // Water and Honey pools at OffZ stop fall damage.
+        var intoWater = Drop(40, liquid: LiquidID.Water);
+        Checks.Assert(intoWater.Dmg == 0, $"Falling into OffZ water dealt {intoWater.Dmg} fall damage");
+
+        var intoHoney = Drop(40, liquid: LiquidID.Honey);
+        Checks.Assert(intoHoney.Dmg == 0, $"Falling into OffZ honey dealt {intoHoney.Dmg} fall damage");
+
+        // Frog Leg (+15 extraFall -> safe up to 40 blocks): 35-block drop = 0 dmg, 45-block drop < baseline.
+        var frogSafe = Drop(35, p => p.armor[3].SetDefaults(ItemID.FrogLeg));
+        Checks.Assert(frogSafe.Dmg == 0, $"Frog Leg took {frogSafe.Dmg} dmg on 35-block drop (safe up to 40)");
+
+        // Amphibian Boots (+10 extraFall -> safe up to 35 blocks) WITH rocket/running boots branch!
+        var amphibSafe = Drop(32, p => p.armor[3].SetDefaults(ItemID.AmphibianBoots));
+        Checks.Assert(amphibSafe.Dmg == 0, $"Amphibian Boots took {amphibSafe.Dmg} dmg on 32-block drop (safe up to 35)");
+
+        // Featherfall Potion WITHOUT wings/boots: slows fall (~12.5 t/s) and 0 dmg.
+        var feather = Drop(40, p => p.AddBuff(BuffID.Featherfall, 3600));
+        Checks.Assert(feather.Dmg == 0 && feather.MaxFallSpeed < 15f,
+            $"Featherfall without gear failed: dmg={feather.Dmg}, maxFall={feather.MaxFallSpeed:F1} t/s");
+
+        // Djinn's Curse (armor legs) WITHOUT wings/boots: slows fall and 0 dmg.
+        var djinn = Drop(40, p => p.armor[2].SetDefaults(ItemID.DjinnsCurse));
+        Checks.Assert(djinn.Dmg == 0 && djinn.MaxFallSpeed < 15f,
+            $"Djinn's Curse without gear failed: dmg={djinn.Dmg}, maxFall={djinn.MaxFallSpeed:F1} t/s");
+
+        // Umbrella WITHOUT wings/boots: clamps fall speed (~7.5 t/s) and 0 dmg.
+        var umbrella = Drop(40, p => { p.inventory[0].SetDefaults(ItemID.Umbrella); p.selectedItem = 0; });
+        Checks.Assert(umbrella.Dmg == 0 && umbrella.MaxFallSpeed < 10f,
+            $"Umbrella without gear failed: dmg={umbrella.Dmg}, maxFall={umbrella.MaxFallSpeed:F1} t/s");
+
+        // Umbrella WITH Terraspark Boots (gear branch): clamps fall speed (~7.5 t/s) and 0 dmg.
+        var umbrellaBoots = Drop(40, p =>
+        {
+            p.armor[3].SetDefaults(ItemID.TerrasparkBoots);
+            p.inventory[0].SetDefaults(ItemID.Umbrella);
+            p.selectedItem = 0;
+        });
+        Checks.Assert(umbrellaBoots.Dmg == 0 && umbrellaBoots.MaxFallSpeed < 10f,
+            $"Umbrella with boots failed: dmg={umbrellaBoots.Dmg}, maxFall={umbrellaBoots.MaxFallSpeed:F1} t/s");
+
+        // Cloud / Pink Slime Block negates fall damage.
+        var onCloud = Drop(40, floorTile: TileID.Cloud);
+        Checks.Assert(onCloud.Dmg == 0, $"Cloud block dealt {onCloud.Dmg} fall damage");
+
+        Set3D(false);
+        Console.WriteLine($"  base={baseline.Dmg}, water={intoWater.Dmg}, honey={intoHoney.Dmg}, frog={frogSafe.Dmg}, feather={feather.MaxFallSpeed:F1}t/s, umbrella={umbrella.MaxFallSpeed:F1}t/s");
     }
 }

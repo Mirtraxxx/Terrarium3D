@@ -135,17 +135,16 @@ namespace Terrarium3D
         internal static bool IsPlatformItem(Item item) => item is { IsAir: false, createTile: >= TileID.Dirt }
             && item.createTile < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[item.createTile];
 
-        // Vanilla Step_Platforms adapted to 3D: extends an existing platform along the horizontal direction
-        // you face (level, or block-by-block stairs when looking clearly up/down), lets you widen a row by
-        // facing/aiming sideways, and falls back to the nearest valid cell along the aim ray.
+        // Vanilla Step_Platforms adapted to 3D: extends the platform you stand on the way you face, level or as
+        // stairs up when looking up. Stairs down start only at the end of a row, when the crosshair is nearer the
+        // lower step than the level one: looking down at the edge is how a row is laid.
         internal static bool FindPlatformCell(Vector3 eye, Vector3 dir, float reach, Player3D body, out Point3 cell)
         {
             const float StairUpSin = 0.30f;    // ~17.5 deg up
-            const float StairDownSin = -0.45f; // ~26.7 deg down
             const float PlatSnapReach = 2.5f;
             cell = default;
 
-            int intent = dir.Y > StairUpSin ? -1 : dir.Y < StairDownSin ? 1 : 0; // tile Y: -1 up, +1 down
+            bool stairsUp = dir.Y > StairUpSin;
             float hLen = MathF.Sqrt(dir.X * dir.X + dir.Z * dir.Z);
             if (hLen > 0.05f)
             {
@@ -160,6 +159,11 @@ namespace Terrarium3D
                     : -1;
                 if (anchorY >= 0)
                 {
+                    var level = new Point3(px + fx, anchorY, pz + fz);
+                    var lower = new Point3(px + fx, anchorY + 1, pz + fz);
+                    float Aim(Point3 at) => Vector3.Dot(Vector3.Normalize(Centre(at) - eye), dir);
+                    bool stairsDown = !stairsUp && IsEmpty(level) && Aim(lower) > Aim(level);
+                    int intent = stairsUp ? -1 : stairsDown ? 1 : 0; // tile Y grows downwards
                     int maxSteps = (int)MathF.Ceiling(reach) + 1;
                     for (int k = 1; k <= maxSteps; k++)
                     {
@@ -191,11 +195,9 @@ namespace Terrarium3D
                 if (!IsEmpty(at) || !body.CanPlaceAt(at.X, at.Y, at.Z))
                     continue;
                 bool sidePlat = TouchesPlatform(at);
-                bool diagPlat = intent == -1 ? TouchesPlatformAt(at.X, at.Y + 1, at.Z)
-                    : intent == 1 ? TouchesPlatformAt(at.X, at.Y - 1, at.Z)
-                    : false;
+                bool diagPlat = stairsUp && TouchesPlatformAt(at.X, at.Y + 1, at.Z);
                 bool solidAnchor = Touches(at, below: true, above: false);
-                bool preferred = intent != 0 ? diagPlat : (sidePlat || solidAnchor);
+                bool preferred = stairsUp ? diagPlat : (sidePlat || solidAnchor);
                 if (!preferred && !sidePlat && !solidAnchor)
                     continue;
                 float off = (to - dir * along).LengthSquared() + along * 0.001f;

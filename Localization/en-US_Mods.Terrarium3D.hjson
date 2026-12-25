@@ -212,6 +212,11 @@ Configs: {
 			Label: Cobwebs
 			Tooltip: How cobwebs look in 3D. Changes right away, no reload.
 		}
+
+		PlatformStyle: {
+			Label: Platforms
+			Tooltip: How platforms look in 3D. Wood and thin floor turn see-through where they hide an enemy or while you jump through them. Changes right away, no reload.
+		}
 	}
 
 	CameraMode: {
@@ -381,6 +386,25 @@ Configs: {
 
 		Round: {
 			Label: B: round spider webs
+			Tooltip: ""
+		}
+	}
+
+	PlatformStyle: {
+		Tooltip: ""
+
+		Wood: {
+			Label: A: thick wood
+			Tooltip: ""
+		}
+
+		Calm: {
+			Label: B: thin floor
+			Tooltip: ""
+		}
+
+		Slats: {
+			Label: C: old slats
 			Tooltip: ""
 		}
 	}

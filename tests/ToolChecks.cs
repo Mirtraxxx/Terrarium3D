@@ -1081,6 +1081,83 @@ public static class ToolChecks
         }
     }
 
+    // A platform clears where it hides an enemy and where the player passes through it, and nowhere else;
+    // a platform placed off the 2D layer keeps its own wood after a save.
+    public static void PlatformClearing()
+    {
+        Player p = SetupArena();
+        for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+        NPC boss = Main.npc[0];
+        float z = World3D.HomeZ + 0.5f;
+        const int X = 200, Y = FloorY - 20;
+        for (int x = X - 6; x <= X + 24; x++)
+            for (int y = Y - 24; y <= Y + 16; y++)
+                for (int k = World3D.HomeZ - 4; k <= World3D.HomeZ + 4; k++)
+                    World3D.MineBlock(x, y, k);
+        var body = new Player3D { Position = new Vector3(X + 0.5f, -Y, z), OnGround = true };
+        PlatformClearing3D Seen(float bossY)
+        {
+            (boss.active, boss.boss, boss.lifeMax, boss.life, boss.width, boss.height) = (true, true, 2800, 2800, 96, 96);
+            boss.Center = new Vector2((X + 12.5f) * 16f, bossY * 16f);
+            var clearing = new PlatformClearing3D();
+            for (int i = 0; i < 30; i++) clearing.Update(body.Position + new Vector3(0f, Player3D.EyeHeight, 0f), body, 0.1f);
+            return clearing;
+        }
+        float Floor(PlatformClearing3D clearing, float x, float up) => clearing.Alpha(new Vector3(X + 0.5f + x, -Y + up, z));
+
+        var above = Seen(Y - 14);                       // sight line crosses the floor 8 up about 6 blocks on
+        Checks.Assert(Floor(above, 6f, 8f) < 0.3f, $"floor in front of the boss stays {Floor(above, 6f, 8f)}");
+        Checks.Assert(Floor(above, -5f, 8f) == 1f && Floor(above, 6f, 0f) == 1f && Floor(above, 14f, 20f) == 1f,
+            "cleared a floor that hides nothing");
+        float last = Floor(above, -5f, 8f);
+        for (float x = -5f; x < 20f; x += 0.25f)
+        {
+            float now = Floor(above, x, 8f);
+            Checks.Assert(MathF.Abs(now - last) < 0.35f, $"hard edge at {x}: {last} to {now}");
+            last = now;
+        }
+        var level = Seen(Y - 3);                        // on the player's own floor
+        for (float x = 0f; x < 16f; x += 0.5f)
+            Checks.Assert(Floor(level, x, 0f) == 1f, $"the shared floor cleared at {x}: {Floor(level, x, 0f)}");
+
+        boss.active = false;
+        var pass = new PlatformClearing3D();
+        void Tick(float vy, bool ground, bool down, int times)
+        {
+            (body.Velocity.Y, body.OnGround, body.DroppingThrough) = (vy, ground, down);
+            for (int i = 0; i < times; i++) pass.Update(body.Position + new Vector3(0f, Player3D.EyeHeight, 0f), body, 1f / 60f);
+        }
+        Tick(0f, true, false, 5);
+        Checks.Assert(!pass.Any, "clears while standing still");
+        Tick(9f, false, false, 1);
+        Checks.Assert(Floor(pass, 0f, 4f) > 0.8f, "pops clear on the first frame of a jump");
+        Tick(9f, false, false, 12);
+        Checks.Assert(Floor(pass, 0f, 4f) < 0.2f && Floor(pass, 0f, 0f) == 1f && Floor(pass, 9f, 4f) == 1f, "jump clears the wrong floor");
+        Tick(0f, true, false, 30);
+        Checks.Assert(!pass.Any, "stays clear after landing");
+        Tick(-6f, false, true, 12);
+        Checks.Assert(Floor(pass, 0f, -1f) < 0.2f && Floor(pass, 0f, -5f) == 1f, "drop clears the wrong floor");
+
+        int off = World3D.HomeZ + 3;
+        Item stone = new();
+        stone.SetDefaults(ItemID.StonePlatform);
+        stone.stack = 5;
+        ContentSamples.ItemsByType[stone.type] = stone; // the game fills this while loading
+        int row = stone.placeStyle * 18;
+        Checks.Assert(row > 0 && Placing3D.Place(p, stone, X, Y, off), "stone platform not placed");
+        var rows = new Dictionary<(int Tx, int Ty, int Z), int>();
+        var saved = new Terraria.ModLoader.IO.TagCompound();
+        Placing3D.Save(saved);
+        Placing3D.Load(saved);
+        Placing3D.CopyPlatformRows(new Rectangle(X - 2, Y - 2, 4, 4), rows);
+        Checks.Assert(rows.TryGetValue((X, Y, off), out int kept) && kept == row, "placed stone platform forgot its look");
+        Placing3D.Take(X, Y, off, TileID.Platforms);
+        Placing3D.CopyPlatformRows(new Rectangle(X - 2, Y - 2, 4, 4), rows);
+        Checks.Assert(rows.Count == 0, "a removed platform is still remembered");
+        World3D.Reset();
+        Placing3D.Reset();
+    }
+
     // Smart Cursor platform laying: starting from one platform, holding the button while facing
     // each horizontal direction extends an unbroken row of 10 with 10 items consumed and the
     // highlighted cell matching the placed cell every time; looking up builds block-by-block
@@ -1203,6 +1280,26 @@ public static class ToolChecks
                 Checks.Assert(placed == 10 && before - plat.stack == 10, $"stairs: consumed {before - plat.stack}, expected 10");
                 for (int k = 0; k <= 10; k++)
                     Checks.Assert(World3D.IsPlatform(StartX + k, Y - k, off), $"stairs: gap at step {k}");
+            }
+
+            // Looking down at the edge being laid keeps the row level, from its end and from further back.
+            // Only a crosshair nearer the lower step starts stairs down.
+            {
+                ClearPocket();
+                for (int x = StartX - 3; x <= StartX; x++)
+                    Checks.Assert(World3D.PlaceBlock(x, Y, off, TileID.Platforms, 0), "look down: base row");
+                foreach (int back in new[] { 0, 1, 2, 3 })
+                    foreach (float degrees in new[] { 0f, 20f, 35f, 50f, 65f })
+                    {
+                        body.Position = new Vector3(StartX - back + 0.5f, -Y, off + 0.5f);
+                        (float sin, float cos) = MathF.SinCos(MathHelper.ToRadians(degrees));
+                        Checks.Assert(FindCell(body.Position + new Vector3(0f, Player3D.EyeHeight, 0f), new Vector3(cos, -sin, 0f), out var cell)
+                            && cell == new SmartTools3D.Point3(StartX + 1, Y, off), $"look down {degrees} from {back} back: got {cell}");
+                    }
+                body.Position = new Vector3(StartX + 0.5f, -Y, off + 0.5f);
+                (float s, float c) = MathF.SinCos(MathHelper.ToRadians(78f));
+                Checks.Assert(FindCell(body.Position + new Vector3(0f, Player3D.EyeHeight, 0f), new Vector3(c, -s, 0f), out var step)
+                    && step == new SmartTools3D.Point3(StartX + 1, Y + 1, off), $"stairs down: got {step}");
             }
 
             // 3. Widening a one-block row into a two-wide floor.

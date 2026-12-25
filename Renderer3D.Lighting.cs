@@ -256,6 +256,8 @@ namespace Terrarium3D
                 }
                 chunk.HadHeldLight = res.AnyHit;
                 chunk.HeldFieldVersion = _heldFieldVersion;
+                if (chunk.Floor.Length > 0)
+                    res.Vertices.AsSpan(chunk.FloorStart, chunk.Floor.Length).CopyTo(chunk.Floor);
                 if (chunk.Parts.Length > 0 && res.Vertices != null)
                 {
                     Array.Clear(chunk.Live);

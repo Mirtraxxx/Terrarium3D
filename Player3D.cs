@@ -35,6 +35,7 @@ public partial class Player3D
     public float Pitch;
     public float FacingYaw;
     public bool OnGround;
+    internal bool DroppingThrough; // holding down, so platforms let the player pass
 
     private float _coyoteTimer;
     private float _stepCooldown;
@@ -324,6 +325,7 @@ public partial class Player3D
     private void UpdatePhysics(float dt, Vector3 wish, bool jump, bool sprint, bool dropThrough, Player local, Vector3 dashWish, bool ropeDown, bool ropeUpByLook)
     {
         _wallSliding = false;
+        DroppingThrough = dropThrough;
         if (Enemy3D.Tongue(local, ref Position, out Vector3 pull))
         {
             Velocity = pull;

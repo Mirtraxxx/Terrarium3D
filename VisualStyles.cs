@@ -49,22 +49,12 @@ public enum GrassStyle : byte
     Wild = 3
 }
 
-// Today: two thin slatted planks per block with gaps (default).
-// Deck: continuous solid plank deck, full 8px (0.5) 2D sprite profile with end caps and brackets.
-// Twin: continuous slim twin rails (5px wide, 4px tall, 37.5% open center slot).
-// Grate: continuous open-window frame (2px rim / 4px shared joists, 12x12 open window = 56% see-through).
+// How platforms look. Wood and Calm clear up where they are in the way, see PlatformClearing3D.
+// Wood: thick, with the 2D sprite round its edge. Calm: a thin floor, nearly clear from below.
+// Slats: two narrow boards a block with gaps, the first look.
 public enum PlatformStyle : byte
 {
-    Today = 0,
-    Deck = 1,
-    Twin = 2,
-    Grate = 3,
-    Planks = 4,
-    Framed = 5,
-    Airy = 6,
-    OneWay = 7,
-    Merged = 8,
-    MergedClear = 9,
-    Calm = 10,
-    CalmClear = 11
+    Wood = 0,
+    Calm = 1,
+    Slats = 2
 }

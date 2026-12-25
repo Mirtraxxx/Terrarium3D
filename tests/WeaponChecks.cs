@@ -18,7 +18,7 @@ public static class WeaponChecks
     private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
     private const int FloorY = 150;
     private static bool _weaponInit;
-    private static Hook _achEvent, _achGet, _lightColor, _convert, _particles;
+    private static Hook _achEvent, _achGet, _lightColor, _convert, _particles, _popupText, _findRecipes;
 
     private static Player Setup()
     {
@@ -40,6 +40,10 @@ public static class WeaponChecks
                 new Func<Func<int, int, int, bool>, int, int, int, bool>((_, _, _, _) => false));
             _particles = new Hook(typeof(ParticleOrchestrator).GetMethod("SpawnParticlesDirect", Any),
                 new Action<Action<ParticleOrchestraType, ParticleOrchestraSettings>, ParticleOrchestraType, ParticleOrchestraSettings>((_, _, _) => { }));
+            _popupText = new Hook(typeof(PopupText).GetMethod("NewText", new[] { typeof(PopupTextContext), typeof(Item), typeof(int), typeof(bool), typeof(bool) }),
+                new Func<Func<PopupTextContext, Item, int, bool, bool, int>, PopupTextContext, Item, int, bool, bool, int>((_, _, _, _, _, _) => -1));
+            _findRecipes = new Hook(typeof(Recipe).GetMethod("FindRecipes", new[] { typeof(bool) }),
+                new Action<Action<bool>, bool>((orig, delay) => { if (Main.recipe[0] != null) orig(delay); }));
         }
         Main.screenWidth = 1920;
         Main.screenHeight = 1080;
@@ -972,6 +976,182 @@ public static class WeaponChecks
             for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
             Enemy3D.Reset();
             RangedMagic3D.Reset();
+        }
+        Checks.Assert(failures.Count == 0, string.Join("\n  ", failures));
+    }
+
+    // Group 9 audit proof:
+    // (1) 7 minions (p.friendly=false), 3 light pets (projPet=false), and Chlorophyte Leaf Crystal follow in depth.
+    // (2) Whips, sentry shots, Bug Net, Inferno Potion, and GrabItems require 3D depth overlap (blocked 20 layers away).
+    public static void AuditGroup9()
+    {
+        Headless.Init();
+        AuditGroup9Inner();
+    }
+
+    private static void AuditGroup9Inner()
+    {
+        Setup();
+        var failures = new List<string>();
+        void Check(bool ok, string what) { if (!ok) failures.Add(what); }
+        bool prev3D = TerrariumSystem.Active3D;
+        RangedChecks.Mode(true);
+        try
+        {
+            float homeZ = World3D.HomeZ + 0.5f;
+            float farZ = World3D.HomeZ + 20.5f;
+
+            // 1. All 7 previously-stuck minions + 3 light pets + Chlorophyte Leaf Crystal follow player from homeZ to farZ.
+            var followers = new (int ProjId, string Name, Action<Player> KeepAlive)[]
+            {
+                (ProjectileID.BabySlime, "Slime Minion", pl => pl.slime = true),
+                (ProjectileID.FlyingImp, "Imp Minion", pl => pl.impMinion = true),
+                (ProjectileID.Hornet, "Hornet Minion", pl => pl.hornetMinion = true),
+                (ProjectileID.VenomSpider, "Spider Minion", pl => pl.spiderMinion = true),
+                (ProjectileID.OneEyedPirate, "Pirate Minion", pl => pl.pirateMinion = true),
+                (ProjectileID.Pygmy, "Pygmy Minion", pl => pl.pygmy = true),
+                (ProjectileID.Raven, "Raven Minion", pl => pl.raven = true),
+                (ProjectileID.ShadowOrb, "Shadow Orb", pl => pl.lightOrb = true),
+                (ProjectileID.CrimsonHeart, "Crimson Heart", pl => pl.crimsonHeart = true),
+                (ProjectileID.SuspiciousTentacle, "Suspicious Looking Tentacle", pl => pl.suspiciouslookingTentacle = true),
+                (ProjectileID.CrystalLeaf, "Chlorophyte Leaf Crystal", pl => pl.crystalLeaf = true),
+            };
+            foreach (var f in followers)
+            {
+                Player p = Setup();
+                foreach (Projectile pr in Main.projectile) pr.active = false;
+                for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+                Enemy3D.Reset(); Projectile3D.Reset();
+                TerrariumSystem.Player.Position = new Vector3(160.5f, -FloorY, homeZ);
+                TerrariumSystem.Player.SyncToTerraria(p);
+                p.maxMinions = 3;
+                f.KeepAlive(p);
+                int slot = Projectile.NewProjectile(p.GetSource_FromThis(), p.Center.X, p.Center.Y - 24f, 0f, 0f, f.ProjId, 20, 1f, p.whoAmI);
+                Projectile prj = Main.projectile[slot];
+                TerrariumSystem.Player.Position = new Vector3(160.5f, -FloorY, farZ);
+                TerrariumSystem.Player.SyncToTerraria(p);
+                for (int t = 0; t < 300 && prj.active; t++)
+                {
+                    f.KeepAlive(p);
+                    p.numMinions = 0; p.slotsMinions = 0f;
+                    prj.timeLeft = Math.Max(prj.timeLeft, 60);
+                    prj.Update(slot);
+                }
+                float endZ = Projectile3D.GetZ(prj);
+                Check(prj.active && MathF.Abs(endZ - farZ) < 6f, $"{f.Name} ({f.ProjId}): stuck at Z={endZ:0.#} (player moved {homeZ:0.#} -> {farZ:0.#})");
+            }
+
+            // 2. Cross-depth isolation: player at farZ (HomeZ+20.5), enemy/bunny/gel at homeZ (HomeZ+0.5) with stone wall at HomeZ+10.
+            {
+                Player p = Setup();
+                foreach (Projectile pr in Main.projectile) pr.active = false;
+                for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+                for (int i = 0; i < Main.maxItems; i++) Main.item[i] = new Item();
+                Enemy3D.Reset(); Projectile3D.Reset(); Item3D.Reset();
+
+                int wallZ = World3D.HomeZ + 10;
+                for (int dx = -3; dx <= 3; dx++)
+                    for (int dy = 0; dy < 5; dy++)
+                        World3D.PlaceBlock(160 + dx, FloorY - 1 - dy, wallZ, TileID.Stone);
+
+                Vector3 playerFeet = new(160.5f, -FloorY, farZ);
+                TerrariumSystem.Player.Position = playerFeet;
+                TerrariumSystem.Player.Yaw = 0f; TerrariumSystem.Player.Pitch = 0f;
+                TerrariumSystem.Player.SyncToTerraria(p);
+                p.whipRangeMultiplier = 1f;
+                p.maxTurrets = 3;
+
+                // 2a. Whip at farZ must NOT hit enemy at homeZ (20 layers away).
+                int zombieIdx = SpawnDummyNpc(10, new Vector3(160.5f, -FloorY + 1.4f, homeZ));
+                NPC zombie = Main.npc[zombieIdx];
+                int life0 = zombie.life;
+                var whip = new Item(); whip.SetDefaults(ItemID.ThornWhip);
+                p.inventory[0] = whip; p.selectedItem = 0; ContentSamples.ItemsByType[whip.type] = whip;
+                p.controlUseItem = true; p.releaseUseItem = true;
+                Projectile3D.RunItemCheckIn3D(static pl => pl.ItemCheck(), p, playerFeet + new Vector3(0f, Player3D.EyeHeight, 0f), -Vector3.UnitZ);
+                for (int t = 0; t < 35; t++)
+                    for (int i = 0; i < Main.maxProjectiles; i++)
+                        if (Main.projectile[i].active) Main.projectile[i].Update(i);
+                Check(zombie.life == life0, $"Whip hit enemy 20 layers away through wall ({life0} -> {zombie.life})");
+
+                // 2b. Sentry shot (Houndius Shootius) at farZ must NOT hit enemy at homeZ through wall.
+                foreach (Projectile pr in Main.projectile) pr.active = false;
+                var sentry = new Item(); sentry.SetDefaults(ItemID.HoundiusShootius);
+                p.inventory[0] = sentry; p.selectedItem = 0; p.statMana = p.statManaMax = p.statManaMax2 = 400;
+                p.itemTime = 0; p.itemAnimation = 0; p.controlUseItem = true; p.releaseUseItem = true;
+                Projectile3D.RunItemCheckIn3D(static pl => pl.ItemCheck(), p, playerFeet + new Vector3(0f, Player3D.EyeHeight, 0f), -Vector3.UnitZ);
+                for (int t = 0; t < 90; t++)
+                    for (int i = 0; i < Main.maxProjectiles; i++)
+                        if (Main.projectile[i].active) Main.projectile[i].Update(i);
+                Check(zombie.life == life0, $"Houndius Shootius hit enemy 20 layers away through wall ({life0} -> {zombie.life})");
+
+                // 2c. Inferno Potion at farZ must NOT hurt enemy at homeZ (20 layers away), MUST hurt enemy at farZ.
+                int nearZombieIdx = SpawnDummyNpc(11, new Vector3(160.5f, -FloorY + 1.4f, farZ - 3f));
+                NPC nearZombie = Main.npc[nearZombieIdx];
+                zombie.damage = 14; nearZombie.damage = 14;
+                zombie.buffImmune[BuffID.OnFire3] = false; nearZombie.buffImmune[BuffID.OnFire3] = false;
+                int nearLife0 = nearZombie.life;
+                p.buffType[0] = BuffID.Inferno; p.buffTime[0] = 600;
+                p.infernoCounter = 0;
+                p.UpdateBuffs(0);
+                Check(zombie.life == life0 && !zombie.HasBuff(BuffID.OnFire3), $"Inferno Potion hit enemy 20 layers away ({life0} -> {zombie.life}, buff={zombie.HasBuff(BuffID.OnFire3)})");
+                Check(nearZombie.life < nearLife0 || nearZombie.HasBuff(BuffID.OnFire3), "Inferno Potion failed to hit nearby enemy at same depth");
+                p.buffType[0] = 0; p.buffTime[0] = 0;
+
+                // 2d. Bug Net at farZ must NOT catch bunny at homeZ (20 layers away), MUST catch bunny at farZ.
+                var farBunny = new NPC { whoAmI = 12 }; farBunny.SetDefaults(NPCID.Bunny);
+                farBunny.active = true; farBunny.Center = new Vector2(160.5f * 16f, (FloorY - 1) * 16f);
+                Main.npc[12] = farBunny;
+                var statesField = typeof(Enemy3D).GetField("States", Any);
+                var states = (Array)statesField.GetValue(null);
+                void SetNpcZ(int slot, float z)
+                {
+                    object st = states.GetValue(slot);
+                    Type stType = st.GetType();
+                    stType.GetField("Active").SetValue(st, true);
+                    stType.GetField("Pos").SetValue(st, new Vector3(160.5f, -FloorY, z));
+                    states.SetValue(st, slot);
+                }
+                SetNpcZ(12, homeZ);
+                var net = new Item(); net.SetDefaults(ItemID.BugNet);
+                p.inventory[0] = net; p.selectedItem = 0;
+                Rectangle swingRect = new((int)farBunny.position.X - 16, (int)farBunny.position.Y - 16, 64, 64);
+                NPC.CheckCatchNPC(farBunny, swingRect, net, p, false);
+                Check(farBunny.active, "Bug Net caught a Bunny 20 layers away through a wall");
+
+                var nearBunny = new NPC { whoAmI = 13 }; nearBunny.SetDefaults(NPCID.Bunny);
+                nearBunny.active = true; nearBunny.Center = new Vector2(160.5f * 16f, (FloorY - 1) * 16f);
+                Main.npc[13] = nearBunny;
+                SetNpcZ(13, farZ - 1.5f);
+                NPC.CheckCatchNPC(nearBunny, swingRect, net, p, false);
+                Check(!nearBunny.active, "Bug Net failed to catch a Bunny 1.5 tiles away in depth");
+
+                // 2e. GrabItems at farZ must NOT pick up Gel at homeZ (20 layers away), MUST pick up Gel at farZ.
+                Item farGel = Main.item[0];
+                farGel.SetDefaults(ItemID.Gel);
+                farGel.active = true; farGel.whoAmI = 0; farGel.stack = 5;
+                farGel.position = p.Center; farGel.noGrabDelay = 0; farGel.playerIndexTheItemIsReservedFor = 0;
+                Item nearGel = Main.item[1];
+                nearGel.SetDefaults(ItemID.Gel);
+                nearGel.active = true; nearGel.whoAmI = 1; nearGel.stack = 3;
+                nearGel.position = p.Center; nearGel.noGrabDelay = 0; nearGel.playerIndexTheItemIsReservedFor = 0;
+                var zArr = (float[])typeof(Item3D).GetField("_z", Any).GetValue(null);
+                var trArr = (bool[])typeof(Item3D).GetField("_tracked", Any).GetValue(null);
+                zArr[0] = homeZ; trArr[0] = true;
+                zArr[1] = farZ; trArr[1] = true;
+                typeof(Player).GetMethod("GrabItems", Any).Invoke(p, new object[] { 0 });
+                Check(Main.item[0].active, "GrabItems picked up Gel 20 layers away through a wall");
+                Check(!Main.item[1].active, "GrabItems failed to pick up Gel at player's own 3D depth");
+            }
+        }
+        finally
+        {
+            RangedChecks.Mode(prev3D);
+            foreach (Projectile p in Main.projectile) p.active = false;
+            for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+            for (int i = 0; i < Main.maxItems; i++) Main.item[i] = new Item();
+            Enemy3D.Reset();
+            Item3D.Reset();
         }
         Checks.Assert(failures.Count == 0, string.Join("\n  ", failures));
     }

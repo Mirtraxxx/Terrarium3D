@@ -63,8 +63,12 @@ public static partial class Projectile3D
     private static bool Owns(Projectile p)
         => p.whoAmI >= 0 && p.whoAmI < States.Length && Main.projectile[p.whoAmI] == p && !Untouched(p);
 
+    private static bool IsLightPetOrCrystal(int type)
+        => type is ProjectileID.ShadowOrb or ProjectileID.CrimsonHeart or ProjectileID.SuspiciousTentacle or ProjectileID.CrystalLeaf;
+
     private static bool Friendly(Projectile p)
-        => p.friendly && !p.hostile && p.owner == Main.myPlayer;
+        => !p.hostile && p.owner == Main.myPlayer
+            && (p.friendly || p.minion || p.sentry || Main.projPet[p.type] || IsLightPetOrCrystal(p.type));
 
     public static float GetZ(Projectile p)
     {
@@ -93,7 +97,7 @@ public static partial class Projectile3D
         Vector2 v = p.velocity;
         float vz = States[p.whoAmI].Set ? States[p.whoAmI].Vz : 0f;
         float across = v.X * right.X + vz * right.Z; // px/tick to the camera's right
-        if (p.minion || Main.projPet[p.type])
+        if (p.minion || Main.projPet[p.type] || IsLightPetOrCrystal(p.type))
         {
             flip ^= across * v.X < 0f; // they stay upright; only mirror them
             return;
@@ -334,7 +338,7 @@ public static partial class Projectile3D
         if (!Friendly(p) || s.PlayerShot)
             return;
         float player = TerrariumSystem.Player.Position.Z;
-        if (p.minion || Main.projPet[p.type])
+        if (p.minion || Main.projPet[p.type] || IsLightPetOrCrystal(p.type))
         {
             float goal = player;
             if (p.minion && Target(p) is { } npc)

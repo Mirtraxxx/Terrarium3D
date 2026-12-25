@@ -27,6 +27,10 @@ public static partial class Projectile3D
     // NPC currently being tested in Projectile.Damage -> CanNPCBeHitByPlayerOrPlayerProjectile -> Colliding.
     private static NPC _damageNpc;
 
+    // Saved dropped-item X positions during Player.GrabItems 3D radial projection (zero allocations).
+    private static readonly float[] SavedItemX = new float[Main.maxItems];
+    private static readonly bool[] SavedItemValid = new bool[Main.maxItems];
+
     // Slots spawned by TryUseVanilla() for headless tests that loop RangedMagic3D.Update
     // without advancing Main.GameUpdateCount or calling Projectile.Update directly.
     private static readonly bool[] TestDriven = new bool[Main.maxProjectiles + 1];
@@ -460,16 +464,17 @@ public static partial class Projectile3D
                 float dz = (ownerOrigin.Z - s.Z) * 16f;
                 AlignHeading(ref s.HeadingX, ref s.HeadingZ, dx, dz);
             }
-            else if (s.Homing || p.minion || p.sentry || Main.projPet[p.type])
+            else if (s.Homing || p.minion || p.sentry || Main.projPet[p.type] || IsLightPetOrCrystal(p.type))
             {
-                NPC target = BestTarget3D(p, owner, s.Z);
+                NPC target = (p.minion || p.sentry || s.Homing || p.type == ProjectileID.CrystalLeaf)
+                    ? BestTarget3D(p, owner, s.Z) : null;
                 if (target != null)
                 {
                     float dx = target.Center.X - cx;
                     float dz = (Enemy3D.GetZ(target) - s.Z) * 16f;
                     AlignHeading(ref s.HeadingX, ref s.HeadingZ, dx, dz);
                 }
-                else if (p.minion || Main.projPet[p.type])
+                else if (p.minion || Main.projPet[p.type] || IsLightPetOrCrystal(p.type))
                 {
                     float dx = ownerOrigin.X * 16f - cx;
                     float dz = (ownerOrigin.Z - s.Z) * 16f;
@@ -567,7 +572,7 @@ public static partial class Projectile3D
 
         s.PlayerShot = true;
         float keepAcross = held ? (owner.channel ? 0.72f : 0.85f)
-            : (s.Homing || returningToOwner || p.minion || Main.projPet[p.type]) ? 0.82f : 1f;
+            : (s.Homing || returningToOwner || p.minion || Main.projPet[p.type] || IsLightPetOrCrystal(p.type)) ? 0.82f : 1f;
         acrossVel *= keepAcross;
 
         if (held)
@@ -731,14 +736,88 @@ public static partial class Projectile3D
         };
         On_Player.CanNPCBeHitByPlayerOrPlayerProjectile += (orig, self, npc, projectile) =>
         {
-            if (In3D && projectile != null && projectile.friendly && !projectile.hostile
-                && projectile.owner == Main.myPlayer && Owns(projectile))
+            if (In3D && self.whoAmI == Main.myPlayer)
             {
-                _damageNpc = npc;
-                if (!FriendlyPlanar(projectile) && !FriendlyDepthOverlaps(projectile, npc))
-                    return false;
+                if (projectile != null && projectile.friendly && !projectile.hostile
+                    && projectile.owner == Main.myPlayer && Owns(projectile))
+                {
+                    _damageNpc = npc;
+                    if (!FriendlyPlanar(projectile) && !FriendlyDepthOverlaps(projectile, npc))
+                        return false;
+                }
+                else if (projectile == null && npc != null && npc.active)
+                {
+                    float dz = (Enemy3D.GetZ(npc) - TerrariumSystem.Player.Position.Z) * 16f;
+                    if (self.inferno)
+                    {
+                        float dx = npc.Center.X - self.Center.X;
+                        float dy = npc.Center.Y - self.Center.Y;
+                        if (dx * dx + dy * dy + dz * dz > 200f * 200f)
+                            return false;
+                    }
+                    else if (MathF.Abs(dz) > MathF.Max(200f, npc.width))
+                    {
+                        return false;
+                    }
+                }
             }
             return orig(self, npc, projectile);
+        };
+
+        On_NPC.CheckCatchNPC += (orig, n, hitbox, item, catcher, lavaProof) =>
+        {
+            if (In3D && catcher != null && catcher.whoAmI == Main.myPlayer && n != null && n.active)
+            {
+                Vector3 from = PlayerOrigin(catcher);
+                Vector3 to = Enemy3D.GetWorldCenter(n);
+                if (MathF.Abs(to.Z - from.Z) > 3.5f + n.width / 32f || !Enemy3D.InSight(from, to))
+                    return false;
+            }
+            return orig(n, hitbox, item, catcher, lavaProof);
+        };
+
+        On_Player.GrabItems += (orig, self, i) =>
+        {
+            if (!In3D || i != Main.myPlayer || Main.item == null)
+            {
+                orig(self, i);
+                return;
+            }
+            float playerZ = TerrariumSystem.Player.Position.Z;
+            int count = Math.Min(Main.maxItems, Main.item.Length);
+            for (int j = 0; j < count; j++)
+            {
+                Item it = Main.item[j];
+                if (it == null || !it.active || it.IsAir)
+                {
+                    SavedItemValid[j] = false;
+                    continue;
+                }
+                SavedItemValid[j] = true;
+                SavedItemX[j] = it.position.X;
+                float dx = it.Center.X - self.Center.X;
+                float dz = (Item3D.GetZ(it) - playerZ) * 16f;
+                float distXZ = MathF.Sqrt(dx * dx + dz * dz);
+                float sign = dx < 0f ? -1f : 1f;
+                it.position.X = self.Center.X + sign * distXZ - it.width * 0.5f;
+            }
+            try { orig(self, i); }
+            finally
+            {
+                for (int j = 0; j < count; j++)
+                {
+                    if (!SavedItemValid[j])
+                        continue;
+                    SavedItemValid[j] = false;
+                    Item it = Main.item[j];
+                    if (it != null && it.active && !it.IsAir)
+                    {
+                        it.position.X = SavedItemX[j];
+                        if (it.beingGrabbed)
+                            Item3D.NudgeZ(j, playerZ, 0.25f);
+                    }
+                }
+            }
         };
 
         On_Projectile.Damage += (orig, self) =>

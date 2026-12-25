@@ -851,6 +851,21 @@ public static class WeaponChecks
                         if (Main.item[i].active && Main.item[i].type is ItemID.NebulaPickup1 or ItemID.NebulaPickup2 or ItemID.NebulaPickup3) prismNebula = true;
                 }
                 RangedMagic3D.UpdateChanneling(1f / 60f, p, TerrariumSystem.Player, eye, -Vector3.UnitZ, false);
+                // Held at rest with a big mana pool, it empties the pool as in 2D and stops.
+                p.manaFlower = false;
+                p.statManaMax = p.statManaMax2 = p.statMana = 400;
+                p.velocity = Vector2.Zero;
+                int fired = 0;
+                for (int t = 0; t < 600; t++)
+                {
+                    p.maxRegenDelay = ((1f - p.statMana / (float)p.statManaMax2) * 240f + 45f) * 0.7f; // Player.Update
+                    RangedMagic3D.UpdateChanneling(1f / 60f, p, TerrariumSystem.Player, eye, -Vector3.UnitZ, true);
+                    if (!SandboxHooks.LastPrismActive) break;
+                    fired++;
+                    p.UpdateManaRegen();
+                }
+                RangedMagic3D.UpdateChanneling(1f / 60f, p, TerrariumSystem.Player, eye, -Vector3.UnitZ, false);
+                Check(fired is > 200 and < 330, $"Last Prism: 400 mana lasted {fired} ticks, about 240 to 290 in 2D");
                 Check(prismHeal, "Last Prism: Spectre Hood did not trigger");
                 Check(prismNebula, "Last Prism: Nebula Armor boosters did not spawn");
             }

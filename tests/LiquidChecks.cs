@@ -494,6 +494,12 @@ public static class LiquidChecks
                 switch (i % 8)
                 {
                     case 0: kind = "mine"; World3D.MineBlock(x, y, z); break;
+                    case 1 when i % 16 == 9: // sand leaves one cell and lands in another, away from the 2D map's slice
+                        kind = "fall";
+                        if (z == World3D.HomeZ) z++;
+                        World3D.DetachFallingVoxel(x, y, z);
+                        World3D.LandFallingVoxel(x, y + rng.Next(1, 6), z, TileID.Sand);
+                        break;
                     case 1: kind = "place"; World3D.PlaceBlock(x, y, z, TileID.Stone); break;
                     case 2: kind = "crater"; World3D.CarveSphereCrater(x, y, z, 4.5f); break;
                     case 3:

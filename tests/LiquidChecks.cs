@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
+using MonoMod.RuntimeDetour;
 using Terraria;
 using Terraria.ID;
 
@@ -182,10 +183,32 @@ public static class LiquidChecks
             int px = anchors[0].X, py = anchors[0].Y;
             bool under = anchors[0].Under;
             var player = new Player3D();
+            Color prevTileColor = Main.tileColor;
+            int lightX = px, lightY = py;
+            bool torchOn = false;
+            int torchX = 0, torchY = 0;
+            var getColor = typeof(Lighting).GetMethod("GetColor", new[] { typeof(int), typeof(int) });
+            using var lightHook = new Hook(getColor, new Func<Func<int, int, Color>, int, int, Color>((_, tx, ty) =>
+            {
+                int dx = tx - lightX, dy = ty - lightY;
+                Color c = dx * dx + dy * dy <= 70 * 70 ? Main.tileColor : Color.Black;
+                if (torchOn)
+                {
+                    int tdx = tx - torchX, tdy = ty - torchY;
+                    if (tdx * tdx + tdy * tdy <= 24 * 24)
+                        c = new Color(Math.Max(c.R, (byte)255), Math.Max(c.G, (byte)210), Math.Max(c.B, (byte)120));
+                }
+                return c;
+            }));
+            Main.tileColor = Color.White;
 
+            try
+            {
             void StepNow(string kind, int x, int y, bool ug, bool forceScan)
             {
                 World3D.ForgetSkySpan();
+                lightX = x;
+                lightY = y;
                 tick += forceScan ? 95u : 4u;
                 fTick.SetValue(null, tick);
                 player.Position = new Vector3(x + 0.5f, -y - 0.5f, World3D.HomeZ + 0.5f);
@@ -235,7 +258,39 @@ public static class LiquidChecks
 
             for (int i = 0; i < 180; i++)
             {
+                // Shift daylight periodically (dawn/dusk) and toggle a light source beside water. Water takes
+                // new light only when it is rebuilt, as it always has, so these steps also walk 8 tiles.
+                int lit = px < W / 2 ? 8 : -8;
+                if (i % 9 == 0)
+                {
+                    byte lum = (byte)(140 + ((i / 9) * 23) % 116);
+                    Main.tileColor = new Color(lum, (byte)(lum * 0.92f), (byte)(lum * 0.85f));
+                    WalkOrEdit($"daylight-{anchors[cur].Name}", px += lit, py, under, forceRebuild: true);
+                    continue;
+                }
                 int action = rng.Next(100);
+                if (i % 18 == 6)
+                {
+                    // Place a vanilla torch beside water/lava/waterfall and light up its neighbourhood.
+                    torchX = Math.Clamp(anchors[cur].EditX, 4, W - 5);
+                    torchY = Math.Clamp(anchors[cur].EditY, 10, H - 10);
+                    torchOn = true;
+                    Tile tt = Main.tile[torchX, torchY];
+                    tt.HasTile = true; tt.TileType = TileID.Torches; tt.LiquidAmount = 0;
+                    World3D.NotifyExternalTileEdit(torchX, torchY);
+                    WalkOrEdit($"torch-on-{anchors[cur].Name}", px += lit, py, under, forceRebuild: true);
+                    continue;
+                }
+                if (i % 18 == 12 && torchOn)
+                {
+                    // Remove the torch so the light source disappears beside water.
+                    torchOn = false;
+                    Tile tt = Main.tile[torchX, torchY];
+                    tt.HasTile = false;
+                    World3D.NotifyExternalTileEdit(torchX, torchY);
+                    WalkOrEdit($"torch-off-{anchors[cur].Name}", px += lit, py, under, forceRebuild: true);
+                    continue;
+                }
                 if (action < 12)
                 {
                     // Far jump to another biome / liquid feature
@@ -316,6 +371,11 @@ public static class LiquidChecks
                 }
             }
             return steps;
+            }
+            finally
+            {
+                Main.tileColor = prevTileColor;
+            }
         }
         finally
         {

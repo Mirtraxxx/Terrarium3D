@@ -12,9 +12,17 @@ namespace Terrarium3D;
 
 public static class Liquid3D
 {
+    private struct LitQuad
+    {
+        public short X, Y;
+        public byte Type, Alpha;
+        public ushort WarmZ2; // 0 = no WarmLive; else zMid = (WarmZ2 - 1) * 0.5f
+    }
+
     private sealed class Mesh
     {
         public VertexPositionColorTexture[] Vertices = Array.Empty<VertexPositionColorTexture>();
+        public LitQuad[] Lit = Array.Empty<LitQuad>();
         public int Count;
         // UVs are never rewritten, so the buffer is uploaded only after a rebuild.
         public DynamicVertexBuffer Buffer;
@@ -48,6 +56,19 @@ public static class Liquid3D
             Count += 6;
         }
 
+        public void QuadLit(Vector3 origin, Vector3 across, Vector3 up, Color color,
+            int x, int y, int type, byte alpha, ushort warmZ2 = 0)
+        {
+            int q = Count / 6;
+            Quad(origin, across, up, color);
+            if (type != LiquidID.Lava)
+            {
+                if (q >= Lit.Length)
+                    Array.Resize(ref Lit, Math.Max(8, Lit.Length * 2));
+                Lit[q] = new LitQuad { X = (short)x, Y = (short)y, Type = (byte)type, Alpha = alpha, WarmZ2 = warmZ2 };
+            }
+        }
+
         public void Append(Mesh from)
         {
             if (from.Count == 0)
@@ -68,8 +89,7 @@ public static class Liquid3D
         public readonly Mesh Clear = new(), Molten = new();
         public int Gx = int.MinValue, Gy = int.MinValue;
         public int X0, X1, Y0, Y1, Depth, Pass, MeshEpoch, LightVersion;
-        public bool Underground, Dirty;
-        public Color Water, DayLight;
+        public bool Underground, Dirty, Fresh;
     }
     private const int ChunkSize = 16, ChunksWide = 32, ChunksHigh = 32;
     private static readonly Chunk[] _chunks = new Chunk[ChunksWide * ChunksHigh];
@@ -819,21 +839,68 @@ public static class Liquid3D
         return false;
     }
 
-    // Flow-override column: per-z liquid from LiquidFlow3D.TryGet, grouping
-    // consecutive z with matching (type, quantized fill, face mask).
-    private static (Mesh Mesh, Color Tint, Color Side, Color Edge) FlowColors(int type, Color water, bool underground, int x, int y, float zMid)
+    private static Color BaseTint(int type, Color water, int x, int y)
     {
-        Mesh mesh = type == LiquidID.Lava ? _molten : _clear;
         Color tint = Tint(type, water);
         if (type == LiquidID.Shimmer)
             tint = Color.Lerp(tint, new Color(98, 242, 255), 0.45f + 0.4f * MathF.Sin(x * 0.8f + y));
-        if (type != LiquidID.Lava)
+        return tint;
+    }
+
+    private static Color LitColor(int type, Color baseTint, Color tileLight, int x, int y, ushort warmZ2)
+    {
+        if (type == LiquidID.Lava)
+            return baseTint;
+        Color light = warmZ2 != 0
+            ? CaveLight3D.WarmLive(tileLight, x + 0.5f, -y - 0.5f, (warmZ2 - 1) * 0.5f)
+            : tileLight;
+        return new Color(baseTint.ToVector3() * light.ToVector3());
+    }
+
+    private static void RelightChunk(Chunk ch, Color water, bool underground)
+    {
+        Mesh mesh = ch.Clear;
+        int quads = mesh.Count / 6;
+        if (quads == 0)
+            return;
+        float floor = underground ? CaveLight3D.OldBlockFloor : 0.5f;
+        LitQuad[] lit = mesh.Lit;
+        VertexPositionColorTexture[] verts = mesh.Vertices;
+        int lastX = int.MinValue, lastY = int.MinValue;
+        Color tileLight = default;
+        for (int q = 0; q < quads; q++)
         {
-            Color light = World3D.GetTileLight(x, y, underground ? CaveLight3D.OldBlockFloor : 0.5f, underground);
-            if (underground)
-                light = CaveLight3D.WarmLive(light, x + 0.5f, -y - 0.5f, zMid);
-            tint = new Color(tint.ToVector3() * light.ToVector3());
+            ref readonly LitQuad lq = ref lit[q];
+            if (lq.X != lastX || lq.Y != lastY)
+            {
+                lastX = lq.X;
+                lastY = lq.Y;
+                tileLight = World3D.GetTileLight(lastX, lastY, floor, underground);
+            }
+            Color litC = LitColor(lq.Type, BaseTint(lq.Type, water, lastX, lastY), tileLight, lastX, lastY, lq.WarmZ2);
+            Color c = Color.FromNonPremultiplied(litC.R, litC.G, litC.B, lq.Alpha);
+            int v = q * 6;
+            if (verts[v].Color != c)
+            {
+                verts[v].Color = c;
+                verts[v + 1].Color = c;
+                verts[v + 2].Color = c;
+                verts[v + 3].Color = c;
+                verts[v + 4].Color = c;
+                verts[v + 5].Color = c;
+            }
         }
+    }
+
+    // Flow-override column: per-z liquid from LiquidFlow3D.TryGet, grouping
+    // consecutive z with matching (type, quantized fill, face mask).
+    private static (Mesh Mesh, Color Tint, Color Side, Color Edge) FlowColors(int type, Color water, bool underground, int x, int y, ushort warmZ2)
+    {
+        Mesh mesh = type == LiquidID.Lava ? _molten : _clear;
+        Color tileLight = type == LiquidID.Lava
+            ? Color.White
+            : World3D.GetTileLight(x, y, underground ? CaveLight3D.OldBlockFloor : 0.5f, underground);
+        Color tint = LitColor(type, BaseTint(type, water, x, y), tileLight, x, y, warmZ2);
         tint.A = type switch
         {
             LiquidID.Lava => 199,
@@ -889,8 +956,9 @@ public static class Liquid3D
                 if (rightDry && rightOpen[z]) curMask |= 8;
                 if (z == 0 || z == zLimit - 1)
                 {
-                    var (mesh, _, _, edge) = FlowColors(zt, water, underground, x, y, z + 0.5f);
-                    mesh.Quad(new Vector3(x, bottom, z == 0 ? 0 : zLimit), Vector3.UnitX, Vector3.UnitY * zf, edge);
+                    ushort wz = underground ? (ushort)(1 + 2 * z + 1) : (ushort)0;
+                    var (mesh, _, _, edge) = FlowColors(zt, water, underground, x, y, wz);
+                    mesh.QuadLit(new Vector3(x, bottom, z == 0 ? 0 : zLimit), Vector3.UnitX, Vector3.UnitY * zf, edge, x, y, zt, edge.A, wz);
                 }
             }
             if (curType == prevType && curMask == prevMask
@@ -898,14 +966,15 @@ public static class Liquid3D
                 continue;
             if (prevType != -1)
             {
-                var (mesh, tint, side, _) = FlowColors(prevType, water, underground, x, y, (runStart + z) * 0.5f);
+                ushort wz = underground ? (ushort)(1 + runStart + z) : (ushort)0;
+                var (mesh, tint, side, _) = FlowColors(prevType, water, underground, x, y, wz);
                 Vector3 p = new(x, bottom, runStart);
                 Vector3 span = Vector3.UnitZ * (z - runStart);
                 Vector3 rise = Vector3.UnitY * prevFill;
-                if ((prevMask & 1) != 0) mesh.Quad(p + rise, Vector3.UnitX, span, tint);
-                if ((prevMask & 2) != 0) mesh.Quad(p, Vector3.UnitX, span, side);
-                if ((prevMask & 4) != 0) mesh.Quad(p, span, rise, side);
-                if ((prevMask & 8) != 0) mesh.Quad(p + Vector3.UnitX, span, rise, side);
+                if ((prevMask & 1) != 0) mesh.QuadLit(p + rise, Vector3.UnitX, span, tint, x, y, prevType, tint.A, wz);
+                if ((prevMask & 2) != 0) mesh.QuadLit(p, Vector3.UnitX, span, side, x, y, prevType, side.A, wz);
+                if ((prevMask & 4) != 0) mesh.QuadLit(p, span, rise, side, x, y, prevType, side.A, wz);
+                if ((prevMask & 8) != 0) mesh.QuadLit(p + Vector3.UnitX, span, rise, side, x, y, prevType, side.A, wz);
             }
             runStart = z;
             prevType = curType;
@@ -935,8 +1004,9 @@ public static class Liquid3D
                 if (!TryGetFill(x + 1, y, z, out _, out _) && !World3D.IsSolid(x + 1, y, z)) curMask |= 8;
                 if (z == 0 || z == zLimit - 1)
                 {
-                    var (mesh, _, _, edge) = FlowColors(zt, water, underground, x, y, z + 0.5f);
-                    mesh.Quad(new Vector3(x, bottom, z == 0 ? 0 : zLimit), Vector3.UnitX, Vector3.UnitY * zf, edge);
+                    ushort wz = underground ? (ushort)(1 + 2 * z + 1) : (ushort)0;
+                    var (mesh, _, _, edge) = FlowColors(zt, water, underground, x, y, wz);
+                    mesh.QuadLit(new Vector3(x, bottom, z == 0 ? 0 : zLimit), Vector3.UnitX, Vector3.UnitY * zf, edge, x, y, zt, edge.A, wz);
                 }
             }
             if (curType == prevType && curMask == prevMask
@@ -944,14 +1014,15 @@ public static class Liquid3D
                 continue;
             if (prevType != -1)
             {
-                var (mesh, tint, side, _) = FlowColors(prevType, water, underground, x, y, (runStart + z) * 0.5f);
+                ushort wz = underground ? (ushort)(1 + runStart + z) : (ushort)0;
+                var (mesh, tint, side, _) = FlowColors(prevType, water, underground, x, y, wz);
                 Vector3 p = new(x, bottom, runStart);
                 Vector3 span = Vector3.UnitZ * (z - runStart);
                 Vector3 rise = Vector3.UnitY * prevFill;
-                if ((prevMask & 1) != 0) mesh.Quad(p + rise, Vector3.UnitX, span, tint);
-                if ((prevMask & 2) != 0) mesh.Quad(p, Vector3.UnitX, span, side);
-                if ((prevMask & 4) != 0) mesh.Quad(p, span, rise, side);
-                if ((prevMask & 8) != 0) mesh.Quad(p + Vector3.UnitX, span, rise, side);
+                if ((prevMask & 1) != 0) mesh.QuadLit(p + rise, Vector3.UnitX, span, tint, x, y, prevType, tint.A, wz);
+                if ((prevMask & 2) != 0) mesh.QuadLit(p, Vector3.UnitX, span, side, x, y, prevType, side.A, wz);
+                if ((prevMask & 4) != 0) mesh.QuadLit(p, span, rise, side, x, y, prevType, side.A, wz);
+                if ((prevMask & 8) != 0) mesh.QuadLit(p + Vector3.UnitX, span, rise, side, x, y, prevType, side.A, wz);
             }
             runStart = z;
             prevType = curType;
@@ -1000,7 +1071,6 @@ public static class Liquid3D
         if (!fetched)
             UpdateBoxFlags(left, top, maxX, maxY, cachedDepth);
         Color water = WaterColor(Main.LocalPlayer);
-        Color dayLight = Main.tileColor;
         int zLimit = Math.Min(cachedDepth, 128);
         int gx0 = left >> 4, gx1 = maxX >> 4, gy0 = top >> 4, gy1 = maxY >> 4;
 
@@ -1021,13 +1091,14 @@ public static class Liquid3D
                 int cx1 = Math.Min(maxX, gx * ChunkSize + ChunkSize - 1);
                 bool stale = all || ch.Dirty || ch.MeshEpoch != _meshEpoch || ch.Pass < _pass - 1
                     || ch.Gx != gx || ch.Gy != gy || ch.X0 != cx0 || ch.X1 != cx1 || ch.Y0 != cy0 || ch.Y1 != cy1
-                    || ch.Depth != cachedDepth || ch.Underground != cachedUnderground || ch.Water != water
-                    || (cachedUnderground ? ch.LightVersion != lightVer : ch.DayLight != dayLight);
+                    || ch.Depth != cachedDepth || ch.Underground != cachedUnderground
+                    || (cachedUnderground && ch.LightVersion != lightVer);
+                ch.Fresh = stale;
                 if (stale)
                 {
                     ch.Gx = gx; ch.Gy = gy; ch.X0 = cx0; ch.X1 = cx1; ch.Y0 = cy0; ch.Y1 = cy1;
-                    ch.Depth = cachedDepth; ch.Underground = cachedUnderground; ch.Water = water;
-                    ch.LightVersion = lightVer; ch.DayLight = dayLight; ch.MeshEpoch = _meshEpoch;
+                    ch.Depth = cachedDepth; ch.Underground = cachedUnderground;
+                    ch.LightVersion = lightVer; ch.MeshEpoch = _meshEpoch;
                     ch.Dirty = false;
                     _dirtyChunks.Add(ch);
                     for (int x = cx0; x <= cx1; x++)
@@ -1040,7 +1111,8 @@ public static class Liquid3D
         if (_fetchMinX <= _fetchMaxX)
             FetchWanted(_fetchMinX, _fetchMinY, _fetchMaxX, _fetchMaxY, cachedDepth);
 
-        // Pass 2: mesh only the dirty chunks, then compose the window in deterministic (gy, gx) order.
+        // Pass 2: mesh only the dirty chunks, relight reused clear-liquid chunks in place,
+        // and compose the window in deterministic (gy, gx) order.
         for (int i = 0; i < _dirtyChunks.Count; i++)
         {
             Chunk ch = _dirtyChunks[i];
@@ -1059,6 +1131,8 @@ public static class Liquid3D
             for (int gx = gx0; gx <= gx1; gx++)
             {
                 Chunk ch = _chunks[row + (gx & (ChunksWide - 1))];
+                if (!ch.Fresh && ch.Clear.Count > 0)
+                    RelightChunk(ch, water, cachedUnderground);
                 Clear.Append(ch.Clear);
                 Molten.Append(ch.Molten);
             }
@@ -1122,9 +1196,8 @@ public static class Liquid3D
                 return;
             int dipType = LiquidID.Water;
             float dipFill = 1f;
-            Color dipTint = Tint(dipType, water);
             Color light = World3D.GetTileLight(x, y, underground ? CaveLight3D.OldBlockFloor : 0.5f, underground);
-            dipTint = new Color(dipTint.ToVector3() * light.ToVector3());
+            Color dipTint = LitColor(dipType, BaseTint(dipType, water, x, y), light, x, y, 0);
             dipTint.A = 107;
             Color dipSide = dipTint;
             dipSide.A = 64;
@@ -1157,17 +1230,17 @@ public static class Liquid3D
                     if (dipLeftDry && dipLeft[z]) mask |= 4;
                     if (dipRightDry && dipRight[z]) mask |= 8;
                     if (z == 0 || z == zLimit - 1)
-                        _clear.Quad(new Vector3(x, dipBottom, z == 0 ? 0 : zLimit),
-                            Vector3.UnitX, dipRise, dipEdge);
+                        _clear.QuadLit(new Vector3(x, dipBottom, z == 0 ? 0 : zLimit),
+                            Vector3.UnitX, dipRise, dipEdge, x, y, dipType, dipEdge.A);
                 }
                 if (mask == dipPrevious)
                     continue;
                 Vector3 p = new(x, dipBottom, dipStart);
                 Vector3 span = Vector3.UnitZ * (z - dipStart);
-                if ((dipPrevious & 1) != 0) _clear.Quad(p + dipRise, Vector3.UnitX, span, dipTint);
-                if ((dipPrevious & 2) != 0) _clear.Quad(p, Vector3.UnitX, span, dipSide);
-                if ((dipPrevious & 4) != 0) _clear.Quad(p, span, dipRise, dipSide);
-                if ((dipPrevious & 8) != 0) _clear.Quad(p + Vector3.UnitX, span, dipRise, dipSide);
+                if ((dipPrevious & 1) != 0) _clear.QuadLit(p + dipRise, Vector3.UnitX, span, dipTint, x, y, dipType, dipTint.A);
+                if ((dipPrevious & 2) != 0) _clear.QuadLit(p, Vector3.UnitX, span, dipSide, x, y, dipType, dipSide.A);
+                if ((dipPrevious & 4) != 0) _clear.QuadLit(p, span, dipRise, dipSide, x, y, dipType, dipSide.A);
+                if ((dipPrevious & 8) != 0) _clear.QuadLit(p + Vector3.UnitX, span, dipRise, dipSide, x, y, dipType, dipSide.A);
                 dipStart = z;
                 dipPrevious = mask;
             }
@@ -1185,9 +1258,7 @@ public static class Liquid3D
         }
 
         Mesh mesh = type == LiquidID.Lava ? _molten : _clear;
-        Color baseTint = Tint(type, water);
-        if (type == LiquidID.Shimmer)
-            baseTint = Color.Lerp(baseTint, new Color(98, 242, 255), 0.45f + 0.4f * MathF.Sin(x * 0.8f + y));
+        Color baseTint = BaseTint(type, water, x, y);
         Color tileLight = type == LiquidID.Lava
             ? Color.White
             : World3D.GetTileLight(x, y, underground ? CaveLight3D.OldBlockFloor : 0.5f, underground);
@@ -1199,7 +1270,7 @@ public static class Liquid3D
             LiquidID.Shimmer => 122,
             _ => 107
         };
-        Color tint = type == LiquidID.Lava ? baseTint : new Color(baseTint.ToVector3() * tileLight.ToVector3());
+        Color tint = LitColor(type, baseTint, tileLight, x, y, 0);
         tint.A = topAlpha;
         Color side = tint;
         if (type == LiquidID.Water)
@@ -1245,9 +1316,9 @@ public static class Liquid3D
                 // front/back edge quads at z=0 / z=depth-1 can appear.
                 ref Column self = ref Slot(x, y);
                 if ((self.Lo & 1UL) != 0)
-                    mesh.Quad(new Vector3(x, bottom, 0), Vector3.UnitX, rise, edge);
+                    mesh.QuadLit(new Vector3(x, bottom, 0), Vector3.UnitX, rise, edge, x, y, type, edge.A);
                 if (depth > 1 && (((depth - 1 < 64 ? self.Lo >> (depth - 1) : self.Hi >> (depth - 65))) & 1UL) != 0)
-                    mesh.Quad(new Vector3(x, bottom, depth), Vector3.UnitX, rise, edge);
+                    mesh.QuadLit(new Vector3(x, bottom, depth), Vector3.UnitX, rise, edge, x, y, type, edge.A);
                 return;
             }
             ReadColumn(x, y - 1, aboveOpen, zLimit);
@@ -1279,26 +1350,26 @@ public static class Liquid3D
                 if (leftDry && leftOpen[z]) mask |= 4;
                 if (rightDry && rightOpen[z]) mask |= 8;
                 if (z == 0 || z == zLimit - 1)
-                    mesh.Quad(new Vector3(x, bottom, z == 0 ? 0 : zLimit), Vector3.UnitX, rise, edge);
+                    mesh.QuadLit(new Vector3(x, bottom, z == 0 ? 0 : zLimit), Vector3.UnitX, rise, edge, x, y, type, edge.A);
             }
             if (mask == previous && (!warmZ || previous == 0 || z - start < 4))
                 continue;
             Vector3 p = new(x, bottom, start);
             Vector3 span = Vector3.UnitZ * (z - start);
             Color runTint = tint, runSide = side;
-            if (warmZ && previous != 0)
+            ushort runWarmZ2 = warmZ && previous != 0 ? (ushort)(1 + start + z) : (ushort)0;
+            if (runWarmZ2 != 0)
             {
-                Color lit = CaveLight3D.WarmLive(tileLight, x + 0.5f, -y - 0.5f, (start + z) * 0.5f);
-                runTint = new Color(baseTint.ToVector3() * lit.ToVector3());
+                runTint = LitColor(type, baseTint, tileLight, x, y, runWarmZ2);
                 runTint.A = topAlpha;
                 runSide = runTint;
                 if (type == LiquidID.Water)
                     runSide.A = 64;
             }
-            if ((previous & 1) != 0) mesh.Quad(p + rise, Vector3.UnitX, span, runTint);
-            if ((previous & 2) != 0) mesh.Quad(p, Vector3.UnitX, span, runSide);
-            if ((previous & 4) != 0) mesh.Quad(p, span, rise, runSide);
-            if ((previous & 8) != 0) mesh.Quad(p + Vector3.UnitX, span, rise, runSide);
+            if ((previous & 1) != 0) mesh.QuadLit(p + rise, Vector3.UnitX, span, runTint, x, y, type, runTint.A, runWarmZ2);
+            if ((previous & 2) != 0) mesh.QuadLit(p, Vector3.UnitX, span, runSide, x, y, type, runSide.A, runWarmZ2);
+            if ((previous & 4) != 0) mesh.QuadLit(p, span, rise, runSide, x, y, type, runSide.A, runWarmZ2);
+            if ((previous & 8) != 0) mesh.QuadLit(p + Vector3.UnitX, span, rise, runSide, x, y, type, runSide.A, runWarmZ2);
             start = z;
             previous = mask;
         }

@@ -465,7 +465,7 @@ namespace Terrarium3D
         {
             public CellFlags Flags;
             public bool Known, NoTexture, Mowed;
-            public Texture2D Texture;
+            public Texture2D Texture, Deck; // Deck: PlatformDeck3D's, of a platform
             public int Width, Height;
             public UVRect Rect, SideRect; // SideRect: the sides of grass drawn as Stripes
             public byte Occ;    // what a neighbour asks of it: hides faces (1), GrassTop3D's bits
@@ -498,6 +498,7 @@ namespace Terrarium3D
         private Texture2D _glassTexture;
         internal readonly GrassTop3D GrassTops = new();
         internal readonly PropModels3D PropModels = new();
+        internal readonly PlatformDeck3D Decks = new();
         internal Func<GrassStyle> WantedGrass = () => TerrariumConfig.Instance?.GrassStyle ?? GrassStyle.Skin;
         internal Func<BackgroundStyle> WantedSurfaceBackground = () => TerrariumConfig.Instance?.BackgroundMode ?? BackgroundStyle.TerracedBiomeRidges;
         internal Func<UndergroundBackgroundStyle> WantedUndergroundBackground = () => TerrariumConfig.Instance?.UndergroundBackgroundMode ?? UndergroundBackgroundStyle.ReliefRock;
@@ -1284,6 +1285,7 @@ namespace Terrarium3D
             _webTexture?.Dispose();
             _webTexture = null;
             GrassTops.Dispose();
+            Decks.Dispose();
             PropModels.Dispose();
             Enemy3D.DisposeModels();
             Enemy3D.DisposeHeadLights();
@@ -2049,6 +2051,8 @@ namespace Terrarium3D
                         learned.SideRect = FrameUv(tex, new Rectangle(18, 2, 16, 14));
                 }
                 learned.Flags |= platform ? CellFlags.Platform : CellFlags.Cube;
+                if (platform)
+                    learned.Deck = Decks.For(type, tex);
             }
             if (known.Known)
                 _cells = (CellInfo[])_cells.Clone(); // workers may be reading the old entry
@@ -2879,7 +2883,8 @@ namespace Terrarium3D
                                 float w = placedField != null ? placedField.SampleWeight(tx, ty, z) : 0f;
                                 Color lit = w > 0f ? placedField.ApplyTo(own, w) : own;
                                 uint packed = VoxelLight3D.PackCell(tx - mesh.Core.Left, ty - mesh.Core.Top, z);
-                                EmitPlatformSlab(bucket, mesh.BucketInfo(Layer.Floor, type), tx, ty, z, row, info.Width, info.Height, lit, packed,
+                                EmitPlatformSlab(bucket, mesh.BucketInfo(Layer.Floor, type),
+                                    info.Deck == null ? null : mesh.BucketInfo(Layer.Floor, type, info.Deck, 1), info.Deck, tx, ty, z, row, info.Width, info.Height, lit, packed,
                                     mesh.PlatformLook, grid, cells, tile, depth);
                             }
                             continue;
@@ -4360,7 +4365,7 @@ namespace Terrarium3D
 
         // Slats go to the prop bucket; the other looks to `floor`, which PlatformClearing3D can see through.
         private static void EmitPlatformSlab(
-            ChunkMesh.BucketData bucket, ChunkMesh.BucketData floor, int tx, int ty, int z, int row, int texW, int texH,
+            ChunkMesh.BucketData bucket, ChunkMesh.BucketData floor, ChunkMesh.BucketData deck, Texture2D deckTexture, int tx, int ty, int z, int row, int texW, int texH,
             Color tileLight, uint cell, PlatformStyle style, ushort[] grid, CellInfo[] cells, int tile, int depth)
         {
             if (style == PlatformStyle.Slats)
@@ -4382,24 +4387,29 @@ namespace Terrarium3D
             var pz = At(tile, z + 1);
             UVRect Uv(int col, int y, int height) => FrameUv(texW, texH, new Rectangle(col * 18, row + y, 16, height));
 
-            // The top: two quiet boards a block, along the way the floor runs.
+            // Top and underside, with the boards along the way the floor runs.
             bool alongX = nx.Platform || px.Platform || !(nz.Platform || pz.Platform) && !(nz.Wall || pz.Wall);
             Vector2 c1 = alongX ? Vector2.UnitX : Vector2.UnitY, c3 = alongX ? Vector2.UnitY : Vector2.UnitX;
-            UVRect plain = Uv(0, 3, 1);
-            float top = -ty;
-            for (int half = 0; half < 2; half++)
-            {
-                float tone = half == 0 ? 1f : 0.93f, s0 = half * 0.5f, s1 = s0 + 0.5f;
-                float ax = tx + (alongX ? 0f : s0), bx = tx + (alongX ? 1f : s1), az = z + (alongX ? s0 : 0f), bz = z + (alongX ? s1 : 1f);
-                EmitLitQuad(floor, new(ax, top, az), new(bx, top, az), new(bx, top, bz), new(ax, top, bz),
-                    Vector2.Zero, c1, Vector2.One, c3, tileLight * tone, Color.White * tone, cell, plain);
-            }
             bool wood = style == PlatformStyle.Wood;
-            float thick = wood ? 0.5f : 2f / 16f, low = top - thick, under = wood ? 0.57f : 0.2f;
-            EmitLitQuad(floor, new(tx, low, z + 1), new(tx + 1, low, z + 1), new(tx + 1, low, z), new(tx, low, z),
-                c3, Vector2.One, c1, Vector2.Zero, tileLight * under, Color.White * under, cell, plain);
+            float top = -ty, thick = wood ? 0.5f : 2f / 16f, low = top - thick, under = wood ? 0.57f : 0.2f;
+            var flat = deck ?? floor;
+            UVRect above = Uv(0, 3, 1), beneath = above;
+            if (deck != null)
+            {
+                static bool Open((bool Platform, bool Wall) side) => !side.Platform && !side.Wall;
+                var (start, end, near, far) = alongX ? (nx, px, nz, pz) : (nz, pz, nx, px);
+                int trim = (Open(start) ? PlatformDeck3D.Start : 0) | (Open(end) ? PlatformDeck3D.End : 0)
+                    | (Open(near) ? PlatformDeck3D.Near : 0) | (Open(far) ? PlatformDeck3D.Far : 0);
+                var (along, across) = alongX ? (tx, z) : (z, tx);
+                above = FrameUv(deckTexture, PlatformDeck3D.Part(row, along, across, trim));
+                beneath = FrameUv(deckTexture, PlatformDeck3D.Part(row, along, across, PlatformDeck3D.Under));
+            }
+            EmitLitQuad(flat, new(tx, top, z), new(tx + 1, top, z), new(tx + 1, top, z + 1), new(tx, top, z + 1),
+                Vector2.Zero, c1, Vector2.One, c3, tileLight, Color.White, cell, above);
+            EmitLitQuad(flat, new(tx, low, z + 1), new(tx + 1, low, z + 1), new(tx + 1, low, z), new(tx, low, z),
+                c3, Vector2.One, c1, Vector2.Zero, tileLight * under, Color.White * under, cell, beneath);
             if (!wood) // a faint tint from below
-                foreach (ref var v in CollectionsMarshal.AsSpan(floor.Faces)[^6..])
+                foreach (ref var v in CollectionsMarshal.AsSpan(flat.Faces)[^6..])
                     v.Color.A = (byte)(255 * under);
 
             // Open sides show the sheet's own frame: joined, rounded end, or bracket on a wall.

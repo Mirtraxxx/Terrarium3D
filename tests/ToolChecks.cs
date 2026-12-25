@@ -1176,7 +1176,8 @@ public static class ToolChecks
         }
         Checks.Assert(seen < 0.06f, $"a resting aim leaves the floor at {seen}");
         Checks.Assert(focus.Alpha(new Vector3(X + 0.5f + ahead, -Y, z), 1f) == 1f, "the platform's outline cleared with its middle");
-        Checks.Assert(!Looking(5f, false).Any && !Looking(50f, true).Any, "clears while looking ahead or laying platforms");
+        Checks.Assert(!Looking(5f, false).Any, "clears while looking ahead");
+        Checks.Assert(MathF.Abs(Floor(Looking(50f, true), ahead, 0f) - 0.4f) < 0.02f, "with platforms in hand the floor does not thin under the crosshair");
 
         int off = World3D.HomeZ + 3;
         Item stone = new();

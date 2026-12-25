@@ -33,7 +33,7 @@ internal sealed class PlatformClearing3D
 
     public bool Any => _count > 0 || _rise > 0f || _drop > 0f || _look > 0f;
 
-    // `forward`: where the camera looks. `building`: the floor being laid stays solid under the crosshair.
+    // `forward`: where the camera looks. `building`: the floor being laid only thins under the crosshair, so what is there stays visible.
     public void Update(Vector3 eye, Vector3 forward, Player3D player, bool building, float seconds)
     {
         float turned = Vector3.Distance(forward, _forward) / Math.Max(seconds, 0.001f); // radians a second
@@ -44,10 +44,10 @@ internal sealed class PlatformClearing3D
         Move(ref _rise, !player.OnGround && player.Velocity.Y > 1f, seconds, 10f, 5f);
         Move(ref _drop, player.DroppingThrough, seconds, 10f, 5f);
         // Looking ahead while walking leaves the floor whole; from 8 to 21 degrees it comes in.
-        float steep = building ? 0f : Ease((MathF.Abs(forward.Y) - 0.14f) / 0.22f);
+        float steep = Ease((MathF.Abs(forward.Y) - 0.14f) / 0.22f);
         _look += Math.Clamp(steep - _look, -seconds * 6f, seconds * 6f);
         _turn += (Math.Min(turned, 6f) - _turn) * (1f - MathF.Exp(-seconds * 12f)); // the mouse moves in jerks
-        float rest = steep > 0f ? 1f - Ease((_turn - 0.4f) / 1.8f) : 0f;
+        float rest = steep > 0f && !building ? 1f - Ease((_turn - 0.4f) / 1.8f) : 0f;
         _focus += Math.Clamp(rest - _focus, -seconds * 2.5f, seconds * 1.6f);
 
         int wanted = 0;

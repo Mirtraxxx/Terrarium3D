@@ -1150,7 +1150,13 @@ public static class ToolChecks
         }
         float ahead = Player3D.EyeHeight / MathF.Tan(MathHelper.ToRadians(50f));
         Checks.Assert(MathF.Abs(Floor(Looking(50f, false), ahead, 0f) - 0.4f) < 0.02f, "looking down at the floor does not show what is below");
-        Checks.Assert(Floor(Looking(50f, false), -2f, 0f) == 1f && Floor(Looking(50f, false), 9f, 0f) == 1f, "the floor beside the crosshair cleared");
+        Checks.Assert(Floor(Looking(50f, false), -2f, 0f) == 1f && Floor(Looking(50f, false), 14f, 0f) == 1f, "the floor beside the crosshair cleared");
+        // As soft on screen at the far side as at the near one: no step of the view shows an edge.
+        for (float at = 5f; at < 85f; at += 2f)
+        {
+            float SeenAt(float degrees) => Floor(Looking(50f, false), Player3D.EyeHeight / MathF.Tan(MathHelper.ToRadians(degrees)), 0f);
+            Checks.Assert(MathF.Abs(SeenAt(at) - SeenAt(at + 2f)) < 0.08f, $"the spot has a hard edge {at} degrees down");
+        }
         Checks.Assert(!Looking(5f, false).Any && !Looking(50f, true).Any, "clears while looking ahead or laying platforms");
 
         int off = World3D.HomeZ + 3;

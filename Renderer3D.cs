@@ -168,7 +168,7 @@ namespace Terrarium3D
             public readonly VertexPositionColorTexture[][] Rest = new VertexPositionColorTexture[(int)Layer.Count][];
             public readonly VertexPositionColorTexture[][] Live = new VertexPositionColorTexture[(int)Layer.Count][];
             public VertexPositionColorTexture[] Floor = Array.Empty<VertexPositionColorTexture>(); // the platforms as lit in Buffer
-            public VertexPositionColorTexture[] ClearedFloor; // the same as seen in frame ClearedFrame
+            public VertexPositionColorTexture[] SolidFloor; // the same in frame ClearedFrame, without what is see-through
             public int FloorStart, ClearedFrame;
             public BoundingBox Bounds;
             public Texture2D BiomeBg; // the UVs were computed for this
@@ -515,6 +515,8 @@ namespace Terrarium3D
         internal readonly PlatformClearing3D Clearing = new();
         private long _clearedAt;
         private int _floorFrame;
+        private readonly List<(float Far, Texture2D Texture, int Start)> _clearFloor = new(); // see-through quads
+        private VertexPositionColorTexture[] _clearVerts = new VertexPositionColorTexture[1536], _clearSorted = Array.Empty<VertexPositionColorTexture>();
         private Texture2D _webTexture;
         private readonly HashSet<(Chunk Chunk, ushort Type, byte Paint)> _awaitingPaint = new();
         private Texture2D _biomeBg;
@@ -2992,76 +2994,102 @@ namespace Terrarium3D
             float seconds = _clearedAt == 0 ? 0f : (float)Math.Min(0.1, (now - _clearedAt) / (double)System.Diagnostics.Stopwatch.Frequency);
             _clearedAt = now;
             _floorFrame++;
+            _clearFloor.Clear();
             Clearing.Update(eye, forward, player, SmartTools3D.IsPlatformItem(Main.LocalPlayer?.HeldItem), seconds);
-            if (!Clearing.Any)
+            if (!Clearing.Any && _platformStyle != PlatformStyle.Calm)
                 return;
             foreach (Chunk chunk in _visibleChunks)
-                if (ClearFloor(chunk.Floor, ref chunk.ClearedFloor))
-                    chunk.ClearedFrame = _floorFrame;
+                foreach (ref readonly DrawRange range in chunk.Ranges.AsSpan())
+                    if (range.Layer == Layer.Floor && TextureOf(chunk, range) is { IsDisposed: false } texture)
+                        ClearFloor(chunk, range.Start - chunk.FloorStart, range.Count, texture, eye);
+            _clearFloor.Sort(static (a, b) => b.Far.CompareTo(a.Far)); // blended from the back
         }
 
-        private bool ClearFloor(VertexPositionColorTexture[] floor, ref VertexPositionColorTexture[] cleared)
+        // Moves the quads that are not whole at every corner from the chunk's floor to the see-through ones.
+        private void ClearFloor(Chunk chunk, int start, int count, Texture2D texture, Vector3 eye)
         {
-            bool any = false;
-            for (int i = 0; i + 6 <= floor.Length; i += 6)
+            const int Whole = 250;
+            VertexPositionColorTexture[] floor = chunk.Floor;
+            for (int i = start; i + 6 <= start + count; i += 6)
             {
                 // Corners 0, 1, 2 and 5 of a quad are its own; 3 and 4 repeat 0 and 2.
                 float a = Clearing.Alpha(floor[i].Position), b = Clearing.Alpha(floor[i + 1].Position),
                     c = Clearing.Alpha(floor[i + 2].Position), d = Clearing.Alpha(floor[i + 5].Position);
-                if (!any)
+                if (Math.Min(Math.Min(a, b), Math.Min(c, d)) >= 1f && floor[i].Color.A >= Whole)
+                    continue;
+                if (chunk.ClearedFrame != _floorFrame)
                 {
-                    if (Math.Min(Math.Min(a, b), Math.Min(c, d)) >= 1f)
-                        continue;
-                    any = true;
-                    if (cleared == null || cleared.Length != floor.Length)
-                        cleared = new VertexPositionColorTexture[floor.Length];
-                    floor.CopyTo(cleared, 0);
+                    chunk.ClearedFrame = _floorFrame;
+                    if (chunk.SolidFloor == null || chunk.SolidFloor.Length != floor.Length)
+                        chunk.SolidFloor = new VertexPositionColorTexture[floor.Length];
+                    floor.CopyTo(chunk.SolidFloor, 0);
                 }
-                cleared[i].Color = floor[i].Color * a;
-                cleared[i + 1].Color = floor[i + 1].Color * b;
-                cleared[i + 2].Color = floor[i + 2].Color * c;
-                cleared[i + 3].Color = floor[i + 3].Color * a;
-                cleared[i + 4].Color = floor[i + 4].Color * c;
-                cleared[i + 5].Color = floor[i + 5].Color * d;
+                int at = _clearFloor.Count * 6;
+                if (at + 6 > _clearVerts.Length)
+                    Array.Resize(ref _clearVerts, _clearVerts.Length * 2);
+                floor.AsSpan(i, 6).CopyTo(_clearVerts.AsSpan(at));
+                _clearVerts[at].Color *= a;
+                _clearVerts[at + 1].Color *= b;
+                _clearVerts[at + 2].Color *= c;
+                _clearVerts[at + 3].Color *= a;
+                _clearVerts[at + 4].Color *= c;
+                _clearVerts[at + 5].Color *= d;
+                Vector3 middle = (floor[i].Position + floor[i + 2].Position) * 0.5f;
+                _clearFloor.Add((Vector3.DistanceSquared(middle, eye), texture, at));
+                for (int k = 1; k < 6; k++) // nothing left to draw
+                    chunk.SolidFloor[i + k].Position = chunk.SolidFloor[i].Position;
             }
-            return any;
         }
 
-        // Platforms go in two halves: their solid pixels with the props, and what is see-through after
-        // everything that may stand behind it.
+        // Platforms go in two halves: the whole ones with the props, and the see-through ones after
+        // everything that may stand behind them.
         private void DrawFloors(GraphicsDevice gd, bool solid)
         {
-            const int Solid = 250;
-            var (function, reference) = (_propEffect.AlphaFunction, _propEffect.ReferenceAlpha);
             RasterizerState raster = gd.RasterizerState;
-            _propEffect.AlphaFunction = solid ? CompareFunction.Greater : CompareFunction.LessEqual;
-            _propEffect.ReferenceAlpha = Solid;
             gd.RasterizerState = RasterizerState.CullCounterClockwise;
-            foreach (Chunk chunk in _visibleChunks)
-            {
-                bool cleared = chunk.ClearedFrame == _floorFrame;
-                if (chunk.Floor.Length == 0 || !solid && !cleared && _platformStyle != PlatformStyle.Calm)
-                    continue;
-                if (!cleared)
-                    gd.SetVertexBuffer(chunk.Buffer);
-                foreach (ref readonly DrawRange range in chunk.Ranges.AsSpan())
+            if (solid)
+                foreach (Chunk chunk in _visibleChunks)
                 {
-                    if (range.Layer != Layer.Floor || TextureOf(chunk, range) is not { IsDisposed: false } texture)
+                    if (chunk.Floor.Length == 0)
                         continue;
+                    bool cleared = chunk.ClearedFrame == _floorFrame;
+                    if (!cleared)
+                        gd.SetVertexBuffer(chunk.Buffer);
+                    foreach (ref readonly DrawRange range in chunk.Ranges.AsSpan())
+                    {
+                        if (range.Layer != Layer.Floor || TextureOf(chunk, range) is not { IsDisposed: false } texture)
+                            continue;
+                        _propEffect.Texture = texture;
+                        foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
+                        {
+                            pass.Apply();
+                            if (cleared)
+                                gd.DrawUserPrimitives(PrimitiveType.TriangleList, chunk.SolidFloor, range.Start - chunk.FloorStart, range.Count / 3);
+                            else
+                                gd.DrawPrimitives(PrimitiveType.TriangleList, range.Start, range.Count / 3);
+                        }
+                    }
+                    gd.SetVertexBuffer(null);
+                }
+            else if (_clearFloor.Count > 0)
+            {
+                if (_clearSorted.Length < _clearVerts.Length)
+                    _clearSorted = new VertexPositionColorTexture[_clearVerts.Length];
+                for (int i = 0; i < _clearFloor.Count; i++)
+                    _clearVerts.AsSpan(_clearFloor[i].Start, 6).CopyTo(_clearSorted.AsSpan(i * 6));
+                for (int from = 0, to; from < _clearFloor.Count; from = to)
+                {
+                    Texture2D texture = _clearFloor[from].Texture;
+                    for (to = from + 1; to < _clearFloor.Count && _clearFloor[to].Texture == texture; to++) { }
                     _propEffect.Texture = texture;
                     foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
                     {
                         pass.Apply();
-                        if (cleared)
-                            gd.DrawUserPrimitives(PrimitiveType.TriangleList, chunk.ClearedFloor, range.Start - chunk.FloorStart, range.Count / 3);
-                        else
-                            gd.DrawPrimitives(PrimitiveType.TriangleList, range.Start, range.Count / 3);
+                        gd.DrawUserPrimitives(PrimitiveType.TriangleList, _clearSorted, from * 6, (to - from) * 2);
                     }
                 }
-                gd.SetVertexBuffer(null);
             }
             gd.RasterizerState = raster;
-            (_propEffect.AlphaFunction, _propEffect.ReferenceAlpha) = (function, reference);
         }
 
         private void DrawBoxes(GraphicsDevice gd, VertexPositionColorTexture[] vertices, int count)

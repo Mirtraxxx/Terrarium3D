@@ -10,9 +10,9 @@ namespace Terrarium3D;
 internal sealed class PlatformClearing3D
 {
     private const int MaxWindows = 8;
-    private const float Soft = 1.5f;          // blocks from clear to solid; wider than the corners are apart
+    private const float Soft = 1.5f;          // blocks from clear to solid, more far away; wider than the corners are apart
     private const float WindowAlpha = 0.18f, PassAlpha = 0.12f, LookAlpha = 0.4f;
-    private const float LookSpread = 0.22f;   // how fast the looked-at spot widens with distance
+    private const float LookCore = 0.18f, LookEdge = 0.8f; // tangents off the crosshair: as wide on screen near and far
     private const float BossRange = 90f, EnemyRange = 36f;
 
     private struct Window
@@ -110,7 +110,7 @@ internal sealed class PlatformClearing3D
             float along = Vector3.Dot(to, w.Way);
             if (along <= 0f || along >= w.Length)
                 continue;
-            float outer = w.Radius * along / w.Length + Soft, off2 = to.LengthSquared() - along * along;
+            float soft = Math.Max(Soft, along * 0.15f), outer = w.Radius * along / w.Length + soft, off2 = to.LengthSquared() - along * along;
             if (off2 >= outer * outer)
                 continue;
             // A level floor is in the way only when the sight line has to cross it.
@@ -118,7 +118,7 @@ internal sealed class PlatformClearing3D
             float edge = Math.Min(Math.Min(crossed, MathF.Abs(at.Y - _eye.Y) * 1.5f), (w.Length - along) * 0.5f);
             if (edge <= 0f)
                 continue;
-            float inside = Ease((outer - MathF.Sqrt(Math.Max(0f, off2))) / Soft) * Ease(edge) * w.Strength;
+            float inside = Ease((outer - MathF.Sqrt(Math.Max(0f, off2))) / soft) * Ease(edge) * w.Strength;
             alpha *= 1f - (1f - WindowAlpha) * inside;
         }
         alpha = Math.Max(alpha, WindowAlpha);
@@ -128,8 +128,8 @@ internal sealed class PlatformClearing3D
             float along = Vector3.Dot(to, _forward);
             if (along > 0f)
             {
-                float outer = along * LookSpread + Soft, off = MathF.Sqrt(Math.Max(0f, to.LengthSquared() - along * along));
-                alpha = Math.Min(alpha, 1f - (1f - LookAlpha) * _look * Ease((outer - off) / Soft));
+                float off = MathF.Sqrt(Math.Max(0f, to.LengthSquared() - along * along)) / along;
+                alpha = Math.Min(alpha, 1f - (1f - LookAlpha) * _look * Ease((LookEdge - off) / (LookEdge - LookCore)));
             }
         }
         if (_rise > 0f || _drop > 0f)

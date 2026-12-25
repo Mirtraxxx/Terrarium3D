@@ -75,6 +75,7 @@ public static class Checks
         ("bench-waterfall", WaterfallChecks.Bench),
         ("breath-3d", LiquidChecks.Breath3D),
         ("liquid-flow", LiquidChecks.Flow),
+        ("liquid-flood", LiquidChecks.Flood),
         ("craft-stations", CraftingChecks.Stations),
         ("craft-legacy", CraftingChecks.LegacyProps),
         ("craft-mining", CraftingChecks.Mining),

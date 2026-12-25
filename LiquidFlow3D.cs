@@ -23,6 +23,16 @@ public static class LiquidFlow3D
     private static readonly HashSet<long> _inQueue = new();
 
     public static int Version { get; private set; }
+    // The columns whose liquid changed since the mesh last took them, or all of them.
+    internal static readonly HashSet<(int X, int Y)> Changed = new();
+    internal static bool AllChanged { get; private set; } = true;
+
+    internal static void ClearChanged()
+    {
+        Changed.Clear();
+        AllChanged = false;
+    }
+
     public static int FrontierCount => _frontier.Count;
     public static int OverrideCount => _overrides.Count;
     public static bool HasAnyOverrides => _overrides.Count > 0;
@@ -152,6 +162,8 @@ public static class LiquidFlow3D
             _overrides[key] = (type, amount);
         }
         Version++;
+        if (!AllChanged && Changed.Add((x, y)) && Changed.Count > FrontierCap)
+            AllChanged = true;
     }
 
     private static bool InFlowBounds(int x, int y, int z)
@@ -275,6 +287,7 @@ public static class LiquidFlow3D
         _frontier.Clear();
         _inQueue.Clear();
         Version = 0;
+        AllChanged = true;
     }
 
     public static void SaveWorldData(TagCompound tag)

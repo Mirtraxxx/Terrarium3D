@@ -298,6 +298,68 @@ public static class LiquidChecks
         Console.WriteLine($"  bottom/side/platform, settled {settledMs:F3} ms, Step(64) median {times[times.Count / 2]:F3} ms");
     }
 
+    // A lake runs out through a hole in its side: every tick is a fraction of a frame, the water
+    // looks as if meshed from nothing, and once it stands still nothing is meshed again.
+    public static void Flood()
+    {
+        FreshWorld();
+        SyntheticWorld.Fill(150, 40, 330, 90, TileID.Stone);
+        SyntheticWorld.Pool(200, 60, 260, 66, LiquidID.Water);
+        for (int x = 262; x <= 300; x++)
+            for (int y = 60; y <= 80; y++)
+                SyntheticWorld.Clear(x, y);
+        World3D.Reset();
+        Liquid3D.Reset();
+        var tick = typeof(Main).GetField("_gameUpdateCount", Any);
+        var scan = typeof(Liquid3D).GetField("lastScan", Any);
+        var body = new Player3D { Position = new Vector3(240.5f, -60f, World3D.HomeZ + 0.5f) };
+        Liquid3D.Prepare(body, false);
+        int z = World3D.HomeZ + 10;
+        for (int y = 63; y <= 65; y++)
+            for (int dz = 0; dz < 3; dz++)
+                World3D.MineBlock(261, y, z + dz);
+        var times = new List<double>();
+        int flowing = 0, compared = 0;
+        for (int i = 0; i < 900; i++)
+        {
+            tick.SetValue(null, (uint)tick.GetValue(null) + 1);
+            var clock = Stopwatch.StartNew();
+            LiquidFlow3D.Step();
+            Liquid3D.Prepare(body, false);
+            times.Add(clock.Elapsed.TotalMilliseconds);
+            if (LiquidFlow3D.FrontierCount > 0) flowing++;
+            if (i % 150 != 149)
+                continue;
+            for (int k = 0; k < 3; k++) // the redraw waits up to three ticks
+            {
+                tick.SetValue(null, (uint)tick.GetValue(null) + 1);
+                Liquid3D.Prepare(body, false);
+            }
+            var shown = Meshed();
+            var full = Snapshot(240, 60, fresh: true);
+            Checks.Assert(shown.Hash == full.Hash && shown.Count == full.Count, $"tick {i}: flowed water has {shown.Count} vertices, meshed anew {full.Count}");
+            compared++;
+        }
+        times.Sort();
+        double median = times[times.Count / 2], p99 = times[times.Count * 99 / 100];
+        Console.WriteLine($"  flowed {flowing} of 900 ticks, {LiquidFlow3D.OverrideCount} cells, {compared} compared; tick median {median:F2} ms, 99% {p99:F2} ms, worst {times[^1]:F2} ms");
+        Checks.Assert(flowing > 600, "the lake hardly ran");
+        Checks.Assert(median < 2.0, $"flowing water costs {median:F2} ms a tick");
+
+        while (LiquidFlow3D.FrontierCount > 0)
+            LiquidFlow3D.Step(4096);
+        Checks.Assert(LiquidFlow3D.OverrideCount > 0, "nothing flowed");
+        Snapshot(240, 60, fresh: true);
+        object before = scan.GetValue(null), pass = typeof(Liquid3D).GetField("_pass", Any).GetValue(null);
+        for (int i = 0; i < 200; i++)
+        {
+            tick.SetValue(null, (uint)tick.GetValue(null) + 1);
+            Liquid3D.Prepare(body, false);
+        }
+        Checks.Assert(!scan.GetValue(null).Equals(before), "still water is never looked at again");
+        Checks.Assert(typeof(Liquid3D).GetField("_pass", Any).GetValue(null).Equals(pass), "still water is meshed again and again");
+    }
+
     private static int Const(string name) => (int)typeof(Liquid3D).GetField(name, Any).GetValue(null);
 
     private static void FreshWorld()
@@ -314,6 +376,11 @@ public static class LiquidChecks
         typeof(World3D).GetField("lastSkyTx", Any).SetValue(null, int.MinValue);
         if (fresh) Liquid3D.Reset();
         typeof(Liquid3D).GetMethod("Rebuild", Any).Invoke(null, new object[] { cx, cy, World3D.Depth, cy > 165 });
+        return Meshed();
+    }
+
+    private static (ulong Hash, int Count, VertexPositionColorTexture[] Vertices) Meshed()
+    {
         var meshes = new[] { typeof(Liquid3D).GetField("Clear", Any).GetValue(null), typeof(Liquid3D).GetField("Molten", Any).GetValue(null) };
         var verticesField = meshes[0].GetType().GetField("Vertices", Any);
         var countField = meshes[0].GetType().GetField("Count", Any);

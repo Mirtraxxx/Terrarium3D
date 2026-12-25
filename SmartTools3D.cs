@@ -67,6 +67,69 @@ namespace Terrarium3D
             return item > 0 && ContentSamples.ItemsByType.TryGetValue(item, out Item torch) ? torch.placeStyle : 0;
         }
 
+        // The yellow of vanilla's Smart Cursor square.
+        internal static readonly Color Yellow = new(255, 235, 60);
+
+        // The blocks in the way of the tunnel being dug, the next one first. Empty when it is not digging.
+        internal static readonly List<Point3> Tunnel = new();
+        private static Point3 _next;
+
+        // Vanilla looks from every tile of the player's front to the mouse and takes the nearest block in the way,
+        // so what it digs is always as big as the player. Here the body itself is moved along the crosshair's line.
+        // A direction under a third of the main one counts as straight, as in vanilla.
+        internal static bool FindDigCell(Player3D body, Vector3 eye, Vector3 dir, float reach, out Raycast3D.HitResult next)
+        {
+            const float gap = 0.02f, step = 0.1f;
+            next = default;
+            Tunnel.Clear();
+            float main = MathF.Max(MathF.Abs(dir.X), MathF.Max(MathF.Abs(dir.Y), MathF.Abs(dir.Z)));
+            Vector3 way = new(Straight(dir.X), Straight(dir.Y), Straight(dir.Z));
+            if (way == Vector3.Zero)
+                return false;
+            way.Normalize();
+            float Straight(float part) => MathF.Abs(part) * 3f < main ? 0f : part;
+
+            Vector3 feet = body.Position;
+            if (way.Y == 0f && body.OnGround)
+                feet.Y = MathF.Round(feet.Y); // on a ramp the floor still ends at a whole block
+            int first = 0;
+            for (float t = 0f; t <= reach; t += step)
+            {
+                Vector3 at = feet + way * t;
+                for (int ty = (int)MathF.Floor(-at.Y - Player3D.Height + gap); ty <= (int)MathF.Floor(-at.Y - gap); ty++)
+                for (int tx = (int)MathF.Floor(at.X - Player3D.HalfWidth + gap); tx <= (int)MathF.Floor(at.X + Player3D.HalfWidth - gap); tx++)
+                for (int tz = (int)MathF.Floor(at.Z - Player3D.HalfWidth + gap); tz <= (int)MathF.Floor(at.Z + Player3D.HalfWidth - gap); tz++)
+                {
+                    var cell = new Point3(tx, ty, tz);
+                    if (World3D.InBounds(tx, ty, tz) && World3D.IsSolid(tx, ty, tz) && !Tunnel.Contains(cell)
+                        && Vector3.Distance(Centre(cell), eye) <= reach + 0.5f
+                        && (tz != World3D.Home(tx, ty) || WorldGen.CanKillTile(tx, ty)))
+                        Tunnel.Add(cell);
+                }
+                if (first == 0)
+                    first = Tunnel.Count; // what the body meets first
+            }
+            if (first == 0)
+                return false;
+
+            // Of those the nearest; but a block already begun is finished, for its cracks are lost otherwise.
+            Vector3 middle = feet + Vector3.Up * (Player3D.Height * 0.5f);
+            int best = Tunnel.IndexOf(_next);
+            if (best < 0 || best >= first)
+            {
+                best = 0;
+                for (int i = 1; i < first; i++)
+                    if (Vector3.DistanceSquared(Centre(Tunnel[i]), middle) < Vector3.DistanceSquared(Centre(Tunnel[best]), middle))
+                        best = i;
+            }
+            _next = Tunnel[best];
+            (Tunnel[0], Tunnel[best]) = (Tunnel[best], Tunnel[0]);
+            bool alongX = MathF.Abs(way.X) >= MathF.Abs(way.Y) && MathF.Abs(way.X) >= MathF.Abs(way.Z), alongY = !alongX && MathF.Abs(way.Y) >= MathF.Abs(way.Z);
+            next = new Raycast3D.HitResult(_next.X, _next.Y, _next.Z, alongX ? -Math.Sign(way.X) : 0, alongY ? -Math.Sign(way.Y) : 0,
+                alongX || alongY ? 0 : -Math.Sign(way.Z), Vector3.Distance(eye, Centre(_next)));
+            return true;
+        }
+
         // Aiming past an edge builds onto it: the empty cell against the world nearest the crosshair's line.
         internal static bool FindBuildCell(Vector3 eye, Vector3 dir, float reach, Player3D body, bool platform, out Point3 cell)
         {

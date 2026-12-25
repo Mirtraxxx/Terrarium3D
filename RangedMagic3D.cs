@@ -32,7 +32,7 @@ public static class RangedMagic3D
     private static readonly VertexPositionColorTexture[] _spriteQuad = new VertexPositionColorTexture[6];
     private static int _count;
     private static Vector3 _cameraRight, _cameraUp, _cameraBack;
-    private static float _prismManaTimer, _prismHitTimer;
+    private static float _prismManaTimer, _prismHitTimer, _prismHeld, _prismSound; // seconds
 
     static RangedMagic3D()
     {
@@ -382,22 +382,32 @@ public static class RangedMagic3D
         {
             SandboxHooks.LastPrismActive = false;
             SandboxHooks.LastPrismCharge = MathF.Max(0f, SandboxHooks.LastPrismCharge - dt * 2.5f);
-            _prismManaTimer = 0f;
-            _prismHitTimer = 0f;
+            _prismManaTimer = _prismHitTimer = _prismHeld = _prismSound = 0f;
             return;
         }
         _prismManaTimer -= dt;
         if (_prismManaTimer <= 0f)
         {
-            _prismManaTimer = 0.18f;
+            // Projectile.AI_075: every 30 ticks, 15 after 90 and 5 after 120.
+            _prismManaTimer += _prismHeld > 2f ? 5f / 60f : _prismHeld > 1.5f ? 15f / 60f : 30f / 60f;
             if (!local.CheckMana(item, pay: true))
             {
+                _prismHeld = 0f;
                 SandboxHooks.LastPrismActive = false;
                 SandboxHooks.LastPrismCharge = MathF.Max(0f, SandboxHooks.LastPrismCharge - dt * 2.5f);
                 return;
             }
         }
-        SandboxHooks.LastPrismCharge = MathF.Min(1f, SandboxHooks.LastPrismCharge + dt / 1.4f);
+        // In vanilla the item stays in use while channeled, and that holds mana regeneration back.
+        local.manaRegenDelay = (int)local.maxRegenDelay;
+        _prismHeld += dt;
+        _prismSound -= dt;
+        if (_prismSound <= 0f)
+        {
+            _prismSound = 20f / 60f;
+            SoundEngine.PlaySound(SoundID.Item15, local.Center);
+        }
+        SandboxHooks.LastPrismCharge = MathF.Min(1f, SandboxHooks.LastPrismCharge + dt / 3f);
         Vector3 dir = Unit(aimDir, Facing(player));
         float length = 48f;
         for (float d = 1f; d <= 48f; d += .5f)
@@ -481,8 +491,6 @@ public static class RangedMagic3D
             }
             for (float d = 1f; d < length; d += 1.5f)
                 if (SmashBreakable(origin + dir * d, potsAndWebsOnly: true)) break;
-            if (Main.GameUpdateCount % 12 < 6)
-                SoundEngine.PlaySound(SandboxHooks.LastPrismCharge >= 0.8f ? SoundID.Item67 : SoundID.Item15, local.Center);
         }
     }
 

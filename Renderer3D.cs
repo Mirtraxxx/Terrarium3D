@@ -584,6 +584,7 @@ namespace Terrarium3D
                     ? FirstPerson3D.View(eye, forward, target is { } aimed
                         ? Vector3.Distance(eye, new Vector3(aimed.Tx + 0.5f, -aimed.Ty - 0.5f, aimed.Z + 0.5f)) : 8f)
                     : Matrix.CreateLookAt(eye, eye + forward, Vector3.Up);
+                FloatingHud3D.SetCamera(eye, _effect.View, _effect.Projection);
 
                 // TerrariumSystem already drew the static real biome
                 // background; clear only depth so it stays behind the glass.
@@ -4635,8 +4636,7 @@ namespace Terrarium3D
                 Rectangle frame = ItemFrame(item.type, tex);
                 float scale = 0.85f / Math.Max(frame.Width, frame.Height);
                 float iz = Item3D.GetZ(item);
-                if (item.velocity.Y == 0f)
-                    iy += Ramps3D.Sink(ix, -item.Bottom.Y / 16f, iz);
+                iy += Item3D.Settled(item);
                 Color shade = SpriteLight((int)ix, (int)-iy, iz, PropFloor);
                 DrawSprite(gd, tex, frame, right, ix, iy, scale, shade, zPos: iz);
             }
@@ -4945,47 +4945,82 @@ namespace Terrarium3D
             return sheet;
         }
 
+        private readonly List<VertexPositionColorTexture> _targetLines = new(), _targetFaces = new();
+
+        // The block under the crosshair. With the Smart Cursor digging, its next block glows and the ones
+        // after it are outlined, so the tunnel can be seen before it is dug.
         private void DrawTargetWireframe(GraphicsDevice gd, Raycast3D.HitResult target)
         {
-            const float pad = 0.008f;
-            float x0 = target.Tx - pad;
-            float x1 = target.Tx + 1f + pad;
-            float yBot = -(target.Ty + 1) - pad;
-            float yTop = -target.Ty + pad;
-            float z0 = target.Z - pad;
-            float z1 = target.Z + 1f + pad;
-
-            Vector3[] corners =
+            _targetLines.Clear();
+            _targetFaces.Clear();
+            bool smart = SmartTools3D.Tunnel.Count > 0;
+            if (!smart)
+                Box(target.Tx, target.Ty, target.Z, target.Z == World3D.Home(target.Tx, target.Ty) ? Color.Cyan : Color.Yellow);
+            for (int i = SmartTools3D.Tunnel.Count - 1; i >= 0; i--)
             {
-                new Vector3(x0, yBot, z0),
-                new Vector3(x1, yBot, z0),
-                new Vector3(x1, yBot, z1),
-                new Vector3(x0, yBot, z1),
-                new Vector3(x0, yTop, z0),
-                new Vector3(x1, yTop, z0),
-                new Vector3(x1, yTop, z1),
-                new Vector3(x0, yTop, z1),
-            };
-
-            int[,] edges =
+                SmartTools3D.Point3 cell = SmartTools3D.Tunnel[i];
+                if (i > 0)
+                    Glow(cell, 0.008f, 0.035f, SmartTools3D.Yellow * 0.6f, SmartTools3D.Yellow * 0.08f);
+                else
+                    Glow(cell, 0.014f, 0.075f, SmartTools3D.Yellow, SmartTools3D.Yellow * (0.38f + 0.12f * MathF.Sin(Main.GlobalTimeWrappedHourly * 6f)));
+            }
+            if (smart)
             {
-                { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 }, // bottom
-                { 4, 5 }, { 5, 6 }, { 6, 7 }, { 7, 4 }, // top
-                { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 }, // vertical
-            };
+                gd.BlendState = BlendState.AlphaBlend;
+                gd.DepthStencilState = DepthStencilState.DepthRead;
+            }
+            Draw(PrimitiveType.TriangleList, _targetFaces, 3);
+            Draw(PrimitiveType.LineList, _targetLines, 2);
 
-            VertexPositionColorTexture[] verts = new VertexPositionColorTexture[edges.GetLength(0) * 2];
-            for (int i = 0; i < edges.GetLength(0); i++)
+            void Draw(PrimitiveType kind, List<VertexPositionColorTexture> vertices, int each)
             {
-                Color wireColor = target.Z == World3D.Home(target.Tx, target.Ty) ? Color.Cyan : Color.Yellow;
-                verts[i * 2] = new VertexPositionColorTexture(corners[edges[i, 0]], wireColor, Vector2.Zero);
-                verts[i * 2 + 1] = new VertexPositionColorTexture(corners[edges[i, 1]], wireColor, Vector2.Zero);
+                if (vertices.Count == 0)
+                    return;
+                VertexPositionColorTexture[] all = vertices.ToArray();
+                foreach (EffectPass pass in _effect.CurrentTechnique.Passes)
+                {
+                    pass.Apply();
+                    gd.DrawUserPrimitives(kind, all, 0, all.Length / each);
+                }
             }
 
-            foreach (EffectPass pass in _effect.CurrentTechnique.Passes)
+            static Vector3 Corner(int tx, int ty, int z, float pad, int i) => new((i & 1) == 0 ? tx - pad : tx + 1f + pad,
+                (i & 2) == 0 ? -(ty + 1) - pad : -ty + pad, (i & 4) == 0 ? z - pad : z + 1f + pad);
+
+            void Box(int tx, int ty, int z, Color line)
             {
-                pass.Apply();
-                gd.DrawUserPrimitives(PrimitiveType.LineList, verts, 0, verts.Length / 2);
+                for (int a = 0; a < 8; a++)
+                    for (int axis = 1; axis < 8; axis <<= 1)
+                    {
+                        if ((a & axis) != 0)
+                            continue;
+                        _targetLines.Add(new(Corner(tx, ty, z, 0.008f, a), line, Vector2.Zero));
+                        _targetLines.Add(new(Corner(tx, ty, z, 0.008f, a | axis), line, Vector2.Zero));
+                    }
+            }
+
+            // Each face: a frame `wide` tiles wide round a fill.
+            void Glow(SmartTools3D.Point3 at, float pad, float wide, Color frame, Color fill)
+            {
+                for (int axis = 1; axis < 8; axis <<= 1)
+                    for (int side = 0; side <= axis; side += axis)
+                    {
+                        Vector3 a = Corner(at.X, at.Y, at.Z, pad, side), u = Corner(at.X, at.Y, at.Z, pad, side | (axis == 1 ? 2 : 1)) - a,
+                            v = Corner(at.X, at.Y, at.Z, pad, side | (axis == 4 ? 2 : 4)) - a;
+                        Quad(0f, 0f, 1f, wide, frame);
+                        Quad(0f, 1f - wide, 1f, 1f, frame);
+                        Quad(0f, wide, wide, 1f - wide, frame);
+                        Quad(1f - wide, wide, 1f, 1f - wide, frame);
+                        Quad(wide, wide, 1f - wide, 1f - wide, fill);
+
+                        void Quad(float u0, float v0, float u1, float v1, Color color)
+                        {
+                            VertexPositionColorTexture p = new(a + u * u0 + v * v0, color, Vector2.Zero), q = new(a + u * u1 + v * v0, color, Vector2.Zero),
+                                r = new(a + u * u1 + v * v1, color, Vector2.Zero), t = new(a + u * u0 + v * v1, color, Vector2.Zero);
+                            _targetFaces.Add(p); _targetFaces.Add(q); _targetFaces.Add(r);
+                            _targetFaces.Add(p); _targetFaces.Add(r); _targetFaces.Add(t);
+                        }
+                    }
             }
         }
 

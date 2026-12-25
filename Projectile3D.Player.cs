@@ -303,7 +303,7 @@ public static partial class Projectile3D
                 or ProjectileID.PiercingStarlight or ProjectileID.ChargedBlasterLaser or ProjectileID.LastPrismLaser;
 
     // Projectiles whose Colliding() computes a line, arc or whip in the 2D plane around their anchor.
-    private static bool FriendlyPlanar(Projectile p)
+    internal static bool FriendlyPlanar(Projectile p)
         => ProjectileID.Sets.IsAWhip[p.type]
             || p.aiStyle is ProjAIStyleID.Spear or 190
             || (p.aiStyle == ProjAIStyleID.Flail && p.ai[0] == 0f)
@@ -443,6 +443,12 @@ public static partial class Projectile3D
                 s.HeadingX = nhx;
                 s.HeadingZ = nhz;
                 float flat = MathF.Sqrt(toTarget.X * toTarget.X + toTarget.Z * toTarget.Z);
+                if (p.aiStyle == ProjAIStyleID.Yoyo)
+                {
+                    float share = MathF.Min(1f, Yoyo3D.String(owner, p.type) / (toTarget.Length() * 16f));
+                    toTarget *= share;
+                    flat *= share;
+                }
                 targetPlane = new Vector2(cx + flat * 16f, owner.MountedCenter.Y - toTarget.Y * 16f);
                 overrideMouse = true;
             }

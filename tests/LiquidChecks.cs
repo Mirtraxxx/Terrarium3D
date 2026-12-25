@@ -38,6 +38,294 @@ public static class LiquidChecks
         }
         Checks.Assert(liquid > full.Count / 2, "the script barely saw any liquid");
         Console.WriteLine($"  {full.Count} steps equal, {liquid} with liquid, {skipped} edits skipped");
+        LongRandomWalkWithEdits();
+    }
+
+    // Long random walk in both directions, far jumps, and digging/placing beside
+    // ocean, waterfalls, jungle pools, sky water, and lava: incremental Prepare/Rebuild
+    // must match a fresh full Rebuild bit-for-bit on every step.
+    private static void LongRandomWalkWithEdits()
+    {
+        var cached = RunLongWalk(fresh: false);
+        var full = RunLongWalk(fresh: true);
+        Checks.Assert(cached.Count == full.Count, "long walk script lengths differ");
+        int withLiquid = 0, withLava = 0;
+        for (int i = 0; i < full.Count; i++)
+        {
+            Checks.Assert(cached[i].Hash == full[i].Hash && cached[i].Count == full[i].Count,
+                $"long walk step {i} ({full[i].Kind}): cached {cached[i].Count} vertices, full {full[i].Count}");
+            if (full[i].Count > 0) withLiquid++;
+            if (full[i].Kind.Contains("lava")) withLava++;
+        }
+        Checks.Assert(withLiquid > full.Count * 3 / 4, $"long walk barely saw liquid ({withLiquid}/{full.Count})");
+        Console.WriteLine($"  long walk: {full.Count} steps equal ({withLiquid} with liquid, {withLava} lava steps)");
+    }
+
+    private static List<Step> RunLongWalk(bool fresh)
+    {
+        const int W = 1200, H = 360, Surf = 110, Rock = 170, Under = 280;
+        Headless.Init();
+        Main.maxTilesX = W;
+        Main.maxTilesY = H;
+        Main.worldSurface = Surf;
+        Main.rockLayer = Rock;
+        Main.spawnTileX = W / 2;
+        Main.spawnTileY = Surf - 10;
+        Main.worldID = 987654;
+        Main.tile = Headless.NewTilemap(W + 1, H + 1);
+        Main.myPlayer = 0;
+        Main.player[0] = (Player)RuntimeHelpers.GetUninitializedObject(typeof(Player));
+        var fUnder = typeof(World3D).GetField("UnderworldLayerOverride", Any);
+        var fTick = typeof(Main).GetField("_gameUpdateCount", Any);
+        var fCx = typeof(Liquid3D).GetField("centerX", Any);
+        var fCy = typeof(Liquid3D).GetField("centerY", Any);
+        var mRebuild = typeof(Liquid3D).GetMethod("Rebuild", Any);
+        object prevUnder = fUnder.GetValue(null);
+        fUnder.SetValue(null, (int?)Under);
+        uint tick = 1000;
+        fTick.SetValue(null, tick);
+
+        static void Fill(int x0, int y0, int x1, int y1, ushort type, ushort wall = WallID.None)
+        {
+            for (int x = x0; x <= x1; x++)
+            for (int y = y0; y <= y1; y++)
+            {
+                Tile t = Main.tile[x, y];
+                t.HasTile = true; t.TileType = type; t.WallType = wall; t.LiquidAmount = 0; t.IsHalfBlock = false;
+            }
+        }
+        static void Clear(int x0, int y0, int x1, int y1)
+        {
+            for (int x = x0; x <= x1; x++)
+            for (int y = y0; y <= y1; y++)
+            {
+                Tile t = Main.tile[x, y];
+                t.HasTile = false; t.LiquidAmount = 0; t.IsHalfBlock = false;
+            }
+        }
+        static void Pool(int x0, int y0, int x1, int y1, int lid, byte amt = 255)
+        {
+            for (int x = x0; x <= x1; x++)
+            for (int y = y0; y <= y1; y++)
+            {
+                Tile t = Main.tile[x, y];
+                t.HasTile = false; t.LiquidType = lid; t.LiquidAmount = amt;
+            }
+        }
+
+        Fill(0, Surf, W - 1, H - 1, TileID.Dirt);
+        Fill(0, Rock, W - 1, H - 1, TileID.Stone);
+        Fill(0, Under - 4, W - 1, H - 1, TileID.Ash);
+        // 1. Ocean on left (beach band Min(380, 1200/6) = 200)
+        Fill(0, Surf - 4, 215, 165, TileID.Sand);
+        for (int x = 0; x <= 195; x++)
+        {
+            int bed = x < 140 ? 142 : Surf - 4 + (195 - x) * 36 / 55;
+            Clear(x, 0, x, bed - 1);
+            Pool(x, Surf - 2, x, bed - 1, LiquidID.Water);
+        }
+        // 2. Waterfalls with half-brick lips + basins
+        for (int x = 250; x <= 440; x += 38)
+        {
+            Fill(x, 90, x + 12, 102, TileID.Stone);
+            Pool(x + 1, 91, x + 9, 99, LiquidID.Water);
+            Tile lip = Main.tile[x + 10, 92];
+            lip.HasTile = true; lip.TileType = TileID.Stone; lip.IsHalfBlock = true;
+            Clear(x + 11, 90, x + 18, 122);
+            Pool(x + 11, 118, x + 18, 122, LiquidID.Water);
+        }
+        // 3. Jungle mud + surface/underground pools
+        Fill(480, Surf, 760, 220, TileID.Mud, WallID.JungleUnsafe);
+        for (int x = 480; x <= 760; x++) Main.tile[x, Surf].TileType = TileID.JungleGrass;
+        for (int p = 500; p <= 710; p += 55)
+        {
+            Pool(p, Surf, p + 32, Surf + 12, LiquidID.Water);
+            Clear(p - 2, 140, p + 34, 162);
+            Pool(p, 150, p + 32, 162, LiquidID.Water);
+        }
+        // 4. Sky island pool
+        for (int x = 820; x <= 864; x++)
+            for (int y = 42; y <= 52; y++)
+                Fill(x, y, x, y, y == 42 ? TileID.Grass : y < 50 ? TileID.Dirt : TileID.Cloud);
+        Pool(832, 42, 852, 45, LiquidID.Water);
+        // 5. Lava lake in underworld
+        Clear(240, Under + 6, 980, Under + 48);
+        Pool(260, Under + 24, 960, Under + 48, LiquidID.Lava);
+        // 6. Right-side ocean / honey pocket
+        Fill(1000, Surf - 4, W - 1, 165, TileID.Sand);
+        Clear(1030, 0, W - 1, 138);
+        Pool(1030, Surf - 2, W - 1, 138, LiquidID.Water);
+        Pool(920, 145, 955, 160, LiquidID.Honey);
+
+        try
+        {
+            Natural3D.Reset();
+            World3D.Reset();
+            SkyIsland3D.Reset();
+            Liquid3D.Reset();
+            LiquidFlow3D.Reset();
+            World3D.ForgetSkySpan();
+
+            var steps = new List<Step>();
+            var rng = new Random(202604);
+            var anchors = new (string Name, int X, int Y, bool Under, int EditX, int EditY)[]
+            {
+                ("ocean", 150, 108, false, 196, 114),
+                ("waterfall", 320, 104, false, 326, 96),
+                ("jungle", 580, 112, false, 560, 115),
+                ("sky", 842, 48, false, 842, 46),
+                ("lava", 540, Under + 18, true, 540, Under + 24),
+                ("right-ocean", 1040, 108, false, 1028, 114),
+            };
+
+            int cur = 0;
+            int px = anchors[0].X, py = anchors[0].Y;
+            bool under = anchors[0].Under;
+            var player = new Player3D();
+
+            void StepNow(string kind, int x, int y, bool ug, bool forceScan)
+            {
+                World3D.ForgetSkySpan();
+                tick += forceScan ? 95u : 4u;
+                fTick.SetValue(null, tick);
+                player.Position = new Vector3(x + 0.5f, -y - 0.5f, World3D.HomeZ + 0.5f);
+                if (!fresh)
+                {
+                    Liquid3D.Prepare(player, ug);
+                }
+                else
+                {
+                    // Run Prepare's committed center via fresh Rebuild so both compare the exact same window.
+                    // In fresh mode we mirror Prepare's 8-tile commit cadence explicitly below.
+                    Liquid3D.Reset();
+                    mRebuild.Invoke(null, new object[] { x, y, World3D.Depth, ug });
+                }
+                var snap = Meshed();
+                steps.Add(new Step(kind, snap.Hash, snap.Count, 0, false));
+            }
+
+            // Track committed center so fresh mode rebuilds the exact same (cx, cy) Prepare commits to.
+            int committedX = px, committedY = py;
+            bool committedUg = under;
+            bool hasCommit = false;
+            void WalkOrEdit(string kind, int x, int y, bool ug, bool forceScan = false, bool forceRebuild = false)
+            {
+                if (!hasCommit || Math.Abs(x - committedX) >= 8 || Math.Abs(y - committedY) >= 8 || ug != committedUg || forceRebuild)
+                {
+                    committedX = x; committedY = y; committedUg = ug; hasCommit = true;
+                }
+                if (!fresh)
+                {
+                    StepNow(kind, x, y, ug, forceScan);
+                    // Sync committed center with whatever Prepare actually committed (e.g. if an edit triggered Rebuild at x,y).
+                    committedX = (int)fCx.GetValue(null);
+                    committedY = (int)fCy.GetValue(null);
+                }
+                else
+                {
+                    // For fresh mode, we want the exact same (cx, cy) as Prepare committed; to stay identical
+                    // even when an edit triggers Rebuild at a sub-8-tile offset, always walk in >=8-tile steps
+                    // or edit at the committed center.
+                    StepNow(kind, committedX, committedY, committedUg, forceScan);
+                }
+            }
+
+            // Initial build
+            WalkOrEdit("init-ocean", px, py, under, forceRebuild: true);
+
+            for (int i = 0; i < 180; i++)
+            {
+                int action = rng.Next(100);
+                if (action < 12)
+                {
+                    // Far jump to another biome / liquid feature
+                    cur = (cur + 1 + rng.Next(anchors.Length - 1)) % anchors.Length;
+                    px = anchors[cur].X + rng.Next(-40, 41);
+                    py = anchors[cur].Y + rng.Next(-12, 13);
+                    under = anchors[cur].Under;
+                    WalkOrEdit($"jump-{anchors[cur].Name}", px, py, under, forceRebuild: true);
+                }
+                else if (action < 58)
+                {
+                    // Walk in both directions (left, right, up, down, diagonal) by 8 or 16 tiles
+                    int dx = (rng.Next(3) - 1) * (rng.Next(2) == 0 ? 8 : 16);
+                    int dy = (rng.Next(3) - 1) * 8;
+                    if (dx == 0 && dy == 0) dx = rng.Next(2) == 0 ? 8 : -8;
+                    px = Math.Clamp(px + dx, 40, W - 40);
+                    py = Math.Clamp(py + dy, 36, H - 30);
+                    under = py > Rock + 20;
+                    WalkOrEdit($"walk-{anchors[cur].Name}", px, py, under, forceRebuild: true);
+                }
+                else
+                {
+                    // Dig, place, crater, pour, drain, or external/unlogged edit beside water/lava/waterfall
+                    int ex = Math.Clamp(px + rng.Next(-28, 29), 4, W - 5);
+                    int ey = Math.Clamp(py + rng.Next(-18, 19), 10, H - 10);
+                    int ez = rng.Next(3) == 0 ? World3D.HomeZ : rng.Next(1, World3D.Depth - 1);
+                    int kindRoll = rng.Next(7);
+                    bool forceScan = false;
+                    string tag;
+                    switch (kindRoll)
+                    {
+                        case 0:
+                            tag = $"mine-{anchors[cur].Name}";
+                            World3D.MineBlock(ex, ey, ez);
+                            break;
+                        case 1:
+                            tag = $"place-{anchors[cur].Name}";
+                            World3D.PlaceBlock(ex, ey, ez, TileID.Stone);
+                            break;
+                        case 2:
+                            tag = $"crater-{anchors[cur].Name}";
+                            World3D.CarveSphereCrater(ex, ey, ez, 3.5f);
+                            break;
+                        case 3:
+                            tag = $"ext-{anchors[cur].Name}";
+                            if (rng.Next(2) == 0) Clear(ex, ey, ex + 1, ey + 1);
+                            else Fill(ex, ey, ex + 1, ey + 1, TileID.Dirt);
+                            World3D.NotifyExternalTileEdit(ex, ey);
+                            World3D.NotifyExternalTileEdit(ex + 1, ey + 1);
+                            break;
+                        case 4:
+                            tag = $"pour-{anchors[cur].Name}";
+                            int lid = under ? LiquidID.Lava : LiquidID.Water;
+                            byte amt = (byte)rng.Next(40, 256);
+                            for (int ox = 0; ox < 3; ox++)
+                            for (int oy = 0; oy < 2; oy++)
+                            {
+                                Tile t = Main.tile[ex + ox, ey + oy];
+                                if (!t.HasTile) { t.LiquidType = lid; t.LiquidAmount = amt; }
+                            }
+                            forceScan = true;
+                            break;
+                        case 5:
+                            tag = $"drain-{anchors[cur].Name}";
+                            for (int ox = 0; ox < 4; ox++)
+                            for (int oy = 0; oy < 2; oy++)
+                                Main.tile[ex + ox, ey + oy].LiquidAmount = 0;
+                            forceScan = true;
+                            break;
+                        default:
+                            tag = $"flow-{anchors[cur].Name}";
+                            int offZ = World3D.HomeZ + (rng.Next(2) == 0 ? 6 : -6);
+                            World3D.MineBlock(ex, ey, offZ);
+                            LiquidFlow3D.Step(32);
+                            break;
+                    }
+                    WalkOrEdit(tag, px, py, under, forceScan: forceScan);
+                }
+            }
+            return steps;
+        }
+        finally
+        {
+            fUnder.SetValue(null, prevUnder);
+            Liquid3D.Reset();
+            LiquidFlow3D.Reset();
+            World3D.Reset();
+            Natural3D.Reset();
+            SkyIsland3D.Reset();
+        }
     }
 
     // Water must reach terrain view distance (dx 120 / dy 80, beyond the old

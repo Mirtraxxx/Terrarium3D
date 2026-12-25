@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12.0</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NoWarn>MSB3277;MSB3245;CS0436;CS8632</NoWarn>
+    <StartupObject>RenderTool.Tool</StartupObject>
+    <tML Condition="'$(tML)' == ''">D:\SteamLibrary\steamapps\common\tModLoader\</tML>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="tML" Value="$(tML)" />
+    <Compile Include="*.cs" />
+    <Compile Include="../*.cs" LinkBase="tests" />
+    <Compile Include="../../**/*.cs" Exclude="../../tests/**;../../bin/**;../../obj/**" LinkBase="mod" />
+    <Reference Include="$(tML)tModLoader.dll" />
+    <Reference Include="$(tML)Libraries/**/*.dll"
+      Exclude="$(tML)Libraries/Native/**;$(tML)Libraries/**/runtime*/**;$(tML)Libraries/**/*.resources.dll;$(tML)Libraries/tModCodeAssist/**" />
+  </ItemGroup>
+</Project>

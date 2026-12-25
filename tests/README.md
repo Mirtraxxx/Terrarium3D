@@ -167,3 +167,8 @@ regions; `Set`, `Clear`, `Wall`, `Fill`, `Room`, `Pool` change the world.
   collapse, multi-tile removal, framing on placement, item drops or dust.
 - Lighting (`AddLight` / `GetColor` throw and are swallowed), sound, liquid flow.
 - Real world generation, multiplayer, in-game frame time.
+
+## Photo tour
+
+`bash tests/tour/tour.sh out [place ...]` photographs every kind of place in a generated world, 2D beside 3D, into
+`tests/shots/out`. Its light is an estimate with a floor, so judge shapes there, not darkness.

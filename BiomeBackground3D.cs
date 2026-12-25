@@ -1432,6 +1432,7 @@ internal sealed class BiomeBackground3D : IDisposable
     private int _ridgeVertCount;
     private int _ridgeCenterX = int.MinValue;
     private int _ridgeDepth = -1;
+    private LandShape _ridgeShape = (LandShape)(-1);
     private bool _ridgeValid;
 
     private static float BiomeRidgeProfile(BiomeKind kind, float x, float dz, float t)
@@ -1454,7 +1455,8 @@ internal sealed class BiomeBackground3D : IDisposable
         int px, int depth, Color daylight, Color haze)
     {
         int snappedX = px / 32 * 32;
-        if (!_ridgeValid || _ridgeCenterX != snappedX || _ridgeDepth != depth)
+        LandShape shape = Relief3D.Shape;
+        if (!_ridgeValid || _ridgeCenterX != snappedX || _ridgeDepth != depth || _ridgeShape != shape)
             RebuildRidges(snappedX, depth);
         if (_ridgeVertCount == 0)
             return;
@@ -1487,6 +1489,7 @@ internal sealed class BiomeBackground3D : IDisposable
     {
         _ridgeCenterX = centerX;
         _ridgeDepth = depth;
+        _ridgeShape = Relief3D.Shape;
         _ridgeValid = true;
         _ridgeVertCount = 0;
 

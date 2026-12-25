@@ -395,7 +395,7 @@ public sealed class DangerPlayer : ModPlayer
                 NPC npc => Enemy3D.GetWorldCenter(npc),
                 Projectile shot => Danger3D.HitFrom(shot),
                 Player other when other.whoAmI != Player.whoAmI
-                    => new Vector3(other.Center.X / 16f, -other.Center.Y / 16f, World3D.HomeZ + 0.5f),
+                    => new Vector3(other.Center.X / 16f, -other.Center.Y / 16f, World3D.HomeZAt(other.Center)),
                 _ => null
             };
         Danger3D.RegisterHit(source, info.Damage, Player.statLifeMax2);

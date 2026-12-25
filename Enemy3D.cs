@@ -55,8 +55,8 @@ public static partial class Enemy3D
         public float Limb; // how far a jaw is open or a hand shut
         public float Look; // where a head looks, when its body faces elsewhere
         // Doors (Enemy3D.Doors.cs).
-        public int DoorTimer, DoorHits, DoorX, DoorY;
-        public bool ShutDoor; // a townsperson opened the one at DoorX, DoorY
+        public int DoorTimer, DoorHits, DoorX, DoorY, DoorZ;
+        public bool ShutDoor; // a townsperson opened the one at DoorX, DoorY, DoorZ
     }
 
     private static readonly MobState[] States = new MobState[Main.maxNPCs];
@@ -101,7 +101,7 @@ public static partial class Enemy3D
     {
         if (npc != null && npc.active && npc.whoAmI >= 0 && npc.whoAmI < States.Length && States[npc.whoAmI].Active)
             return States[npc.whoAmI].Pos.Z;
-        return World3D.HomeZ + 0.5f;
+        return npc != null ? World3D.HomeZAt(npc.Center) : World3D.HomeZ + 0.5f;
     }
 
     public static Vector3 GetWorldBottom(NPC npc)
@@ -258,7 +258,10 @@ public static partial class Enemy3D
             else if (IsDragon(npc))
                 MoveDragon(ref s, npc, dt);
             else if (IsRanged(npc))
+            {
                 MoveRanged(ref s, npc, dt, halfW, height, wasOnGround);
+                UseDoorsOffHome(ref s, npc);
+            }
             else if (IsFlyer(npc))
             {
                 SteerFlyer(ref s, npc, player, dt);
@@ -303,8 +306,8 @@ public static partial class Enemy3D
 
     private static void Initialize(ref MobState s, NPC npc, int i)
     {
-        float homeZ = World3D.HomeZ + 0.5f;
         bool rooted = IsAnchored(npc); // to a tile of the 2D map
+        float homeZ = rooted ? World3D.Home((int)npc.ai[0], (int)npc.ai[1]) + 0.5f : World3D.HomeZAt(npc.Center);
         float z = rooted ? homeZ : IsPassive(npc)
             ? Math.Clamp(homeZ + (Hash01(i, 7) * 12f - 6f), MinZ, World3D.Depth - MinZ)
             : Math.Clamp(homeZ + (Hash01(i, 9) * 8f - 4f), MinZ, World3D.Depth - MinZ);
@@ -393,7 +396,7 @@ public static partial class Enemy3D
                 // The Old Man may already be lost near the player when 3D takes over.
                 if (away && (unseen || (oldMan && justInit)))
                 {
-                    s.Pos = new Vector3(s.HomeX, -homeY, World3D.HomeZ + 0.5f);
+                    s.Pos = new Vector3(s.HomeX, -homeY, World3D.Home(homeX, homeY - 1) + 0.5f);
                     s.Vel = Vector3.Zero;
                     justInit = true;
                 }
@@ -408,7 +411,7 @@ public static partial class Enemy3D
     private static void StandClear(ref MobState s, float halfW, float height)
     {
         float wanted = s.Pos.Z;
-        float clear = World3D.HomeZ + 0.5f;
+        float clear = World3D.Home((int)MathF.Floor(s.Pos.X), (int)MathF.Floor(-s.Pos.Y) - 1) + 0.5f;
         bool anyClear = false;
         for (int step = 0; step <= 24; step++)
         {
@@ -593,11 +596,15 @@ public static partial class Enemy3D
         // Turn on the spot at a wall or ledge: walking on while turning went over it.
         if (ProbeBlocked(ref s) && !DoorAhead(s, npc, DoorProbe, out _, out _))
         {
+            if (s.ShutDoor && TrySteerThroughDoor(in s, out float throughYaw))
+                return (throughYaw, 1.2f + Hash01(npc.whoAmI, 7) * 0.8f, 3.0f, true);
             s.WanderYaw = s.Yaw + (s.TurnSpeed < 0f ? -0.6f : 0.6f);
             return (s.WanderYaw, 0f, 2.4f, false);
         }
         float target = s.WanderYaw;
-        if (MathF.Abs(s.Pos.X - s.HomeX) > 12f)
+        if (s.ShutDoor && TrySteerThroughDoor(in s, out float doorYaw))
+            target = doorYaw;
+        else if (MathF.Abs(s.Pos.X - s.HomeX) > 12f)
             target = YawFromVector(s.HomeX - s.Pos.X, 0f); // curve gently back home
         else
         {

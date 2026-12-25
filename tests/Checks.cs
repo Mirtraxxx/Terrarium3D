@@ -68,11 +68,14 @@ public static class Checks
         ("craft-mining", CraftingChecks.Mining),
         ("place-consumes", CraftingChecks.PlacingConsumes),
         ("craft-hidden-player", CraftingChecks.HiddenPlayerStaysPut),
+        ("chest-3d", Chest3DChecks.Run),
+        ("interact-3d", Interact3DChecks.Run),
         ("flight-vanilla", MovementChecks.FlightMatchesVanilla),
         ("boots-vanilla", MovementChecks.BootsMatchVanilla),
         ("fast-collision", MovementChecks.FastMovementCollides),
         ("frame-rate", MovementChecks.FrameRateIndependent),
         ("teleports", MovementChecks.TeleportsCarryTheBody),
+        ("rod-teleport", RodTeleportChecks.Run),
         ("cart-ramps", MovementChecks.CartRampsJoin),
         ("water-walking", MovementChecks.WaterWalking),
         ("avatar-facing", PlayerBillboardChecks.Direction),
@@ -128,6 +131,7 @@ public static class Checks
         ("shot-following", RangedChecks.ShotFollowing),
         ("walker-doors", DoorChecks.Steered),
         ("ranged-doors", DoorChecks.Ranged),
+        ("door-3d", Door3DChecks.Run),
         ("anchored-attacks", RangedChecks.Anchored),
         ("hell", Hell),
         ("dungeon-entrance", DungeonEntranceChecks.Run),
@@ -135,6 +139,9 @@ public static class Checks
         ("ocean", OceanChecks.Run),
         ("first-person", FirstPersonChecks.Run),
         ("grapple", GrappleChecks.Run),
+        ("cave-height", CaveHeightChecks.Run),
+        ("two-worlds", WorldSwitchChecks.CreatedInARow),
+        ("round-land", ReliefChecks.Run),
     };
 
     // Opening a door must only clear the doorway: the walls beside it in depth

@@ -52,7 +52,7 @@ internal static class DaylightChecks
 
             var sprite = typeof(Renderer3D).GetMethod("EntityLight", BindingFlags.NonPublic | BindingFlags.Instance);
             Assert(sprite != null, "sprites get no daylight");
-            Color Sprite(int x, int y) => (Color)sprite.Invoke(renderer, new object[] { x, y, 0.35f });
+            Color Sprite(int x, int y) => (Color)sprite.Invoke(renderer, new object[] { x, y, 0.35f, 48f });
             Assert(Sprite(1020, 107).R > 200, "outdoor sprite is dark");
             Assert(Sprite(1074, 107).R <= 90 && Sprite(1035, 117).R <= 90, "sprite indoors has daylight");
 
@@ -93,7 +93,7 @@ internal static class DaylightChecks
 
             var sprite = typeof(Renderer3D).GetMethod("EntityLight", BindingFlags.NonPublic | BindingFlags.Instance);
             Assert(sprite != null, "sprites get no daylight");
-            Color Sprite(int x, int y) => (Color)sprite.Invoke(renderer, new object[] { x, y, 0.35f });
+            Color Sprite(int x, int y) => (Color)sprite.Invoke(renderer, new object[] { x, y, 0.35f, 48f });
             Assert(Sprite(1038, 126).R <= 100 && Sprite(1038, 108).R > 170, "sprite ignores the water above");
         });
     }
@@ -132,7 +132,7 @@ internal static class DaylightChecks
     }
 
     // Day, white sky, and no vanilla light anywhere.
-    private static void Far(Action<Renderer3D, Renderer3D.ChunkView> body)
+    internal static void Far(Action<Renderer3D, Renderer3D.ChunkView> body, int x = 1040, int y = 100)
     {
         var sky = Main.ColorOfTheSkies;
         bool day = Main.dayTime, blood = Main.bloodMoon;
@@ -142,7 +142,7 @@ internal static class DaylightChecks
         {
             Main.dayTime = true; Main.bloodMoon = false; Main.ColorOfTheSkies = Color.White;
             using var renderer = RendererChecks.NewRenderer();
-            var view = RendererChecks.View(1040, 100, false);
+            var view = RendererChecks.View(x, y, false);
             RendererChecks.Settle(renderer, view);
             body(renderer, view);
         }
@@ -150,7 +150,7 @@ internal static class DaylightChecks
     }
 
     // Brightest vertex of the quads centred in the w x h tiles from tx,ty, at any depth.
-    private static Color Brightest(Renderer3D renderer, int tx, float ty, int w, int h, params Layer[] layers)
+    internal static Color Brightest(Renderer3D renderer, int tx, float ty, int w, int h, params Layer[] layers)
     {
         Color best = default;
         int found = 0;

@@ -29,20 +29,7 @@ internal static class CraftingChecks
         // No mods are loaded: give the tile hook an empty list.
         var hook = typeof(ModLoader).Assembly.GetType("Terraria.ModLoader.TileLoader").GetField("HookAdjTiles", Any);
         hook.SetValue(null, Array.CreateInstance(hook.FieldType.GetElementType(), 0));
-        if (!done)
-        {
-            done = true;
-            TileObjectData.Initialize();
-            for (int i = 0; i < Main.recipe.Length; i++)
-                Main.recipe[i] ??= NewRecipe();
-            // One recipe per station: nothing to gather, only the tile.
-            AddRecipe(ItemID.WoodenChair, TileID.WorkBenches);
-            AddRecipe(ItemID.CopperBar, TileID.Furnaces);
-            typeof(Recipe).GetField("numRecipes", Any).SetValue(null, 2);
-            var hooks = typeof(World3D).Assembly.GetType("Terrarium3D.Crafting3DSystem");
-            if (hooks != null)
-                ((ModSystem)Activator.CreateInstance(hooks)).Load();
-        }
+        InitOnce();
         typeof(World3D).Assembly.GetType("Terrarium3D.Crafting3D")?.GetMethod("Reset").Invoke(null, null);
         floor = 70;
         SyntheticWorld.Fill(100, 40, 160, floor - 1, TileID.Stone);
@@ -57,6 +44,24 @@ internal static class CraftingChecks
         Main.player[0] = player;
         TerrariumSystem.SetCaptureMode(false);
         return player;
+    }
+
+    // The recipes make a tile a station (Crafting3D.IsStationTile).
+    internal static void InitOnce()
+    {
+        if (done)
+            return;
+        done = true;
+        TileObjectData.Initialize();
+        for (int i = 0; i < Main.recipe.Length; i++)
+            Main.recipe[i] ??= NewRecipe();
+        // One recipe per station: nothing to gather, only the tile.
+        AddRecipe(ItemID.WoodenChair, TileID.WorkBenches);
+        AddRecipe(ItemID.CopperBar, TileID.Furnaces);
+        typeof(Recipe).GetField("numRecipes", Any).SetValue(null, 2);
+        var hooks = typeof(World3D).Assembly.GetType("Terrarium3D.Crafting3DSystem");
+        if (hooks != null)
+            ((ModSystem)Activator.CreateInstance(hooks)).Load();
     }
 
     // Organic relief bulges the other layers; flatten them too. `extra` is one

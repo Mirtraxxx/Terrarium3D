@@ -96,6 +96,13 @@ public static class Minecart3D
     private const int NearReach = 3;      // tiles, on every axis
     private const float AimReach = 6f;
 
+    // The track's depth along a tile: it runs on where the vanilla layer winds.
+    internal static float RailZ(int tx, int ty, float along)
+    {
+        int home = World3D.Home(tx, ty), next = World3D.Home(along < 0.5f ? tx - 1 : tx + 1, ty);
+        return home + 0.5f + (next - home) * MathF.Abs(along - 0.5f);
+    }
+
     // The nearest track the cart key would board: beside the player or under the
     // crosshair. Tracks only lie on the middle layer, so depth counts too.
     internal static bool TryFindTrack(Player3D player, Vector3 aimOrigin, Vector3 aimDir, out int trackX, out int trackY)
@@ -103,7 +110,7 @@ public static class Minecart3D
         int bestTx = -1;
         int bestTy = -1;
         float bestDistSq = float.PositiveInfinity;
-        float dz = player.Position.Z - (World3D.HomeZ + 0.5f);
+        float dz = player.Position.Z - World3D.HomeZAt(new Vector2(player.Position.X, -player.Position.Y) * 16f);
 
         void Consider(int tx, int ty)
         {
@@ -135,7 +142,7 @@ public static class Minecart3D
             for (float t = 0.25f; t <= AimReach + 0.001f; t += 0.25f)
             {
                 Vector3 point = aimOrigin + dir * t;
-                if (MathF.Abs(point.Z - (World3D.HomeZ + 0.5f)) > 1f)
+                if (MathF.Abs(point.Z - World3D.HomeZAt(new Vector2(point.X, -point.Y) * 16f)) > 1f)
                     continue;
                 int tx = (int)MathF.Floor(point.X);
                 int ty = TileFromY(point.Y);
@@ -174,7 +181,7 @@ public static class Minecart3D
         if (!TryGetRail(bestTx, bestTy, 0.5f, out float railY, out float slope))
             return false;
 
-        player.Position = new Vector3(bestTx + 0.5f, railY, World3D.HomeZ + 0.5f);
+        player.Position = new Vector3(bestTx + 0.5f, railY, World3D.Home(bestTx, bestTy) + 0.5f);
         IsRiding = true;
         SpeedX = player.Velocity.X;
         SlopePitch = slope;
@@ -284,8 +291,8 @@ public static class Minecart3D
         if (foundTy >= 0)
         {
             // Solid wall blocking head/body above the next rail tile.
-            if (World3D.IsSolid(ntx, foundTy - 1, World3D.HomeZ)
-                || World3D.IsSolid(ntx, foundTy - 2, World3D.HomeZ))
+            if (World3D.IsSolid(ntx, foundTy - 1, World3D.Home(ntx, foundTy))
+                || World3D.IsSolid(ntx, foundTy - 2, World3D.Home(ntx, foundTy)))
             {
                 SpeedX = -SpeedX * 0.4f;
                 player.Velocity = new Vector3(SpeedX, MathF.Sin(SlopePitch) * SpeedX, 0f);
@@ -302,7 +309,7 @@ public static class Minecart3D
             }
             else
             {
-                player.Position = new Vector3(nextX, railY, World3D.HomeZ + 0.5f);
+                player.Position = new Vector3(nextX, railY, RailZ(ntx, foundTy, fracX));
                 SlopePitch = MathHelper.Lerp(SlopePitch, newSlope, Math.Clamp(dt * 12f, 0f, 1f));
                 player.Velocity = new Vector3(SpeedX, MathF.Sin(SlopePitch) * SpeedX, 0f);
                 player.OnGround = true;

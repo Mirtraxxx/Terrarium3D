@@ -213,6 +213,11 @@ namespace Terrarium3D
             Minecart3D.Reset();
         }
 
+        // Creating a world saves it too, without OnWorldLoad: nothing of the world before may be left,
+        // nor what was remembered while the new one was half made.
+        public override void ClearWorld() => World3D.Reset();
+        public override void PostWorldGen() => World3D.Reset();
+
         public override void OnWorldUnload()
         {
             Active3D = false;
@@ -348,6 +353,36 @@ namespace Terrarium3D
                 Mount3D.ShoulderCamera(player, Mount3D.ShoulderBlend, ref camPos, ref camForward);
         }
 
+        // Aim ray for the current camera mode (shared by PostUpdateEverything and 3D teleport rods).
+        internal static void GetAimRay(out Vector3 eye, out Vector3 dir, out float reach, int mouseX = -1, int mouseY = -1)
+        {
+            if (DioramaMode)
+            {
+                int mx = mouseX >= 0 ? mouseX : Main.mouseX;
+                int my = mouseY >= 0 ? mouseY : Main.mouseY;
+                GetDioramaCamera(Player, out eye, out Vector3 fwd);
+                Vector3 right = Vector3.Normalize(Vector3.Cross(fwd, Vector3.UnitY));
+                float kx = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenWidth * 0.5f);
+                float ky = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenHeight * 0.5f);
+                dir = Vector3.Normalize(
+                    fwd
+                    + right * ((mx - Main.screenWidth * 0.5f) * kx)
+                    - Vector3.UnitY * ((my - Main.screenHeight * 0.5f) * ky));
+                reach = 60f;
+            }
+            else if (ThirdPersonMode)
+                ThirdPersonAim(Player, out eye, out dir, out reach);
+            else
+            {
+                eye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+                dir = new Vector3(
+                    -MathF.Sin(Player.Yaw) * MathF.Cos(Player.Pitch),
+                    MathF.Sin(Player.Pitch),
+                    -MathF.Cos(Player.Yaw) * MathF.Cos(Player.Pitch));
+                reach = 7f;
+            }
+        }
+
         // Aim from the player's eye along the chase camera's forward, so
         // mining/enemies ahead of the character are hit naturally.
         internal static void ThirdPersonAim(Player3D player, out Vector3 eye, out Vector3 dir, out float reach)
@@ -368,35 +403,7 @@ namespace Terrarium3D
             MouseState mouse = !IsUiOpen(local) && !Main.dedServ ? Mouse.GetState()
                 : new MouseState(Main.screenWidth / 2, Main.screenHeight / 2, 0, ButtonState.Released,
                     ButtonState.Released, ButtonState.Released, ButtonState.Released, ButtonState.Released);
-            GetAimRay(mouse, out eye, out dir, out reach);
-        }
-
-        private static void GetAimRay(MouseState mouse, out Vector3 eye, out Vector3 dir, out float reach)
-        {
-            if (DioramaMode)
-            {
-                // Aim from the external diorama camera through the cursor.
-                GetDioramaCamera(Player, out eye, out Vector3 fwd);
-                Vector3 right = Vector3.Normalize(Vector3.Cross(fwd, Vector3.UnitY));
-                float kx = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenWidth * 0.5f);
-                float ky = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenHeight * 0.5f);
-                dir = Vector3.Normalize(
-                    fwd
-                    + right * ((mouse.X - Main.screenWidth * 0.5f) * kx)
-                    - Vector3.UnitY * ((mouse.Y - Main.screenHeight * 0.5f) * ky));
-                reach = 60f;
-            }
-            else if (ThirdPersonMode)
-                ThirdPersonAim(Player, out eye, out dir, out reach);
-            else
-            {
-                eye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
-                dir = new Vector3(
-                    -MathF.Sin(Player.Yaw) * MathF.Cos(Player.Pitch),
-                    MathF.Sin(Player.Pitch),
-                    -MathF.Cos(Player.Yaw) * MathF.Cos(Player.Pitch));
-                reach = 7f;
-            }
+            GetAimRay(out eye, out dir, out reach, mouse.X, mouse.Y);
         }
 
         private static bool IsUiOpen(Player local)
@@ -457,6 +464,7 @@ namespace Terrarium3D
                 {
                     Active3D = false;
                     _skipMouseRecenter = true;
+                    Chest3D.CloseIf3D(local);
                     Minecart3D.Reset();
                     WeaponVfx3D.Reset();
                     MobilityVfx3D.Reset();
@@ -498,6 +506,7 @@ namespace Terrarium3D
                     {
                         Active3D = false;
                         _skipMouseRecenter = true;
+                        Chest3D.CloseIf3D(local);
                         Minecart3D.Reset();
                         AutoBoss2D = true;
                         _announcedBossDead = false;
@@ -648,7 +657,7 @@ namespace Terrarium3D
             if (keyboard.IsKeyDown(Keys.G) && _snapCooldown <= 0f)
             {
                 _snapCooldown = 0.35f;
-                int z = World3D.HomeZ;
+                int z = Player.HomeLayer;
                 int x0 = (int)MathF.Floor(Player.Position.X - Player3D.HalfWidth);
                 int x1 = (int)MathF.Floor(Player.Position.X + Player3D.HalfWidth - 0.0001f);
                 int y0 = (int)MathF.Floor(Player.Position.Y);
@@ -788,7 +797,7 @@ namespace Terrarium3D
             WeaponVfx3D.Update(dt);
             MobilityVfx3D.Update(dt);
 
-            GetAimRay(mouse, out Vector3 eye, out Vector3 dir, out float reach);
+            GetAimRay(out Vector3 eye, out Vector3 dir, out float reach, mouse.X, mouse.Y);
             CurrentTarget = Raycast3D.Cast(eye, dir, reach, out Raycast3D.HitResult hit) ? hit : null;
             if (SandboxHooks.SmartCursorActive && !DioramaMode && local.HeldItem != null && local.HeldItem.pick > 0)
                 ApplySmartCursor(local, eye);
@@ -861,7 +870,9 @@ namespace Terrarium3D
                     PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
                 }
                 else if (local.HeldItem != null && local.HeldItem.pick > 0
-                    && Crafting3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine))
+                    && (Crafting3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)
+                        || Chest3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)
+                        || Door3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)))
                 {
                     _mineCooldown = Math.Clamp(local.HeldItem.useTime / 60f, 0.12f, 0.35f);
                     PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
@@ -880,14 +891,14 @@ namespace Terrarium3D
                 {
                     UpdateMiningProgress(local, orbHit, dir);
                 }
-                else if (local.HeldItem?.hammer > 0 && Player.CurrentLayer == World3D.HomeZ + 1 && dir.Z > 0f)
+                else if (local.HeldItem?.hammer > 0 && Player.CurrentLayer == Player.HomeLayer + 1 && dir.Z > 0f)
                 {
                     // Reach across the corridor depth, limiting aim in the Terraria plane.
                     Vector3 offset = dir * ((Renderer3D.WallZ - eye.Z) / dir.Z);
                     int tx = (int)MathF.Floor(eye.X + offset.X);
                     int ty = (int)MathF.Floor(-eye.Y - offset.Y);
                     if (offset.X * offset.X + offset.Y * offset.Y <= 49f
-                        && World3D.InBounds(tx, ty, World3D.HomeZ) && Main.tile[tx, ty].WallType != WallID.None
+                        && World3D.InBounds(tx, ty, 0) && Main.tile[tx, ty].WallType != WallID.None
                         && !Raycast3D.Cast(eye, dir, offset.Length(), out _))
                     {
                         World3D.EditTiles(tx, ty, () => WorldGen.KillWall(tx, ty));
@@ -905,7 +916,7 @@ namespace Terrarium3D
                 for (float t = 1f; t <= 5f && !lookingAtTrack; t += 0.5f)
                 {
                     Vector3 point = eye + dir * t;
-                    lookingAtTrack = MathF.Abs(point.Z - World3D.HomeZ - 0.5f) <= 1f
+                    lookingAtTrack = MathF.Abs(point.Z - World3D.HomeZAt(new Vector2(point.X, -point.Y) * 16f)) <= 1f
                         && Minecart3D.HasTrackAt((int)MathF.Floor(point.X), (int)MathF.Floor(-point.Y));
                 }
                 if ((!holdingPlaceable || lookingAtTrack) && Minecart3D.TryMountNear(Player, eye, dir))
@@ -952,21 +963,28 @@ namespace Terrarium3D
             {
                 Raycast3D.HitResult h = CurrentTarget.Value;
                 ushort tileType = 0;
-                bool interactive = h.Z == World3D.HomeZ && World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out tileType)
-                    && (tileType == TileID.ClosedDoor || tileType == TileID.OpenDoor
-                        || tileType == TileID.Containers || tileType == TileID.Containers2);
+                bool interactive = World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out tileType)
+                    && (Door3D.IsDoorTile(tileType)
+                        || (h.Z == World3D.HomeOf(h.Tx, h.Ty) && (tileType == TileID.Containers || tileType == TileID.Containers2)));
 
                 if (interactive)
                 {
-                    if (tileType == TileID.ClosedDoor)
+                    if (h.Z != World3D.HomeOf(h.Tx, h.Ty) && Door3D.IsDoorTile(tileType))
+                        Door3D.Toggle(h.Tx, h.Ty, h.Z, dir.X >= 0f ? 1 : -1);
+                    else if (tileType == TileID.ClosedDoor)
                         World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.OpenDoor(h.Tx, h.Ty, 1));
                     else if (tileType == TileID.OpenDoor)
                         World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.CloseDoor(h.Tx, h.Ty));
+                    else if (tileType is TileID.TallGateClosed or TileID.TallGateOpen)
+                        World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.ShiftTallGate(h.Tx, h.Ty, tileType == TileID.TallGateOpen));
                     else
                     {
                         int chestIndex = Chest.FindChest(h.Tx, h.Ty);
                         if (chestIndex >= 0)
+                        {
+                            Chest3D.BeforeOpenVanilla(local);
                             local.OpenChest(h.Tx, h.Ty, chestIndex);
+                        }
                     }
                     _placeCooldown = 0.25f;
                 }
@@ -1233,7 +1251,7 @@ namespace Terrarium3D
                     if (!string.IsNullOrWhiteSpace(raw))
                         tileName = raw.Trim();
                 }
-                string label = h.Z == World3D.HomeZ ? $"{tileName} (Meio)" : tileName;
+                string label = h.Z == World3D.Home(h.Tx, h.Ty) ? $"{tileName} (Meio)" : tileName;
                 Vector2 labelSize = font.MeasureString(label);
                 Vector2 labelPos = center + new Vector2(-labelSize.X * 0.5f, 18f);
                 spriteBatch.DrawString(font, label, labelPos + new Vector2(1f, 1f), Color.Black, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
@@ -1262,7 +1280,7 @@ namespace Terrarium3D
             spriteBatch.DrawString(font, status, statusPos, Color.White, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
 
             // Highlight the middle layer in the status bar.
-            if (Player.CurrentLayer == World3D.HomeZ + 1)
+            if (Player.CurrentLayer == Player.HomeLayer + 1)
             {
                 Vector2 statusSize = font.MeasureString(status);
                 Vector2 meioPos = statusPos + new Vector2(statusSize.X, 0f);
@@ -1431,7 +1449,7 @@ namespace Terrarium3D
                 if (!npc.active || npc.friendly || npc.lifeMax <= 5 || npc.dontTakeDamage)
                     continue;
 
-                Vector3 to = new Vector3(npc.Center.X / 16f, -npc.Center.Y / 16f, World3D.HomeZ) - eye;
+                Vector3 to = new Vector3(npc.Center.X / 16f, -npc.Center.Y / 16f, Enemy3D.GetZ(npc)) - eye;
                 float dist = to.Length();
                 if (dist > bestDist || dist < 0.001f)
                     continue;
@@ -1467,8 +1485,8 @@ namespace Terrarium3D
                     if (ty < 0 || ty >= Main.maxTilesY)
                         continue;
                     Tile t = Main.tile[tx, ty];
-                    if (!t.HasTile || t.TileType is not (TileID.Containers or TileID.Containers2
-                        or TileID.ClosedDoor or TileID.OpenDoor))
+                    if (!t.HasTile || (t.TileType is not (TileID.Containers or TileID.Containers2
+                        or TileID.ClosedDoor or TileID.OpenDoor) && !Interact3D.IsRightClickProp(t.TileType)))
                         continue;
                     Vector3 pos = new(tx + 0.5f, -(ty + 0.5f), World3D.GetPropZ(tx, ty, t.TileType));
                     Vector3 to = pos - eye;
@@ -1487,8 +1505,27 @@ namespace Terrarium3D
                     }
                 }
             }
+            bool has3DChest = Chest3D.TryFindClosestInCone(eye, dirNorm, bestDist, out Chest3D.StoredChest best3D, out float dist3D);
+            float limitProp = has3DChest ? dist3D : bestDist;
+            bool has3DProp = Interact3D.TryFindClosestOffHome(eye, dirNorm, limitProp,
+                out Interact3D.Target prop3D, out float distProp);
+            float limitDoor = has3DProp ? distProp : limitProp;
+            bool has3DDoor = Door3D.TryFindClosestInCone(eye, dirNorm, limitDoor,
+                out Door3D.DoorRecord door3D, out float distDoor);
+            if (has3DDoor && (!found || distDoor < bestDist)
+                && (!has3DChest || distDoor < dist3D)
+                && (!has3DProp || distDoor < distProp))
+                return Door3D.Toggle(door3D.Tx, door3D.TopY, door3D.Z, dirNorm.X >= 0f ? 1 : -1);
+            if (has3DProp && (!found || distProp < bestDist) && (!has3DChest || distProp < dist3D))
+                return Interact3D.UseOffHome(local, prop3D);
+            if (has3DChest && (!found || dist3D < bestDist))
+                return Chest3D.OpenOrToggle(local, best3D);
+
             if (!found)
                 return false;
+
+            if (Interact3D.IsRightClickProp(bestType))
+                return Interact3D.UseHome(local, bestTx, bestTy);
 
             if (bestType == TileID.ClosedDoor)
             {
@@ -1508,6 +1545,7 @@ namespace Terrarium3D
             int chestIdx = Chest.FindChest(cx, cy);
             if (chestIdx < 0)
                 return false;
+            Chest3D.BeforeOpenVanilla(local);
             local.OpenChest(cx, cy, chestIdx);
             Main.playerInventory = true;
             return true;

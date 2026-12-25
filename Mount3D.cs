@@ -454,13 +454,15 @@ public static partial class Mount3D
     // Drill Containment Unit
     // ------------------------------------------------------------------
 
-    private const int HitsPerTick = 2;       // Mount.amountOfBeamsAtOnce with a one-tick cooldown
+    private const int BeamsPerTick = 2;      // Mount.amountOfBeamsAtOnce with a one-tick cooldown
+    // A step forward clears a disc of 13 blocks here, 4 in a row in 2D: more hits, so the drill advances as fast.
+    private const int HitsPerTick = 7;
     private const float BlockReach = 14f, BlockOvershoot = 2f, BlockRadius = 65.6f / 32f;
     private const float WallOvershoot = 3f, WallRadius = 97.6f / 32f;
 
     private static readonly Dictionary<(int X, int Y, int Z), int> VoxelDamage = new();
     private static readonly List<(float Key, int X, int Y, int Z)> Candidates = new(512);
-    private static readonly Vector3[] Beams = new Vector3[HitsPerTick * 2];
+    private static readonly Vector3[] Beams = new Vector3[BeamsPerTick * 2];
     private static int _beamCount;
     private static Vector3 _aim = Vector3.UnitX;
     private static Vector3 _target;      // where the drill's ray meets the crosshair's
@@ -556,7 +558,8 @@ public static partial class Mount3D
                 continue;
             }
             HitBlock(local, tx, ty, z, type, kind);
-            AddBeam(center, new Vector3(tx + 0.5f, -(ty + 0.5f), z + 0.5f));
+            if (hits < BeamsPerTick)
+                AddBeam(center, new Vector3(tx + 0.5f, -(ty + 0.5f), z + 0.5f));
             if (++hits == HitsPerTick)
                 break;
         }
@@ -715,7 +718,7 @@ public static partial class Mount3D
             if (!local.noBuilding)
                 World3D.EditTiles(tx, ty, () => WorldGen.KillWall(tx, ty));
             AddBeam(center, new Vector3(tx + 0.5f, -(ty + 0.5f), Renderer3D.WallZ));
-            if (++hits == HitsPerTick)
+            if (++hits == BeamsPerTick)
                 break;
         }
     }

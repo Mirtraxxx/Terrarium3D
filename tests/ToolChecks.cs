@@ -346,6 +346,16 @@ public static class ToolChecks
         Checks.Assert(MathF.Abs(cdBase - 15f / 60f) < 0.005f, $"base pick cooldown was {cdBase:F3}s, expected 0.250s");
         Checks.Assert(cdFast < 0.08f, $"pickSpeed=0.25 cooldown was {cdFast:F3}s, expected ~0.050s");
 
+        // A swing lasts exactly its ticks, and the setting makes it that much shorter.
+        for (int ticks = 1; ticks <= 40; ticks++)
+        {
+            int took = 0;
+            for (float left = ticks / 60f; left > 0f; took++)
+                left = TerrariumSystem.CoolDown(left, 1f / 60f);
+            Checks.Assert(took == ticks, $"a swing of {ticks} ticks took {took}");
+        }
+        Checks.Assert(MathF.Abs(Building3D.MineCooldown(cdBase, 2) - cdBase / 2f) < 1e-5f, "the setting does not speed up mining");
+
         // Drill (channel=true) uses useTime directly, unaffected by pickSpeed
         PlaceAt(154, 148, World3D.HomeZ, TileID.LihzahrdBrick);
         p.inventory[0] = laserDrill;

@@ -77,6 +77,11 @@ public class TerrariumConfig : ModConfig
     [Slider]
     public int PlaceSpeed { get; set; } = 2;
 
+    [DefaultValue(2)]
+    [Range(1, 3)]
+    [Slider]
+    public int MineSpeed { get; set; } = 2;
+
     [DefaultValue(CaveWidth.Larga)]
     public CaveWidth CaveWidth { get; set; } = CaveWidth.Larga;
 

@@ -211,6 +211,11 @@ Configs: {
 			Label: Building Speed
 			Tooltip: How many times faster blocks and platforms go down while you hold the button. Back to normal speed while a boss is alive and for 5 seconds after you hit or get hit by an enemy. Changes right away, no reload.
 		}
+
+		MineSpeed: {
+			Label: Mining Speed
+			Tooltip: How many times faster pickaxes and hand drills dig, since a tunnel in 3D has about twice the blocks. 1 is the original speed. Changes right away, no reload.
+		}
 	}
 
 	CameraMode: {

@@ -801,7 +801,7 @@ namespace Terrarium3D
                     12, _torchLightScratch);
             }
 
-            _mineCooldown -= dt;
+            _mineCooldown = CoolDown(_mineCooldown, dt);
             if (mouse.LeftButton != ButtonState.Pressed)
             {
                 _poundRelease = true;
@@ -818,7 +818,7 @@ namespace Terrarium3D
                 _mineIdle = 0f;
             if (SandboxHooks.TreeShakeTimer > 0f)
                 SandboxHooks.TreeShakeTimer = MathF.Max(0f, SandboxHooks.TreeShakeTimer - dt);
-            _placeCooldown -= dt;
+            _placeCooldown = CoolDown(_placeCooldown, dt);
             _rightPress.Track(mouse.RightButton == ButtonState.Pressed);
             UpdateHeldMotion(dt, local.HeldItem, mouse.LeftButton == ButtonState.Pressed && !Mount3D.BlocksItems, lookDelta);
             _torchCooldown -= dt;
@@ -1607,6 +1607,9 @@ namespace Terrarium3D
             return MathF.Max(2f, baseReach + boost + extra);
         }
 
+        // Rounding leaves a crumb above zero after the last tick of most swings, which would cost one tick more.
+        internal static float CoolDown(float left, float dt) => left - dt < 1e-4f ? 0f : left - dt;
+
         // Vanilla swing interval in seconds. Non-channel pickaxes scale with pickSpeed; drills use useTime directly.
         internal static float ToolCooldown(Player local, Item held, bool usePickSpeed, float extraMultiplier = 1f)
         {
@@ -1929,6 +1932,8 @@ namespace Terrarium3D
 
             bool hammerTile = targetType < Main.tileHammer.Length && Main.tileHammer[targetType];
             _mineCooldown = ToolCooldown(local, held, usePickSpeed: !hammerTile);
+            if (!hammerTile && held is { pick: > 0 })
+                _mineCooldown = Building3D.MineCooldown(_mineCooldown, TerrariumConfig.Instance?.MineSpeed ?? 1);
             if (!_hasMineTarget || _mineTx != h.Tx || _mineTy != h.Ty || _mineZ != h.Z)
             {
                 _hasMineTarget = true;
@@ -1953,7 +1958,7 @@ namespace Terrarium3D
                 return;
             }
 
-            PlayerBillboard3D.Use(held, aim, _mineCooldown);
+            PlayerBillboard3D.Use(held, aim, MathF.Max(_mineCooldown, 0.12f)); // an arm that still reads as a swing
             bool hurtAltar = false;
             bool axeTile = targetType < Main.tileAxe.Length && Main.tileAxe[targetType];
             int damage = axeTile ? SafeCanKillTile(h.Tx, h.Ty, targetType, isSpecial) ? (int)((held?.axe ?? 0) * 1.2f) : 0

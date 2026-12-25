@@ -31,6 +31,9 @@ public static class Building3D
     }
 
     internal static float Cooldown(float seconds, int times) => InCombat ? seconds : seconds / Math.Max(1, times);
+
+    // Mining helps no fight, so it keeps its speed in one.
+    internal static float MineCooldown(float seconds, int times) => MathF.Max(1f / 60f, seconds / Math.Max(1, times));
 }
 
 public sealed class Building3DPlayer : ModPlayer

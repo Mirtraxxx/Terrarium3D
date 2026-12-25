@@ -614,14 +614,23 @@ public static class PlayerMechanicsChecks
         Checks.Assert(!Main.SceneMetrics.HasCampfire, "unlit off-layer campfire still granted buff");
         Checks.Assert(Main.SceneMetrics.WaterCandleCount == 0, "switched-off off-layer water candle still counted");
 
-        // Save/load preserves unlit state.
+        // Save/load preserves unlit state across tModLoader's world load sequence
+        // (ClearWorld -> OnWorldLoad -> LoadWorldData -> PostWorldLoad), and OnWorldLoad
+        // itself must not wipe already-restored saved state.
         var hazSys = new Hazards3D();
         var tag = new Terraria.ModLoader.IO.TagCompound();
         hazSys.SaveWorldData(tag);
+        hazSys.ClearWorld();
+        hazSys.OnWorldLoad();
         hazSys.LoadWorldData(tag);
+        hazSys.PostWorldLoad();
         Scan(p);
         Checks.Assert(!Main.SceneMetrics.HasCampfire && Main.SceneMetrics.WaterCandleCount == 0,
-            "unlit off-layer campfire/candle lost state across save/load");
+            "unlit off-layer campfire/candle lost state across ClearWorld -> OnWorldLoad -> LoadWorldData -> PostWorldLoad");
+        hazSys.OnWorldLoad();
+        Scan(p);
+        Checks.Assert(!Main.SceneMetrics.HasCampfire && Main.SceneMetrics.WaterCandleCount == 0,
+            "OnWorldLoad wiped saved unlit off-layer campfire/candle state");
 
         // Relight via right-click: buffs return.
         Checks.Assert(RightClickOffHome(156, FloorY - 1, offLayer),

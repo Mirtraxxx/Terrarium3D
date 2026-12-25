@@ -710,6 +710,7 @@ namespace Terrarium3D
                 Mount3D.Draw(gd, _effect.View, _effect.Projection, player, !thirdPerson && !diorama, diorama,
                     _effect.FogStart, _effect.FogEnd, _effect.FogColor);
                 Grapple3D.Draw(gd, _effect.View, _effect.Projection, player, PropFloor, fogStart, fogEnd, fogVec, _underground);
+                AreaBuffVfx3D.Draw(gd, _effect.View, _effect.Projection, player, eye, forward, Main.LocalPlayer);
 
                 // See-through, so after everything solid that may hang or walk behind them.
                 int cutoff = _propEffect.ReferenceAlpha;
@@ -1272,6 +1273,7 @@ namespace Terrarium3D
             _webTexture = null;
             GrassTops.Dispose();
             PropModels.Dispose();
+            AreaBuffVfx3D.Dispose();
             Enemy3D.DisposeModels();
             Enemy3D.DisposeHeadLights();
             Enemy3D.DisposeMoonLord();

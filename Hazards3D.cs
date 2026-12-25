@@ -53,7 +53,7 @@ public sealed class Hazards3D : ModSystem
     }
 
     public override void ClearWorld() => Reset();
-    public override void OnWorldLoad() => Reset();
+    public override void OnWorldLoad() => ClearRuntimeState();
     public override void OnWorldUnload() => Reset();
 
     public override void SaveWorldData(TagCompound tag)
@@ -86,7 +86,7 @@ public sealed class Hazards3D : ModSystem
             UnlitOffHomeProps.Add((data[i], data[i + 1], data[i + 2]));
     }
 
-    internal static void Reset()
+    private static void ClearRuntimeState()
     {
         _inLocalUpdate = false;
         _localPlayer = null;
@@ -95,6 +95,12 @@ public sealed class Hazards3D : ModSystem
         _breathHandledPlayer = null;
         Sticky = -1;
         _buffVersion = -1;
+        AreaBuffVfx3D.InvalidateCache();
+    }
+
+    internal static void Reset()
+    {
+        ClearRuntimeState();
         UnlitOffHomeProps.Clear();
     }
 

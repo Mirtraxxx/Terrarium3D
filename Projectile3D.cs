@@ -50,7 +50,7 @@ public static class Projectile3D
     private static bool In3D
         => TerrariumSystem.Active3D && !Main.gameMenu && Main.netMode == NetmodeID.SinglePlayer;
 
-    private static float HomeZ => World3D.HomeZ + 0.5f;
+    private static float HomeZ(Projectile p) => World3D.HomeZAt(p.Center);
 
     // Hooks belong to Grapple3D. A bobber looks for water on the vanilla slice, so it stays there.
     private static bool Untouched(Projectile p)
@@ -65,7 +65,7 @@ public static class Projectile3D
     public static float GetZ(Projectile p)
     {
         if (!Owns(p))
-            return HomeZ;
+            return HomeZ(p);
         return States[p.whoAmI].Set ? States[p.whoAmI].Z : Default(p).Z;
     }
 
@@ -73,7 +73,7 @@ public static class Projectile3D
     internal static float GetVz(Projectile p) => Owns(p) && States[p.whoAmI].Set ? States[p.whoAmI].Vz : 0f;
 
     private static State Default(Projectile p)
-        => new() { Set = true, Z = Friendly(p) ? TerrariumSystem.Player.Position.Z : HomeZ };
+        => new() { Set = true, Z = Friendly(p) ? TerrariumSystem.Player.Position.Z : HomeZ(p) };
 
     // How to draw its sprite on a camera-facing quad: vanilla's rotation and flip,
     // turned so it points along the 3D travel as this camera sees it.
@@ -113,7 +113,7 @@ public static class Projectile3D
         p.whoAmI = slot; // vanilla only sets it on the first update
         if (Untouched(p))
             return;
-        var s = new State { Set = true, Z = HomeZ }; // traps, falling tiles, the world itself
+        var s = new State { Set = true, Z = HomeZ(p) }; // traps, falling tiles, the world itself
         Entity entity = (source as EntitySource_Parent)?.Entity ?? (source as EntitySource_TileInteraction)?.Entity;
         switch (entity)
         {
@@ -399,13 +399,13 @@ public static class Projectile3D
     private static bool OffSlice(out int layer)
     {
         layer = _moving < 0 ? World3D.HomeZ : (int)MathF.Floor(States[_moving].Z);
-        return layer != World3D.HomeZ;
+        return _moving >= 0 && layer != (int)HomeZ(Main.projectile[_moving]);
     }
 
     private static bool OffSlice(Projectile p, out int layer)
     {
         layer = (int)MathF.Floor(GetZ(p));
-        return In3D && layer != World3D.HomeZ;
+        return In3D && layer != (int)HomeZ(p);
     }
 
     // Stops the Z step short of a solid layer; TileCollision then reports a wall,

@@ -52,7 +52,7 @@ internal static class DaylightChecks
 
             var sprite = typeof(Renderer3D).GetMethod("EntityLight", BindingFlags.NonPublic | BindingFlags.Instance);
             Assert(sprite != null, "sprites get no daylight");
-            Color Sprite(int x, int y) => (Color)sprite.Invoke(renderer, new object[] { x, y, 0.35f });
+            Color Sprite(int x, int y) => (Color)sprite.Invoke(renderer, new object[] { x, y, 0.35f, 48f });
             Assert(Sprite(1020, 107).R > 200, "outdoor sprite is dark");
             Assert(Sprite(1074, 107).R <= 90 && Sprite(1035, 117).R <= 90, "sprite indoors has daylight");
 
@@ -93,7 +93,7 @@ internal static class DaylightChecks
 
             var sprite = typeof(Renderer3D).GetMethod("EntityLight", BindingFlags.NonPublic | BindingFlags.Instance);
             Assert(sprite != null, "sprites get no daylight");
-            Color Sprite(int x, int y) => (Color)sprite.Invoke(renderer, new object[] { x, y, 0.35f });
+            Color Sprite(int x, int y) => (Color)sprite.Invoke(renderer, new object[] { x, y, 0.35f, 48f });
             Assert(Sprite(1038, 126).R <= 100 && Sprite(1038, 108).R > 170, "sprite ignores the water above");
         });
     }
@@ -132,7 +132,7 @@ internal static class DaylightChecks
     }
 
     // Day, white sky, and no vanilla light anywhere.
-    private static void Far(Action<Renderer3D, Renderer3D.ChunkView> body)
+    internal static void Far(Action<Renderer3D, Renderer3D.ChunkView> body, int x = 1040, int y = 100)
     {
         var sky = Main.ColorOfTheSkies;
         bool day = Main.dayTime, blood = Main.bloodMoon;
@@ -142,7 +142,7 @@ internal static class DaylightChecks
         {
             Main.dayTime = true; Main.bloodMoon = false; Main.ColorOfTheSkies = Color.White;
             using var renderer = RendererChecks.NewRenderer();
-            var view = RendererChecks.View(1040, 100, false);
+            var view = RendererChecks.View(x, y, false);
             RendererChecks.Settle(renderer, view);
             body(renderer, view);
         }
@@ -150,7 +150,7 @@ internal static class DaylightChecks
     }
 
     // Brightest vertex of the quads centred in the w x h tiles from tx,ty, at any depth.
-    private static Color Brightest(Renderer3D renderer, int tx, float ty, int w, int h, params Layer[] layers)
+    internal static Color Brightest(Renderer3D renderer, int tx, float ty, int w, int h, params Layer[] layers)
     {
         Color best = default;
         int found = 0;
@@ -268,10 +268,11 @@ internal static class DaylightChecks
             RendererChecks.Settle(renderer, view);
 
             // At Old dark with no torch: blocks, hands, entities, and water all stay dark (nothing glows!).
+            int home = World3D.Home(1045, 154);
             Color oldBlock = Brightest(renderer, 1045, 155.5f, 1, 1, Layer.Opaque);
-            var player = new Player3D { Position = new Vector3(1045.5f, -154f, World3D.HomeZ + 0.5f) };
+            var player = new Player3D { Position = new Vector3(1045.5f, -154f, home + 0.5f) };
             Color oldHand = renderer.SampleHandLight(player);
-            Color oldMob = Sprite(renderer, 1045, 154, World3D.HomeZ + 0.5f);
+            Color oldMob = Sprite(renderer, 1045, 154, home + 0.5f);
             Color oldWaterLight = World3D.GetTileLight(1044, 155, CaveLight3D.OldBlockFloor, underground: true);
             Assert(oldBlock.R <= 10 && oldHand.R <= 10 && oldMob.R <= 10 && oldWaterLight.R <= 10,
                 $"something glows in old dark cave: block {oldBlock}, hand {oldHand}, mob {oldMob}, water {oldWaterLight}");
@@ -285,7 +286,7 @@ internal static class DaylightChecks
             Color defWall = Brightest(renderer, 1045, 148, 1, 1, Layer.WallBack, Layer.WallFront);
             Color defProp = Brightest(renderer, 1040, 155, 1, 1, Layer.Prop);
             Color defHand = renderer.SampleHandLight(player);
-            Color defMob = Sprite(renderer, 1045, 154, World3D.HomeZ + 0.5f);
+            Color defMob = Sprite(renderer, 1045, 154, home + 0.5f);
             Color defWater = World3D.GetTileLight(1044, 155, CaveLight3D.OldBlockFloor, underground: true);
             Assert(defBlock.B > oldBlock.B + 25, $"live setting change did not relight blocks: {oldBlock} -> {defBlock}");
             Assert(Math.Abs(defBlock.B - defHand.B) <= 5 && Math.Abs(defBlock.B - defMob.B) <= 5
@@ -294,7 +295,7 @@ internal static class DaylightChecks
             Assert(defWall.B > 25 && defWall.B < defBlock.B, $"wall should sit slightly recessed behind block: wall {defWall}, block {defBlock}");
 
             // Place a 3D torch off HomeZ inside the room and verify reach in X, Y, Z AND agreement of mob/hand/water/blocks!
-            int tz = World3D.HomeZ + 3;
+            int tz = home + 3;
             Assert(World3D.PlaceProp(1045, 155, tz, TileID.Torches), "failed to place 3D torch");
             RendererChecks.Settle(renderer, view);
 
@@ -326,7 +327,8 @@ internal static class DaylightChecks
 
             // Remove the placed torch, then verify a held torch lights chunks and cleans up completely when put away!
             Assert(World3D.MineOverrideProp(1045, 155, tz), "failed to remove 3D torch");
-            var heldView = new Renderer3D.ChunkView(1032, 148, new Vector3(1032.5f, -148f, World3D.HomeZ + 0.5f), true, true, null);
+            int heldHome = World3D.Home(1032, 148);
+            var heldView = new Renderer3D.ChunkView(1032, 148, new Vector3(1032.5f, -148f, heldHome + 0.5f), true, true, null);
             RendererChecks.Settle(renderer, heldView);
             Color withHeld = Brightest(renderer, 1032, 155.5f, 1, 1, Layer.Opaque);
             RendererChecks.Settle(renderer, heldView with { HoldingLight = false });

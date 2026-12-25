@@ -70,11 +70,19 @@ public class TerrariumConfig : ModConfig
     [Increment(0.1f)]
     public float CaveBrightness { get; set; } = CaveLight3D.DefaultCaveBrightness;
 
+    [DefaultValue(LandShape.Round)]
+    public LandShape LandShape { get; set; } = LandShape.Round;
+
     public override void OnChanged()
     {
         CaveDepth3D.SetWidth(CaveWidth);
         CaveLight3D.Apply(TorchStrength, CaveBrightness);
+        Relief3D.SetShape(LandShape);
     }
+
+    // Read while a world is generated; existing worlds keep their caves.
+    [DefaultValue(CaveHeight.Double)]
+    public CaveHeight CaveHeight { get; set; } = CaveHeight.Double;
 
     [DefaultValue(WeaponVfxStyle.AstraCreative3D)]
     public WeaponVfxStyle WeaponVfxMode { get; set; } = WeaponVfxStyle.AstraCreative3D;

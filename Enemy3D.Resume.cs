@@ -30,7 +30,7 @@ public static partial class Enemy3D
             var place = new Vector2(x * 16f - npc.width / 2f, npc.position.Y);
             if (npc.noTileCollide || !Collision.SolidCollision(place, npc.width, npc.height))
                 npc.position = place;
-            s.Pos.Z = World3D.HomeZ + 0.5f; // where the player comes back, too
+            s.Pos.Z = World3D.HomeZAt(npc.Center); // where the player comes back, too
         }
     }
 

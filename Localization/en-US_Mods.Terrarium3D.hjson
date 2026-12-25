@@ -72,6 +72,7 @@ Mods: {
 }
 
 Keybinds.Toggle3DMode.DisplayName: Toggle3 D Mode
+WorldGen.CaveHeight: Raising cave ceilings
 
 Configs: {
 	TerrariumConfig: {
@@ -182,6 +183,16 @@ Configs: {
 			Tooltip: How readable unlit caves are in the dark (0 = old pitch black). Changes right away, no reload.
 		}
 
+		LandShape: {
+			Label: Hills and Holes
+			Tooltip: Round slopes hills down on every side, makes surface holes, cave mouths and lakes round, and spreads them over the whole depth. Centered keeps them all in the middle. Stretched runs them straight from edge to edge, as before. Changes right away; things you built away from the middle can end up buried or in the air.
+		}
+
+		CaveHeight: {
+			Label: Cave Height (new worlds)
+			Tooltip: Only used when a world is created. 2x and 3x dig taller caves, 2D and 3D alike; your character stays the same size. Normal is the vanilla world. Existing worlds never change.
+		}
+
 		GrassStyle: {
 			Label: Grass Blocks
 			Tooltip: How grass blocks look in 3D. Changes right away, no reload.
@@ -226,21 +237,59 @@ Configs: {
 		}
 	}
 
+	CaveHeight: {
+		Tooltip: ""
+
+		Normal: {
+			Label: Normal
+			Tooltip: ""
+		}
+
+		Double: {
+			Label: 2x
+			Tooltip: ""
+		}
+
+		Triple: {
+			Label: 3x
+			Tooltip: ""
+		}
+	}
+
+	LandShape: {
+		Tooltip: ""
+
+		Stretched: {
+			Label: Stretched (old)
+			Tooltip: ""
+		}
+
+		Round: {
+			Label: Round, spread out
+			Tooltip: ""
+		}
+
+		Centered: {
+			Label: Round, in the middle
+			Tooltip: ""
+		}
+	}
+
 	CaveWidth: {
 		Tooltip: ""
 
 		Today: {
-			Label: "Narrow (old)"
+			Label: Narrow (old)
 			Tooltip: ""
 		}
 
 		Larga: {
-			Label: "Wide"
+			Label: Wide
 			Tooltip: ""
 		}
 
 		Gigante: {
-			Label: "Huge"
+			Label: Huge
 			Tooltip: ""
 		}
 	}
@@ -260,6 +309,11 @@ Configs: {
 
 		Stripes: {
 			Label: Old: stripes on every block
+			Tooltip: ""
+		}
+
+		Wild: {
+			Label: C: wild grass over dirt
 			Tooltip: ""
 		}
 	}

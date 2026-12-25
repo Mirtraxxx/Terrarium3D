@@ -313,7 +313,8 @@ internal static class HorizonGeometry3D
     internal static int Height(Column c, int x, int z, int depth)
     {
         z = Math.Min(z, depth - 1);
-        return c.Ground - (c.Ocean ? World3D.OceanDeltaValue(x, z, depth / 2) : World3D.ValleyRimRaise(depth, x, z));
+        int round = c.Ocean ? -1 : Relief3D.GroundRow(x, z, depth);
+        return round >= 0 ? round : c.Ground - (c.Ocean ? World3D.OceanDeltaValue(x, z, depth / 2) : World3D.ValleyRimRaise(depth, x, z));
     }
 
     internal static Mesh Build(Snapshot s)

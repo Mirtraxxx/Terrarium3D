@@ -906,36 +906,13 @@ namespace Terrarium3D
                     _placeCooldown = 0.35f;
             }
 
-            // Right-click Town NPC talk: closest town NPC within 6.8 blocks
-            // in front of the crosshair (dot > 0.86), before chest/door.
-            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && !Minecart3D.IsRiding && Main.npc != null)
+            // Right-click NPC talk / rescue, before chest/door.
+            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && !Minecart3D.IsRiding
+                && TryInteractNearbyNpc(local, eye, dir))
             {
-                NPC bestNpc = null;
-                float bestDist = float.MaxValue;
-                for (int i = 0; i < Main.npc.Length; i++)
-                {
-                    NPC n = Main.npc[i];
-                    if (!n.active || !n.townNPC)
-                        continue;
-                    Vector3 delta = Enemy3D.GetWorldCenter(n) - eye;
-                    float dist = delta.Length();
-                    if (dist > 6.8f || dist < 0.01f || Vector3.Dot(delta / dist, dir) <= 0.86f)
-                        continue;
-                    if (dist < bestDist)
-                    {
-                        bestDist = dist;
-                        bestNpc = n;
-                    }
-                }
-                if (bestNpc != null)
-                {
-                    local.SetTalkNPC(bestNpc.whoAmI);
-                    Main.npcChatText = bestNpc.GetChat();
-                    Main.playerInventory = false;
-                    SoundEngine.PlaySound(SoundID.MenuOpen);
+                if (local.talkNPC >= 0)
                     _skipMouseRecenter = true;
-                    _placeCooldown = 0.35f;
-                }
+                _placeCooldown = 0.35f;
             }
             if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f
                 && TryInteractNearbyChestOrDoor(local, eye, dir))
@@ -1444,6 +1421,9 @@ namespace Terrarium3D
             }
             return best;
         }
+
+        internal bool TryInteractNearbyNpc(Player local, Vector3 eye, Vector3 dir)
+            => Interact3D.TryInteractNpc(local, eye, dir);
 
         // Chests/doors hugging a room wall sit at World3D.GetPropZ, not on
         // the solid HomeZ raycast, so cone-scan their real 3D positions.

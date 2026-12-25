@@ -2,7 +2,9 @@ using System;
 using System.Reflection;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.Audio;
 using Terraria.ID;
+using Terraria.ModLoader;
 using Terraria.ObjectData;
 
 namespace Terrarium3D;
@@ -161,6 +163,134 @@ public static class Interact3D
                 Chest3D.ClearOpenBank();
         }
         return true;
+    }
+
+    public static bool CanInteractNpc(NPC npc)
+    {
+        if (npc == null || !npc.active)
+            return false;
+        if (npc.type == NPCID.BoundTownSlimeOld)
+            return true;
+        bool defaultCanChat = npc.townNPC
+            || npc.type is NPCID.BoundGoblin or NPCID.BoundWizard or NPCID.BoundMechanic
+                or NPCID.WebbedStylist or NPCID.SleepingAngler or NPCID.BartenderUnconscious
+                or NPCID.SkeletonMerchant or NPCID.GolferRescue;
+        return ModLoader.Mods.Length > 0
+            ? NPCLoader.CanChat(npc).GetValueOrDefault(defaultCanChat)
+            : defaultCanChat;
+    }
+
+    public static bool TryInteractNpc(Player local, Vector3 eye, Vector3 dir)
+    {
+        if (local == null || local.dead || Main.npc == null || dir.LengthSquared() < 1e-6f)
+            return false;
+        if (local.ownedProjectileCounts[651] > 0)
+            return false;
+
+        Vector3 dirNorm = Vector3.Normalize(dir);
+        NPC bestNpc = null;
+        float bestDist = float.MaxValue;
+        for (int i = 0; i < Main.npc.Length; i++)
+        {
+            NPC n = Main.npc[i];
+            if (!CanInteractNpc(n))
+                continue;
+            Vector3 delta = Enemy3D.GetWorldCenter(n) - eye;
+            float dist = delta.Length();
+            if (dist > 6.8f || dist < 0.01f || Vector3.Dot(delta / dist, dirNorm) <= 0.86f)
+                continue;
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                bestNpc = n;
+            }
+        }
+        if (bestNpc == null)
+            return false;
+
+        if (bestNpc.type == NPCID.BoundTownSlimeOld)
+        {
+            if (TryConsumeGoldenKey(local))
+            {
+                Recipe.FindRecipes();
+                NPC.TransformElderSlime(bestNpc.whoAmI);
+                try { SoundEngine.PlaySound(SoundID.Unlock); } catch { }
+            }
+            return true;
+        }
+
+        Main.CancelHairWindow();
+        Main.SetNPCShopIndex(0);
+        Main.InGuideCraftMenu = false;
+        local.dropItemCheck();
+        Main.npcChatCornerItem = 0;
+        local.sign = -1;
+        Main.editSign = false;
+        Chest3D.BeforeOpenVanilla(local);
+        local.chest = -1;
+        Main.playerInventory = false;
+        local.SetTalkNPC(bestNpc.whoAmI);
+        Main.npcChatText = bestNpc.GetChat();
+        RescueBoundNpcIfNeeded(bestNpc, local.whoAmI);
+        Recipe.FindRecipes();
+        try { SoundEngine.PlaySound(SoundID.MenuOpen); } catch { }
+        return true;
+    }
+
+    private static bool TryConsumeGoldenKey(Player player)
+    {
+        for (int i = 0; i < 58; i++)
+        {
+            Item item = player.inventory[i];
+            if (item != null && item.type == ItemID.GoldenKey && item.stack > 0)
+            {
+                if (--item.stack <= 0)
+                    item.TurnToAir();
+                return true;
+            }
+        }
+        if (player.useVoidBag() && player.bank4?.item != null)
+        {
+            for (int i = 0; i < player.bank4.item.Length; i++)
+            {
+                Item item = player.bank4.item[i];
+                if (item != null && item.type == ItemID.GoldenKey && item.stack > 0)
+                {
+                    if (--item.stack <= 0)
+                        item.TurnToAir();
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void RescueBoundNpcIfNeeded(NPC npc, int playerIndex)
+    {
+        int rescued = npc.type switch
+        {
+            NPCID.BoundGoblin => NPCID.GoblinTinkerer,
+            NPCID.BoundWizard => NPCID.Wizard,
+            NPCID.BoundMechanic => NPCID.Mechanic,
+            NPCID.WebbedStylist => NPCID.Stylist,
+            NPCID.SleepingAngler => NPCID.Angler,
+            NPCID.BartenderUnconscious => NPCID.DD2Bartender,
+            NPCID.GolferRescue => NPCID.Golfer,
+            _ => -1
+        };
+        if (rescued < 0)
+            return;
+        npc.AI_000_TransformBoundNPC(playerIndex, rescued);
+        switch (rescued)
+        {
+            case NPCID.GoblinTinkerer: NPC.savedGoblin = true; break;
+            case NPCID.Wizard: NPC.savedWizard = true; break;
+            case NPCID.Mechanic: NPC.savedMech = true; break;
+            case NPCID.Stylist: NPC.savedStylist = true; break;
+            case NPCID.Angler: NPC.savedAngler = true; break;
+            case NPCID.DD2Bartender: NPC.savedBartender = true; break;
+            case NPCID.Golfer: NPC.savedGolfer = true; break;
+        }
     }
 
     private static void InvokeVanilla(Player player, int tx, int ty)

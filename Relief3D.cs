@@ -145,8 +145,9 @@ internal static class Relief3D
     // The 2D map says nothing about the depth of what it shows, so its slice winds through the
     // land: one hill lies near the front glass, the next hole near the back.
     internal static int Drift(int tx, int ty, int depth, int surface)
-        => Shape != LandShape.Round || depth < 60 || ty >= surface - Widen || tx < 0 || tx >= Main.maxTilesX ? 0
-            : Drift(Current(depth, surface), tx, ty);
+        => Shape != LandShape.Round || depth < 60 || tx < 0 || tx >= Main.maxTilesX ? 0
+            : ty < surface - Widen ? Drift(Current(depth, surface), tx, ty)
+            : CrimsonVeins3D.Drift(tx, ty, depth, surface);
 
     private static int Drift(Plan p, int tx, int ty)
     {

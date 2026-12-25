@@ -6,26 +6,29 @@ using Terraria.ID;
 
 namespace Terrarium3D;
 
-// Shapes the underground Crimson into organic 3D veins instead of straight
-// corridors stretched from glass to glass:
-//   - the entrance tunnel and every finger tunnel are round tubes that wind
-//     through the depth around the 2D slice;
-//   - the central cavern becomes a large round chamber slightly off-center;
-//   - each Crimson Heart sits inside a round bulbous chamber;
-//   - a bumpy crimstone rind a few blocks thick wraps every tube and chamber,
-//     with ordinary rock (stone / dirt) beyond.
-// Home and Home +/- 1 stay 100% faithful to the 2D map. Other caves, dungeon
-// bricks, constructed rooms, ores and living trees are left untouched.
+// Shapes the underground Crimson into organic 3D veins that wind far across the
+// depth between the two glass walls:
+//   - each Crimson computes a smooth 1-Lipschitz Drift(tx, ty) field used by
+//     Relief3D.Drift / World3D.Home so the whole tunnel, its blocks, hearts,
+//     altars, stalactites, pots and water move together toward different glasses;
+//   - Drift fades cleanly to 0 before the surface rule's drift, before the
+//     underworld, with distance from the Crimson, and around hives, dungeon,
+//     living trees, houses and the temple;
+//   - every tube and heart chamber wraps organically around its local Home layer
+//     with a bumpy crimstone rind that fades unevenly over ~40 rows into the
+//     surface land (no flat horizontal cut line, no dirt collar in the mouth).
 // Built once per world from Natural3D (never live edits), O(1) lookup per voxel.
 internal static class CrimsonVeins3D
 {
     internal const int NoClaim = -2, Air = -1;
 
     private const int Strip = 32;
-    private const int Pad = 18;           // margin around each Crimson for lining and rock fade
+    private const int Pad = 20;           // margin around each Crimson for lining and rock fade
+    private const int DriftPad = 48;      // margin beyond the Crimson where Drift fades back to 0
     private const int MinCavityAir = 180; // smallest heartless CrimstoneUnsafe component to shape
     private const int Lining = 5;         // base crimstone shell thickness around tubes/chambers
     private const int GlassMargin = 4;    // vein air never gets closer than this to z = 0 / depth - 1
+    private const int BlendReach = 42;    // rows above surface where Crimson throat/blend begins
 
     private const byte FlagCavity = 1;    // natural air (or non-solid) inside wall 83
     private const byte FlagHeartPod = 2;  // crimstone right around a heart opened off Home
@@ -33,19 +36,24 @@ internal static class CrimsonVeins3D
 
     private sealed class Region
     {
-        public Rectangle Box;
-        public byte[] Flags;
+        public Rectangle Box;             // voxel-shaping box
+        public Rectangle DriftBox;        // larger box where Home drifts smoothly to/from 0
+        public sbyte[] Drift;             // per (tx, ty) in DriftBox: offset from depth / 2
+        public byte[] Flags;              // per (tx, ty) in Box
         public byte[] AirLo, AirHi;       // open z interval [lo..hi], empty when lo > hi
         public byte[] SkinLo, SkinHi;     // crimstone rind z interval [lo..hi], empty when lo > hi
         public ushort[] Host;             // ordinary rock type outside the rind
+        public int Seed;
         public Vector2 Mid;               // center of the big central chamber
         public float MidR;
         public List<Vector2> Hearts = new();
     }
 
     private static int _version = -1, _depth, _surface, _underworld;
+    private static LandShape _shape;
     private static readonly object Gate = new();
     private static Dictionary<int, Region[]> _strips;
+    private static Dictionary<int, Region[]> _driftStrips;
     private static List<Region> _regions;
 
     internal static void Reset()
@@ -54,14 +62,39 @@ internal static class CrimsonVeins3D
         {
             _version = -1;
             _strips = null;
+            _driftStrips = null;
             _regions = null;
         }
+    }
+
+    // Offset from depth / 2 for World3D.Home(tx, ty) below the surface rule's drift.
+    internal static int Drift(int tx, int ty, int depth, int surface)
+    {
+        if (depth < 60 || Relief3D.Shape != LandShape.Round || ty < surface - Relief3D.Widen)
+            return 0;
+        int underworld = World3D.UnderworldY;
+        if (ty >= underworld - 24)
+            return 0;
+        Ensure(depth, surface, underworld);
+        Dictionary<int, Region[]> dStrips = _driftStrips;
+        if (dStrips == null || !dStrips.TryGetValue(tx / Strip, out Region[] list))
+            return 0;
+        for (int r = 0; r < list.Length; r++)
+        {
+            Region reg = list[r];
+            if (!reg.DriftBox.Contains(tx, ty))
+                continue;
+            int d = reg.Drift[(ty - reg.DriftBox.Y) * reg.DriftBox.Width + (tx - reg.DriftBox.X)];
+            if (d != 0)
+                return d;
+        }
+        return 0;
     }
 
     // What the underground Crimson has at (tx, ty, z): a tile type, Air, or NoClaim.
     internal static int At(int tx, int ty, int z, int depth, int surface, int home)
     {
-        if (depth < 60 || Relief3D.Shape == LandShape.Stretched || ty < surface + 2)
+        if (depth < 60 || Relief3D.Shape == LandShape.Stretched || ty < surface - BlendReach)
             return NoClaim;
         if (z == home)
             return NoClaim;
@@ -88,19 +121,41 @@ internal static class CrimsonVeins3D
                 return NoClaim;
 
             bool solid = IsSolid(t);
+            // Wavy uneven transition between full-depth surface land and the underground rind.
+            // Eliminates the flat horizontal line at surface + 2 and softens the mouth collar.
+            int seamY = surface + 2 + (int)MathF.Round(
+                Noise(tx * 0.04f, 0f, reg.Seed + 211) * 14f +
+                Noise(tx * 0.12f, 0f, reg.Seed + 223) * 5f);
+            float blend = Smooth(Math.Clamp((ty - (seamY - 20)) / 42f, 0f, 1f));
+            bool inSurfaceBand = ty < surface + 2;
+
+            // Compute blended crimstone rind around this column's opening.
+            int sLo = reg.SkinLo[i], sHi = reg.SkinHi[i];
+            if (sLo <= sHi && blend < 1f)
+            {
+                float expand = (1f - blend) * (depth * 0.55f)
+                    + (1f - blend) * Noise(tx * 0.09f, ty * 0.09f, reg.Seed + 241) * 10f;
+                int ex = Math.Max(0, (int)MathF.Round(expand));
+                sLo = Math.Max(0, sLo - ex);
+                sHi = Math.Min(depth - 1, sHi + ex);
+            }
+
             if ((f & FlagCavity) != 0)
             {
+                // Above surface + 2, let Relief3D shape the mouth air, only keeping crimstone walls.
+                if (inSurfaceBand)
+                    return NoClaim;
                 if (z >= reg.AirLo[i] && z <= reg.AirHi[i])
                     return Air;
-                if (z >= reg.SkinLo[i] && z <= reg.SkinHi[i])
+                if (z >= sLo && z <= sHi)
                     return TileID.Crimstone;
                 return reg.Host[i];
             }
-            if ((f & FlagHeartPod) != 0)
+            if ((f & FlagHeartPod) != 0 && !inSurfaceBand)
             {
                 if (z >= reg.AirLo[i] && z <= reg.AirHi[i])
                     return Air;
-                if (z >= reg.SkinLo[i] && z <= reg.SkinHi[i])
+                if (z >= sLo && z <= sHi)
                     return TileID.Crimstone;
                 if (t.HasTile && t.TileType == TileID.Crimstone)
                     return reg.Host[i];
@@ -109,9 +164,28 @@ internal static class CrimsonVeins3D
             // Non-Crimson caves crossing the Crimson stay completely as they are.
             if (!solid)
                 return NoClaim;
+            // Inside the upper mouth throat (above surface + 2), paint bare dirt walls beside
+            // the Crimson shaft as crimstone so there is no brown dirt collar inside the throat.
+            if (inSurfaceBand)
+            {
+                if (t.TileType is TileID.Dirt or TileID.Stone or TileID.ClayBlock
+                    && sLo <= sHi && z >= reg.SkinLo[i] && z <= reg.SkinHi[i]
+                    && NearCavity(reg, tx, ty, 3) && ty > Natural3D.GroundTop(tx) + 2)
+                    return TileID.Crimstone;
+                if (blend <= 0f)
+                    return NoClaim;
+                if (t.TileType == TileID.Crimstone)
+                {
+                    if (z >= sLo && z <= sHi)
+                        return TileID.Crimstone;
+                    if ((f & FlagRim) != 0)
+                        return reg.Host[i];
+                }
+                return NoClaim;
+            }
             if (t.TileType == TileID.Crimstone)
             {
-                if (z >= reg.SkinLo[i] && z <= reg.SkinHi[i])
+                if (z >= sLo && z <= sHi)
                     return TileID.Crimstone;
                 if ((f & FlagRim) != 0)
                     return reg.Host[i];
@@ -129,7 +203,7 @@ internal static class CrimsonVeins3D
     internal static bool TryOuterRock(int tx, int ty, int z, int depth, int surface, int home, out ushort rock)
     {
         rock = 0;
-        if (depth < 60 || Relief3D.Shape == LandShape.Stretched || ty < surface + 2 || z == home)
+        if (depth < 60 || Relief3D.Shape == LandShape.Stretched || ty < surface - 18 || z == home)
             return false;
         int underworld = World3D.UnderworldY;
         if (ty >= underworld - 10)
@@ -143,11 +217,37 @@ internal static class CrimsonVeins3D
             if (!reg.Box.Contains(tx, ty))
                 continue;
             int i = (ty - reg.Box.Y) * reg.Box.Width + (tx - reg.Box.X);
-            if (z >= reg.SkinLo[i] && z <= reg.SkinHi[i])
+            int seamY = surface + 2 + (int)MathF.Round(
+                Noise(tx * 0.04f, 0f, reg.Seed + 211) * 14f +
+                Noise(tx * 0.12f, 0f, reg.Seed + 223) * 5f);
+            float blend = Smooth(Math.Clamp((ty - (seamY - 20)) / 42f, 0f, 1f));
+            if (blend <= 0f)
+                return false;
+            int sLo = reg.SkinLo[i], sHi = reg.SkinHi[i];
+            if (sLo <= sHi && blend < 1f)
+            {
+                int ex = Math.Max(0, (int)MathF.Round((1f - blend) * (depth * 0.55f)));
+                sLo = Math.Max(0, sLo - ex);
+                sHi = Math.Min(depth - 1, sHi + ex);
+            }
+            if (z >= sLo && z <= sHi)
                 return false;
             rock = reg.Host[i];
             return true;
         }
+        return false;
+    }
+
+    private static bool NearCavity(Region reg, int tx, int ty, int radius)
+    {
+        int bw = reg.Box.Width, bh = reg.Box.Height;
+        for (int dy = -radius; dy <= radius; dy++)
+            for (int dx = -radius; dx <= radius; dx++)
+            {
+                int lx = tx + dx - reg.Box.X, ly = ty + dy - reg.Box.Y;
+                if ((uint)lx < bw && (uint)ly < bh && (reg.Flags[ly * bw + lx] & FlagCavity) != 0)
+                    return true;
+            }
         return false;
     }
 
@@ -174,39 +274,48 @@ internal static class CrimsonVeins3D
     {
         Natural3D.Ensure();
         int ver = Natural3D.Version;
-        if (_version == ver && _depth == depth && _surface == surface && _underworld == underworld)
+        LandShape shape = Relief3D.Shape;
+        if (_version == ver && _depth == depth && _surface == surface && _underworld == underworld && _shape == shape)
             return _strips;
         lock (Gate)
         {
-            if (_version == ver && _depth == depth && _surface == surface && _underworld == underworld)
+            if (_version == ver && _depth == depth && _surface == surface && _underworld == underworld && _shape == shape)
                 return _strips;
             var regions = Scan(depth, surface, underworld);
-            Dictionary<int, Region[]> strips = null;
-            if (regions.Count > 0)
-            {
-                var temp = new Dictionary<int, List<Region>>();
-                foreach (Region reg in regions)
-                {
-                    int s0 = reg.Box.Left / Strip, s1 = (reg.Box.Right - 1) / Strip;
-                    for (int s = s0; s <= s1; s++)
-                    {
-                        if (!temp.TryGetValue(s, out var list))
-                            temp[s] = list = new();
-                        list.Add(reg);
-                    }
-                }
-                strips = new();
-                foreach (var (s, list) in temp)
-                    strips[s] = list.ToArray();
-            }
+            Dictionary<int, Region[]> strips = IndexStrips(regions, r => r.Box);
+            Dictionary<int, Region[]> driftStrips = IndexStrips(regions, r => r.DriftBox);
             _regions = regions;
             _strips = strips;
+            _driftStrips = driftStrips;
             _depth = depth;
             _surface = surface;
             _underworld = underworld;
+            _shape = shape;
             _version = ver;
             return _strips;
         }
+    }
+
+    private static Dictionary<int, Region[]> IndexStrips(List<Region> regions, Func<Region, Rectangle> getBox)
+    {
+        if (regions.Count == 0)
+            return null;
+        var temp = new Dictionary<int, List<Region>>();
+        foreach (Region reg in regions)
+        {
+            Rectangle b = getBox(reg);
+            int s0 = b.Left / Strip, s1 = (b.Right - 1) / Strip;
+            for (int s = s0; s <= s1; s++)
+            {
+                if (!temp.TryGetValue(s, out var list))
+                    temp[s] = list = new();
+                list.Add(reg);
+            }
+        }
+        var result = new Dictionary<int, Region[]>(temp.Count);
+        foreach (var (s, list) in temp)
+            result[s] = list.ToArray();
+        return result;
     }
 
     private static bool IsCrimsonWall(ushort wall) => wall == WallID.CrimstoneUnsafe;
@@ -218,15 +327,29 @@ internal static class CrimsonVeins3D
 
     private static bool IsDungeonBrick(ushort t) => t is TileID.BlueDungeonBrick or TileID.GreenDungeonBrick or TileID.PinkDungeonBrick;
 
-    private static bool IsProtected(NaturalTile t)
+    private static bool IsDriftZeroTile(NaturalTile t)
     {
-        if (t.WallType != 0 && (IsDungeonWall(t.WallType) || t.WallType == WallID.LivingWoodUnsafe || Main.wallHouse[t.WallType]))
+        if (t.WallType != 0 && (IsDungeonWall(t.WallType)
+            || t.WallType == WallID.LivingWoodUnsafe
+            || t.WallType == WallID.HiveUnsafe
+            || t.WallType == WallID.LihzahrdBrickUnsafe
+            || Main.wallHouse[t.WallType]))
             return true;
         if (!t.HasTile)
             return false;
         ushort type = t.TileType;
-        if (IsDungeonBrick(type) || type is TileID.LivingWood or TileID.LivingMahogany or TileID.LeafBlock or TileID.LivingMahoganyLeaves)
+        return IsDungeonBrick(type)
+            || type is TileID.LivingWood or TileID.LivingMahogany or TileID.LeafBlock or TileID.LivingMahoganyLeaves
+            || type is TileID.Hive or TileID.LihzahrdBrick;
+    }
+
+    private static bool IsProtected(NaturalTile t)
+    {
+        if (IsDriftZeroTile(t))
             return true;
+        if (!t.HasTile)
+            return false;
+        ushort type = t.TileType;
         if (type < TileID.Sets.Ore.Length && TileID.Sets.Ore[type])
             return true;
         if (World3D.IsStructuralTile(type) && type is not (TileID.Pots or TileID.Heart or TileID.ShadowOrbs or TileID.DemonAltar))
@@ -252,7 +375,6 @@ internal static class CrimsonVeins3D
         if (w <= 0 || yStart >= yEnd)
             return regions;
 
-        // Track visited wall-83 cells over [yStart..yEnd).
         var seen = new HashSet<long>();
         var queue = new List<(int X, int Y)>(4096);
         var hearts = new List<Vector2>();
@@ -287,7 +409,6 @@ internal static class CrimsonVeins3D
                         && ct.TileFrameX % 36 == 0 && ct.TileFrameY % 36 == 0)
                         hearts.Add(new Vector2(cx + 1f, cy + 1f));
 
-                    // 4-connected flood-fill through natural CrimstoneUnsafe wall.
                     TryPush(cx - 1, cy);
                     TryPush(cx + 1, cy);
                     TryPush(cx, cy - 1);
@@ -308,7 +429,6 @@ internal static class CrimsonVeins3D
 
                 if (hearts.Count == 0 && airCount < MinCavityAir)
                     continue;
-                // Must actually reach below the surface line to be an underground Crimson.
                 if (y1 < surface + 4)
                     continue;
 
@@ -317,7 +437,7 @@ internal static class CrimsonVeins3D
                 int bx1 = Math.Min(w - 1, x1 + Pad);
                 int by1 = Math.Min(underworld - 1, y1 + Pad);
                 var box = new Rectangle(bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1);
-                Region built = BuildRegion(box, queue, hearts, depth, surface);
+                Region built = BuildRegion(box, queue, hearts, depth, surface, underworld);
                 if (built != null)
                     regions.Add(built);
             }
@@ -325,10 +445,11 @@ internal static class CrimsonVeins3D
         return regions;
     }
 
-    private static Region BuildRegion(Rectangle box, List<(int X, int Y)> cells, List<Vector2> hearts, int depth, int surface)
+    private static Region BuildRegion(Rectangle box, List<(int X, int Y)> cells, List<Vector2> hearts,
+        int depth, int surface, int underworld)
     {
         int bw = box.Width, bh = box.Height, total = bw * bh;
-        int home = depth / 2;
+        int homeZ = depth / 2;
         var flags = new byte[total];
         var airLo = new byte[total];
         var airHi = new byte[total];
@@ -352,24 +473,18 @@ internal static class CrimsonVeins3D
             }
         }
 
-        // 2. Host rock outside the crimstone shell (Stone / Dirt / local rock),
-        //    sampled from non-crimstone solid neighbors or rockLayer fallback.
+        // 2. Host rock outside the crimstone shell (Stone / Dirt / local rock).
         int rockLayer = (int)Main.rockLayer;
         for (int ly = 0; ly < bh; ly++)
         {
             int ty = box.Y + ly;
-            ushort fallback = ty >= rockLayer ? TileID.Stone : TileID.Dirt;
             for (int lx = 0; lx < bw; lx++)
             {
                 int i = ly * bw + lx;
                 NaturalTile n = Natural3D.At(box.X + lx, ty);
-                if (n.HasTile && IsSolid(n) && IsHostRock(n.TileType))
-                    host[i] = n.TileType;
-                else
-                    host[i] = 0;
+                host[i] = (n.HasTile && IsSolid(n) && IsHostRock(n.TileType)) ? n.TileType : (ushort)0;
             }
         }
-        // Simple 2-pass nearest-neighbor propagation of host rock into crimstone/cavity cells.
         for (int pass = 0; pass < 2; pass++)
         {
             for (int ly = 0; ly < bh; ly++)
@@ -396,15 +511,12 @@ internal static class CrimsonVeins3D
             {
                 int i = ly * bw + lx;
                 ushort hType = host[i] != 0 ? host[i] : fallback;
-                // Keep natural host rock as Stone/Dirt rather than odd isolated clay speckles inside a rock wall.
                 if (hType == TileID.ClayBlock) hType = fallback;
                 host[i] = hType;
             }
         }
 
-        // 3. Distance transform inside cavity air:
-        //    dist = distance to nearest solid cell (0 on rock, max at central chamber center)
-        //    ball = radius of largest inscribed disc inside cavity covering (x, y)
+        // 3. Distance transform inside cavity air: dist to wall & maximal inscribed ball.
         var distField = new float[total];
         for (int i = 0; i < total; i++)
             distField[i] = isAir[i] ? 1e6f : 0f;
@@ -421,7 +533,6 @@ internal static class CrimsonVeins3D
                 float d = MathF.Sqrt(distField[i]);
                 dist[i] = d;
                 ballField[i] = -Math.Min(distField[i], 36f * 36f);
-                // Prefer chamber cells below surface + 10 for the central chamber seed.
                 int ty = box.Y + i / bw;
                 if (ty >= surface + 6 && d > bestDist)
                 {
@@ -438,7 +549,6 @@ internal static class CrimsonVeins3D
 
         if (midIdx < 0)
         {
-            // Fallback: pick deepest max-dist air cell.
             for (int i = 0; i < total; i++)
                 if (isAir[i] && dist[i] > bestDist) { bestDist = dist[i]; midIdx = i; }
         }
@@ -449,37 +559,43 @@ internal static class CrimsonVeins3D
         float midY = box.Y + midIdx / bw + 0.5f;
         float midR = Math.Max(4f, bestDist);
 
-        // 4. Mark solid crimstone belonging to this Crimson's shell (outDist <= 18 from cavity/wall).
+        // 4. Mark solid crimstone belonging to this Crimson's shell.
         var outDist = new float[total];
         for (int i = 0; i < total; i++)
             outDist[i] = (isAir[i] || compWall[i]) ? 0f : 1e6f;
         Transform(outDist, bw, bh);
-        for (int ly = 0; ly < bh; ly++)
-            for (int lx = 0; lx < bw; lx++)
-            {
-                int i = ly * bw + lx;
-                if (outDist[i] <= 18f * 18f)
-                    flags[i] |= FlagRim;
-            }
+        for (int i = 0; i < total; i++)
+            if (outDist[i] <= 20f * 20f)
+                flags[i] |= FlagRim;
 
-        // Seed deterministic per-Crimson winding phase & central chamber depth bias.
         int seed = unchecked((int)(midX * 73856093 + midY * 19349663 + Main.worldID * 83492791));
-        float chamberSide = ((Mix((uint)seed) & 0xFFFF) / 32767.5f - 1f);
-        // Clearly off-center (8..14 layers away from Home) so the big chamber isn't always dead-center.
-        float chamberShift = MathF.Sign(chamberSide == 0f ? 1f : chamberSide)
-            * MathHelper.Lerp(8f, Math.Min(14f, Math.Max(6f, depth * 0.16f)), MathF.Abs(chamberSide));
 
-        // 5. Compute raw winding radius & centerline shift per cavity air cell, then smooth
-        //    so chamber-to-tunnel junctions blend organically with no sharp cliff walls.
+        // 5. Build the wide, smooth, 1-Lipschitz Home Drift field so the entire Crimson
+        //    network swings boldly across the depth between both glass walls.
+        int dx0 = Math.Max(0, box.Left - DriftPad);
+        int dy0 = Math.Max(0, box.Top - DriftPad);
+        int dx1 = Math.Min(Main.maxTilesX - 1, box.Right - 1 + DriftPad);
+        int dy1 = Math.Min(Main.maxTilesY - 1, box.Bottom - 1 + DriftPad);
+        var driftBox = new Rectangle(dx0, dy0, dx1 - dx0 + 1, dy1 - dy0 + 1);
+        sbyte[] drift = BuildDrift(driftBox, midX, midY, midR, hearts, depth, surface, underworld, seed);
+
+        int LocalHome(int tx, int ty)
+        {
+            if (Relief3D.Shape != LandShape.Round || !driftBox.Contains(tx, ty))
+                return homeZ;
+            return homeZ + drift[(ty - driftBox.Y) * driftBox.Width + (tx - driftBox.X)];
+        }
+
+        // 6. Compute smooth vein tube [airLo..airHi] centered right on each cell's local Home!
         int minZ = GlassMargin;
         int maxZ = depth - 1 - GlassMargin;
         float[] rzMap = new float[total];
-        float[] shiftMap = new float[total];
+        float[] wobbleMap = new float[total];
 
         for (int ly = 0; ly < bh; ly++)
         {
             int ty = box.Y + ly;
-            float belowSurf = Smooth(Math.Clamp((ty - (surface + 1)) / 22f, 0f, 1f));
+            float belowSurf = Smooth(Math.Clamp((ty - (surface + 1)) / 20f, 0f, 1f));
             for (int lx = 0; lx < bw; lx++)
             {
                 int i = ly * bw + lx;
@@ -492,91 +608,71 @@ internal static class CrimsonVeins3D
                 float ang = MathF.Atan2(dy, dx);
 
                 float tChamber = Smooth(Math.Clamp((b - 10f) / 10f, 0f, 1f));
-                float tunnelR = Math.Clamp(b * 1.25f + 2.2f, 6.5f, 17f);
-                float chamberR = Math.Min(b * 1.05f, depth * 0.34f);
+                float tunnelR = Math.Clamp(b * 1.15f + 1.8f, 5.8f, 14f);
+                float chamberR = Math.Min(b * 0.96f, depth * 0.30f);
                 float rz = MathHelper.Lerp(tunnelR, chamberR, tChamber);
 
                 // Subtle organic pulsing / rib rings along the vein.
                 float ribPhase = Noise(tx * 0.08f, ty * 0.08f, seed + 31) * 4f;
-                float rib = MathF.Sin(rad * 0.50f + ribPhase);
+                float rib = MathF.Sin(rad * 0.52f + ribPhase);
                 float rough = (Noise(tx * 0.11f, ty * 0.11f, seed + 47) - 0.5f) * 2f;
-                rz *= 1f + 0.10f * rib + 0.09f * rough;
+                rz *= 1f + 0.11f * rib + 0.09f * rough;
                 rzMap[i] = rz;
 
-                // Strong winding centerline offset in depth, unique per branch angle!
+                // Tiny organic curve around the already steeply split Home layer.
                 float branchPhase = Noise(MathF.Cos(ang) * 2.3f, MathF.Sin(ang) * 2.3f, seed + 5) * MathHelper.TwoPi;
-                float wave = 0.72f * MathF.Sin(rad * 0.135f + branchPhase)
-                    + 0.38f * (Noise(tx * 0.042f, ty * 0.042f, seed + 19) - 0.5f) * 2.5f;
-                float maxShift = Math.Max(0f, rz - 1.8f);
-                float branchShift = Math.Clamp(wave * maxShift, -maxShift, maxShift);
-                // Keep vein well clear of both glasses.
-                float glassCap = Math.Max(0f, Math.Min(home - minZ, maxZ - home) - rz);
-                float shift = Math.Clamp(MathHelper.Lerp(branchShift, chamberShift, tChamber) * belowSurf, -glassCap - 4f, glassCap + 4f);
-                shiftMap[i] = shift;
+                float wave = 0.55f * MathF.Sin(rad * 0.09f + branchPhase)
+                    + 0.35f * Noise(tx * 0.05f, ty * 0.05f, seed + 19);
+                wobbleMap[i] = Math.Clamp(wave * Math.Min(2.4f, rz * 0.3f), -2.4f, 2.4f) * belowSurf;
             }
         }
 
-        // Two-pass box blur over air cells removes any abrupt step between chamber and tunnels.
         BlurAir(rzMap, isAir, bw, bh, 3);
-        BlurAir(shiftMap, isAir, bw, bh, 4);
+        BlurAir(wobbleMap, isAir, bw, bh, 3);
 
         for (int ly = 0; ly < bh; ly++)
         {
             int ty = box.Y + ly;
-            float belowSurf = Smooth(Math.Clamp((ty - (surface + 1)) / 22f, 0f, 1f));
             for (int lx = 0; lx < bw; lx++)
             {
                 int i = ly * bw + lx;
                 if (!isAir[i])
                     continue;
+                int tx = box.X + lx;
+                int localHome = LocalHome(tx, ty);
                 float d = dist[i];
                 float b = MathF.Sqrt(Math.Max(1f, -ballField[i]));
                 float rz = rzMap[i];
-                float shift = shiftMap[i] * belowSurf;
-                shiftMap[i] = shift;
+                float cz = localHome + wobbleMap[i];
 
                 // Circular tube cross-section: chord half-width sqrt(d * (2R - d)).
                 float R = Math.Max(b, 3f);
                 float frac = Math.Clamp(d * (2f * R - d) / (R * R), 0f, 1f);
                 float openHalf = Math.Max(2.5f, rz * MathF.Sqrt(frac));
-                float cz = home + shift;
-                int lo = Math.Clamp((int)MathF.Ceiling(cz - openHalf), minZ, home - 1);
-                int hi = Math.Clamp((int)MathF.Floor(cz + openHalf), home + 1, maxZ);
-                // Ensure every walkable tunnel cell stays at least 5 blocks wide in depth.
+                int lo = Math.Clamp((int)MathF.Ceiling(cz - openHalf), minZ, localHome - 1);
+                int hi = Math.Clamp((int)MathF.Floor(cz + openHalf), localHome + 1, maxZ);
                 if (d >= 1.5f && hi - lo + 1 < 5)
                 {
-                    if (shift >= 0f) hi = Math.Min(maxZ, lo + 4);
-                    else lo = Math.Max(minZ, hi - 4);
-                    lo = Math.Min(lo, home - 1);
-                    hi = Math.Max(hi, home + 1);
+                    if (localHome >= homeZ) lo = Math.Max(minZ, hi - 4);
+                    else hi = Math.Min(maxZ, lo + 4);
+                    lo = Math.Min(lo, localHome - 1);
+                    hi = Math.Max(hi, localHome + 1);
                 }
+                lo = Math.Clamp(lo, minZ, maxZ);
+                hi = Math.Clamp(hi, lo, maxZ);
                 airLo[i] = (byte)lo;
                 airHi[i] = (byte)hi;
             }
         }
 
-        // 6. Sculpt round bulbous heart chambers around every Crimson Heart, offset cleanly
-        //    to one side of Home so Home becomes a natural alcove side rather than a flat wall
-        //    splitting the chamber down its middle.
+        // 7. Sculpt round bulbous heart chambers centered directly on each Crimson Heart's local Home
+        //    so hearts near either glass stay round and clean with no diagonal sliver pockets.
         foreach (Vector2 hc in hearts)
         {
             int hx = (int)hc.X, hy = (int)hc.Y;
-            float baseShift = 0f;
-            float bestHeartD2 = 1e9f;
-            for (int dy = -12; dy <= 12; dy++)
-                for (int dx = -12; dx <= 12; dx++)
-                {
-                    int lx = hx + dx - box.X, ly = hy + dy - box.Y;
-                    if ((uint)lx >= bw || (uint)ly >= bh) continue;
-                    int idx = ly * bw + lx;
-                    if (!isAir[idx]) continue;
-                    float d2 = dx * dx + dy * dy;
-                    if (d2 < bestHeartD2) { bestHeartD2 = d2; baseShift = shiftMap[idx]; }
-                }
-            float sign = baseShift != 0f ? MathF.Sign(baseShift) : (((Mix((uint)(hx * 31 + hy * 97 + seed)) & 1) == 0) ? 1f : -1f);
-            float heartShift = Math.Clamp(sign * Math.Max(4.2f, Math.Min(6.0f, MathF.Abs(baseShift) + 1.5f)), -6.5f, 6.5f);
-            float heartZ = home + heartShift;
-            float podR = 7.0f;
+            int localHome = LocalHome(hx, hy);
+            float podR = 6.6f;
+            float heartZ = Math.Clamp(localHome, minZ + podR, maxZ - podR);
             int pr = (int)MathF.Ceiling(podR + 1.5f);
             for (int dy = -pr; dy <= pr; dy++)
                 for (int dx = -pr; dx <= pr; dx++)
@@ -591,7 +687,7 @@ internal static class CrimsonVeins3D
                         continue;
                     if (IsProtected(nt))
                         continue;
-                    float rN = podR + 0.65f * Noise(tx * 0.25f, ty * 0.25f, seed + 71);
+                    float rN = podR + 0.6f * Noise(tx * 0.25f, ty * 0.25f, seed + 71);
                     float u2 = (tx + 0.5f - hc.X) * (tx + 0.5f - hc.X) + (ty + 0.5f - hc.Y) * (ty + 0.5f - hc.Y);
                     if (u2 >= rN * rN)
                         continue;
@@ -600,22 +696,14 @@ internal static class CrimsonVeins3D
                     int hi = Math.Clamp((int)MathF.Floor(heartZ + hz), minZ, maxZ);
                     if (lo > hi)
                         continue;
-                    // On solid crimstone cells outside the 2D pocket, keep the dome cleanly on
-                    // the off-center side of Home so we don't leave a thin wall slicing its center.
                     if (!isAir[i])
-                    {
-                        if (heartShift >= 0f) lo = Math.Max(lo, home + 1);
-                        else hi = Math.Min(hi, home - 1);
-                        if (lo > hi)
-                            continue;
                         flags[i] |= FlagHeartPod;
-                    }
                     if (lo < airLo[i]) airLo[i] = (byte)lo;
                     if (hi > airHi[i]) airHi[i] = (byte)hi;
                 }
         }
 
-        // 7. Dilate every open vein/chamber cell by Lining blocks in 3D to form the bumpy crimstone rind.
+        // 8. Dilate every open vein/chamber cell by Lining blocks in 3D for the crimstone rind.
         int maxL = Lining + 1;
         var dzByDist = new byte[maxL + 1, maxL + 1];
         for (int dy = 0; dy <= maxL; dy++)
@@ -634,7 +722,6 @@ internal static class CrimsonVeins3D
                 if (airLo[i] > airHi[i])
                     continue;
                 int lo = airLo[i], hi = airHi[i];
-                // Skip interior cells whose neighbors have the same or wider opening in every direction.
                 bool interior = lx > 0 && lx + 1 < bw && ly > 0 && ly + 1 < bh
                     && airLo[i - 1] <= lo && airHi[i - 1] >= hi
                     && airLo[i + 1] <= lo && airHi[i + 1] >= hi
@@ -669,7 +756,7 @@ internal static class CrimsonVeins3D
             }
         }
 
-        // Bumpy outer edge on the crimstone rind so stone/crimstone never looks ruler-smooth.
+        // Bumpy outer edge on the crimstone rind.
         for (int ly = 0; ly < bh; ly++)
         {
             int ty = box.Y + ly;
@@ -691,23 +778,321 @@ internal static class CrimsonVeins3D
         return new Region
         {
             Box = box,
+            DriftBox = driftBox,
+            Drift = drift,
             Flags = flags,
             AirLo = airLo,
             AirHi = airHi,
             SkinLo = skinLo,
             SkinHi = skinHi,
             Host = host,
+            Seed = seed,
             Mid = new Vector2(midX, midY),
             MidR = midR,
             Hearts = hearts,
         };
     }
 
+    // Smooth, 1-Lipschitz Drift field over DriftBox: big chamber pushed off to one side,
+    // fingers alternating toward opposite glass walls (hearts 25+ layers from middle where
+    // room allows), multi-tile objects flat, fading to 0 at surface/underworld/borders/
+    // dungeon/hives/living trees/houses/temple.
+    private static sbyte[] BuildDrift(Rectangle db, float midX, float midY, float midR,
+        List<Vector2> hearts, int depth, int surface, int underworld, int seed)
+    {
+        int dw = db.Width, dh = db.Height, total = dw * dh;
+        int homeZ = depth / 2;
+        int maxSafe = Math.Clamp(homeZ - 10, 10, 38); // e.g. 38 for depth=96 -> hearts near z=10 or z=86 (10 layers from glass)
+
+        var zero = new bool[total];
+        int surfLimit = surface - Relief3D.Widen;
+        int underLimit = underworld - 24;
+
+        for (int ly = 0; ly < dh; ly++)
+        {
+            int ty = db.Y + ly;
+            int row = ly * dw;
+            bool edgeY = ly == 0 || ly == dh - 1 || ty <= surfLimit || ty >= underLimit;
+            for (int lx = 0; lx < dw; lx++)
+            {
+                if (edgeY || lx == 0 || lx == dw - 1)
+                {
+                    zero[row + lx] = true;
+                    continue;
+                }
+                if (IsDriftZeroTile(Natural3D.At(db.X + lx, ty)))
+                    zero[row + lx] = true;
+            }
+        }
+
+        // Choose a modest off-center chamber and sharply alternating fingers shooting
+        // to opposite glasses (up to ~45 deg), plus a dramatic swing in the entrance tunnel.
+        float chamberSign = (Mix((uint)(seed + 13)) & 1) == 0 ? 1f : -1f;
+        float chamberTarget = chamberSign * Math.Min(maxSafe * 0.32f, 12f);
+
+        var orderedHearts = new List<(Vector2 Pos, float Ang)>(hearts.Count);
+        foreach (Vector2 hc in hearts)
+            orderedHearts.Add((hc, MathF.Atan2(hc.Y - midY, hc.X - midX)));
+        orderedHearts.Sort((a, b) => a.Ang.CompareTo(b.Ang));
+
+        var heartTargets = new List<(Vector2 Pos, float Target)>(orderedHearts.Count);
+        for (int k = 0; k < orderedHearts.Count; k++)
+        {
+            float sign = ((k & 1) == 0 ? -chamberSign : chamberSign);
+            float mag = Math.Clamp(maxSafe - (Mix((uint)(seed + 79 * (k + 1))) % 3), 10f, maxSafe);
+            heartTargets.Add((orderedHearts[k].Pos, sign * mag));
+        }
+
+        // Fast 4x coarse Laplace diffusion so each branch shoots out cleanly at a steep angle
+        // with a slight curve rather than waving around the middle.
+        const int S = 4;
+        int cw = (dw + S - 1) / S + 1, ch = (dh + S - 1) / S + 1;
+        var cVal = new float[cw * ch];
+        var cPin = new bool[cw * ch];
+
+        for (int cy = 0; cy < ch; cy++)
+            for (int cx = 0; cx < cw; cx++)
+            {
+                int ci = cy * cw + cx;
+                if (cx == 0 || cy == 0 || cx == cw - 1 || cy == ch - 1) { cPin[ci] = true; continue; }
+                bool anyZero = false;
+                for (int dy = 0; dy < S && !anyZero; dy++)
+                    for (int dx = 0; dx < S && !anyZero; dx++)
+                    {
+                        int lx = cx * S + dx, ly = cy * S + dy;
+                        if (lx >= dw || ly >= dh || zero[ly * dw + lx]) anyZero = true;
+                    }
+                if (anyZero) { cPin[ci] = true; continue; }
+            }
+
+        void PinDisk(float wx, float wy, float rad, float target)
+        {
+            int px0 = Math.Max(1, (int)((wx - rad - db.X) / S));
+            int px1 = Math.Min(cw - 2, (int)((wx + rad - db.X) / S));
+            int py0 = Math.Max(1, (int)((wy - rad - db.Y) / S));
+            int py1 = Math.Min(ch - 2, (int)((wy + rad - db.Y) / S));
+            for (int cy = py0; cy <= py1; cy++)
+                for (int cx = px0; cx <= px1; cx++)
+                {
+                    int ci = cy * cw + cx;
+                    if (cPin[ci]) continue;
+                    float dx = db.X + cx * S - wx, dy = db.Y + cy * S - wy;
+                    if (dx * dx + dy * dy <= rad * rad)
+                    {
+                        cVal[ci] = target;
+                        cPin[ci] = true;
+                    }
+                }
+        }
+        PinDisk(midX, midY, Math.Max(5f, midR * 0.26f), chamberTarget);
+        foreach (var (pos, target) in heartTargets)
+            PinDisk(pos.X, pos.Y, 6.5f, target);
+        // Swing the entrance tunnel toward the opposite side on its way down from the mouth.
+        int entLo = Math.Max(db.Y + 1, surfLimit + 20);
+        int entHi = Math.Min(db.Bottom - 2, (int)(midY - midR * 0.5f));
+        if (entLo <= entHi)
+        {
+            int entY = Math.Clamp((int)((surface + 12 + midY - midR) * 0.5f), entLo, entHi);
+            int entSumX = 0, entN = 0;
+            int entRow = (entY - db.Y) * dw;
+            for (int lx = 0; lx < dw; lx++)
+                if (!zero[entRow + lx] && Natural3D.At(db.X + lx, entY).WallType == WallID.CrimstoneUnsafe)
+                { entSumX += db.X + lx; entN++; }
+            if (entN > 0)
+                PinDisk(entSumX / (float)entN, entY, 5.5f, -chamberSign * Math.Min(26f, maxSafe * 0.72f));
+        }
+
+        var cNext = new float[cw * ch];
+        for (int iter = 0; iter < 160; iter++)
+        {
+            for (int cy = 1; cy < ch - 1; cy++)
+            {
+                int row = cy * cw;
+                for (int cx = 1; cx < cw - 1; cx++)
+                {
+                    int ci = row + cx;
+                    cNext[ci] = cPin[ci]
+                        ? cVal[ci]
+                        : 0.25f * (cVal[ci - 1] + cVal[ci + 1] + cVal[ci - cw] + cVal[ci + cw]);
+                }
+            }
+            (cVal, cNext) = (cNext, cVal);
+        }
+
+        // Bilinearly upsample to full resolution.
+        var drift = new sbyte[total];
+        for (int ly = 0; ly < dh; ly++)
+        {
+            float fy = ly / (float)S;
+            int y0 = Math.Min(ch - 2, (int)fy);
+            float ty = fy - y0;
+            int row = ly * dw;
+            for (int lx = 0; lx < dw; lx++)
+            {
+                int i = row + lx;
+                if (zero[i]) { drift[i] = 0; continue; }
+                float fx = lx / (float)S;
+                int x0 = Math.Min(cw - 2, (int)fx);
+                float tx = fx - x0;
+                float a = MathHelper.Lerp(cVal[y0 * cw + x0], cVal[y0 * cw + x0 + 1], tx);
+                float b = MathHelper.Lerp(cVal[(y0 + 1) * cw + x0], cVal[(y0 + 1) * cw + x0 + 1], tx);
+                drift[i] = (sbyte)Math.Clamp((int)MathF.Round(MathHelper.Lerp(a, b, ty)), -maxSafe, maxSafe);
+            }
+        }
+
+        // Legal [lo, hi] integer bounds enforcing |d(a) - d(b)| <= 1 everywhere and d == 0 on zero[].
+        var lo = new int[total];
+        var hi = new int[total];
+        for (int i = 0; i < total; i++)
+        {
+            if (zero[i]) { lo[i] = hi[i] = 0; }
+            else { lo[i] = -maxSafe; hi[i] = maxSafe; }
+        }
+        PropagateBounds(lo, hi, dw, dh);
+
+        // Pin multi-tile objects (hearts, altars, pots, chests) to a single flat layer.
+        // Immediately tighten neighbor bounds outward so no two objects can ever create
+        // conflicting bounds (lo > hi) anywhere in DriftBox.
+        var qx = new Queue<int>();
+        void TightenCell(int x, int y)
+        {
+            qx.Enqueue(y * dw + x);
+            while (qx.Count > 0)
+            {
+                int i = qx.Dequeue();
+                int x_ = i % dw, y_ = i / dw;
+                int l = lo[i], h = hi[i];
+                void Step(int ni)
+                {
+                    bool ch = false;
+                    if (l - 1 > lo[ni]) { lo[ni] = l - 1; ch = true; }
+                    if (h + 1 < hi[ni]) { hi[ni] = h + 1; ch = true; }
+                    if (ch) qx.Enqueue(ni);
+                }
+                if (x_ > 0) Step(i - 1);
+                if (x_ + 1 < dw) Step(i + 1);
+                if (y_ > 0) Step(i - dw);
+                if (y_ + 1 < dh) Step(i + dw);
+            }
+        }
+
+        void PinRect(int x0, int y0, int wObj, int hObj)
+        {
+            int ax = Math.Clamp(x0 - db.X, 0, dw - 1), ay = Math.Clamp(y0 - db.Y, 0, dh - 1);
+            int bx = Math.Clamp(x0 + wObj - 1 - db.X, 0, dw - 1), by = Math.Clamp(y0 + hObj - 1 - db.Y, 0, dh - 1);
+            int minH = maxSafe, maxL = -maxSafe, sum = 0, n = 0;
+            for (int y = ay; y <= by; y++)
+                for (int x = ax; x <= bx; x++)
+                {
+                    int i = y * dw + x;
+                    if (lo[i] > maxL) maxL = lo[i];
+                    if (hi[i] < minH) minH = hi[i];
+                    sum += drift[i];
+                    n++;
+                }
+            if (n == 0 || maxL > minH)
+                return;
+            // Pick the value closest to average that stays feasible for the whole object.
+            int val = Math.Clamp((int)MathF.Round(sum / (float)n), maxL, minH);
+            for (int y = ay; y <= by; y++)
+                for (int x = ax; x <= bx; x++)
+                {
+                    int i = y * dw + x;
+                    lo[i] = hi[i] = val;
+                    drift[i] = (sbyte)val;
+                }
+            for (int y = ay; y <= by; y++)
+                for (int x = ax; x <= bx; x++)
+                    TightenCell(x, y);
+        }
+
+        // Hearts first so their target value is locked cleanly.
+        foreach (Vector2 hc in hearts)
+            PinRect((int)hc.X - 1, (int)hc.Y - 1, 2, 2);
+
+        // Altars, pots and chests share one layer per object.
+        for (int ly = 0; ly < dh; ly++)
+        {
+            int ty = db.Y + ly;
+            for (int lx = 0; lx < dw; lx++)
+            {
+                int tx = db.X + lx;
+                NaturalTile nt = Natural3D.At(tx, ty);
+                if (!nt.HasTile) continue;
+                if (nt.TileType == TileID.DemonAltar && nt.TileFrameX % 54 == 0 && nt.TileFrameY % 36 == 0)
+                    PinRect(tx, ty, 3, 2);
+                else if (nt.TileType is TileID.Pots or TileID.Containers or TileID.Containers2
+                    && nt.TileFrameX % 36 == 0 && nt.TileFrameY % 36 == 0)
+                    PinRect(tx, ty, 2, 2);
+            }
+        }
+
+        // Final integer clamp and exact 1-Lipschitz smoothing so NO adjacent pair ever differs by > 1.
+        for (int i = 0; i < total; i++)
+            drift[i] = (sbyte)Math.Clamp(drift[i], lo[i], hi[i]);
+        // Exact iterative 1-Lipschitz repair (respects every pinned lo == hi cell).
+        for (int pass = 0; pass < maxSafe * 2; pass++)
+        {
+            bool changed = false;
+            for (int ly = 0; ly < dh; ly++)
+            {
+                int row = ly * dw;
+                for (int lx = 0; lx < dw; lx++)
+                {
+                    int i = row + lx;
+                    int v = drift[i];
+                    if (lx > 0) v = Math.Clamp(v, drift[i - 1] - 1, drift[i - 1] + 1);
+                    if (ly > 0) v = Math.Clamp(v, drift[i - dw] - 1, drift[i - dw] + 1);
+                    v = Math.Clamp(v, lo[i], hi[i]);
+                    if (v != drift[i]) { drift[i] = (sbyte)v; changed = true; }
+                }
+            }
+            for (int ly = dh - 1; ly >= 0; ly--)
+            {
+                int row = ly * dw;
+                for (int lx = dw - 1; lx >= 0; lx--)
+                {
+                    int i = row + lx;
+                    int v = drift[i];
+                    if (lx + 1 < dw) v = Math.Clamp(v, drift[i + 1] - 1, drift[i + 1] + 1);
+                    if (ly + 1 < dh) v = Math.Clamp(v, drift[i + dw] - 1, drift[i + dw] + 1);
+                    v = Math.Clamp(v, lo[i], hi[i]);
+                    if (v != drift[i]) { drift[i] = (sbyte)v; changed = true; }
+                }
+            }
+            if (!changed) break;
+        }
+        return drift;
+    }
+
+    private static void PropagateBounds(int[] lo, int[] hi, int w, int h)
+    {
+        for (int y = 0; y < h; y++)
+        {
+            int row = y * w;
+            for (int x = 0; x < w; x++)
+            {
+                int i = row + x;
+                if (x > 0) { if (lo[i - 1] - 1 > lo[i]) lo[i] = lo[i - 1] - 1; if (hi[i - 1] + 1 < hi[i]) hi[i] = hi[i - 1] + 1; }
+                if (y > 0) { if (lo[i - w] - 1 > lo[i]) lo[i] = lo[i - w] - 1; if (hi[i - w] + 1 < hi[i]) hi[i] = hi[i - w] + 1; }
+            }
+        }
+        for (int y = h - 1; y >= 0; y--)
+        {
+            int row = y * w;
+            for (int x = w - 1; x >= 0; x--)
+            {
+                int i = row + x;
+                if (x + 1 < w) { if (lo[i + 1] - 1 > lo[i]) lo[i] = lo[i + 1] - 1; if (hi[i + 1] + 1 < hi[i]) hi[i] = hi[i + 1] + 1; }
+                if (y + 1 < h) { if (lo[i + w] - 1 > lo[i]) lo[i] = lo[i + w] - 1; if (hi[i + w] + 1 < hi[i]) hi[i] = hi[i + w] + 1; }
+            }
+        }
+    }
+
     // ---- math helpers ----
 
     private static float Smooth(float t) => t * t * (3f - 2f * t);
 
-    // Separable blur over cavity air cells only, preventing sharp step jumps between rooms and tubes.
     private static void BlurAir(float[] field, bool[] isAir, int w, int h, int radius)
     {
         var tmp = new float[field.Length];
@@ -751,7 +1136,6 @@ internal static class CrimsonVeins3D
         return h ^ (h >> 15);
     }
 
-    // Smooth value noise in [-1, 1] over (x, y).
     private static float Noise(float x, float y, int seed)
     {
         int ix = (int)MathF.Floor(x), iy = (int)MathF.Floor(y);
@@ -765,7 +1149,6 @@ internal static class CrimsonVeins3D
             MathHelper.Lerp(At(ix, iy + 1), At(ix + 1, iy + 1), fx), fy);
     }
 
-    // Felzenszwalb exact squared Euclidean distance transform in-place over w x h.
     private static void Transform(float[] field, int w, int h)
     {
         int n = Math.Max(w, h);

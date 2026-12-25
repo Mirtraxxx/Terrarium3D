@@ -16,8 +16,9 @@ internal static class CrimsonVeinsChecks
     private static readonly (int X, int Y)[] Hearts =
     {
         (132, 232),
+        (170, 272),
+        (248, 272),
         (288, 228),
-        (212, 276),
     };
 
     private static void Build()
@@ -39,7 +40,7 @@ internal static class CrimsonVeinsChecks
                 Tile t = Main.tile[x, y];
                 t.HasTile = true;
                 t.TileType = y >= Rock ? TileID.Stone : TileID.Dirt;
-                t.WallType = y >= Rock ? WallID.Stone : WallID.DirtUnsafe;
+                t.WallType = y >= Rock ? WallID.CaveUnsafe : WallID.DirtUnsafe;
             }
         }
 
@@ -143,6 +144,48 @@ internal static class CrimsonVeinsChecks
                     Checks.Assert(got == want,
                         $"Home layer changed at ({x},{y},{hz}): got {got}, want {want}");
                 }
+
+            // 1b. Home changes by at most 1 between neighbouring tiles in x and in y across the
+            //     underground region owned by CrimsonVeins3D (including the seam at Surface - Widen).
+            int driftStart = Math.Max(0, Surface - Relief3D.Widen);
+            for (int y = driftStart; y < Height; y++)
+                for (int x = 0; x < Width; x++)
+                {
+                    int h = World3D.Home(x, y);
+                    if (x + 1 < Width)
+                        Checks.Assert(Math.Abs(World3D.Home(x + 1, y) - h) <= 1,
+                            $"Home jumps by >1 between ({x},{y})={h} and ({x + 1},{y})={World3D.Home(x + 1, y)}");
+                    if (y + 1 < Height)
+                        Checks.Assert(Math.Abs(World3D.Home(x, y + 1) - h) <= 1,
+                            $"Home jumps by >1 between ({x},{y})={h} and ({x},{y + 1})={World3D.Home(x, y + 1)}");
+                }
+
+            // 1c. Each heart's 4 tiles share one Home layer, and neighbouring fingers >= 45 tiles long
+            //     end with hearts at least 40 layers apart.
+            var ordered = new List<(int X, int Y, int Z, float Len, float Ang)>();
+            foreach (var (hx, hy) in Hearts)
+            {
+                int z0 = World3D.Home(hx - 1, hy - 1);
+                for (int dy = -1; dy <= 0; dy++)
+                    for (int dx = -1; dx <= 0; dx++)
+                    {
+                        int zt = World3D.Home(hx + dx, hy + dy);
+                        Checks.Assert(zt == z0,
+                            $"Heart ({hx},{hy}) tile ({hx + dx},{hy + dy}) has Home {zt} != {z0}");
+                    }
+                float len = MathF.Sqrt((hx - MidX) * (hx - MidX) + (hy - MidY) * (hy - MidY));
+                float ang = MathF.Atan2(hy - MidY, hx - MidX);
+                ordered.Add((hx, hy, z0, len, ang));
+            }
+            ordered.Sort((a, b) => a.Ang.CompareTo(b.Ang));
+            for (int k = 0; k < ordered.Count; k++)
+            {
+                var a = ordered[k];
+                var b = ordered[(k + 1) % ordered.Count];
+                if (a.Len >= 45f && b.Len >= 45f)
+                    Checks.Assert(Math.Abs(a.Z - b.Z) >= 40,
+                        $"Neighbouring hearts ({a.X},{a.Y}) z={a.Z} and ({b.X},{b.Y}) z={b.Z} are only {Math.Abs(a.Z - b.Z)} layers apart (expected >= 40)");
+            }
 
             // 2. Drawn (FillVoxels) == walked on (TryGetTileType / IsSolid) and tunnels clear of both glasses.
             int bw = x1 - x0, bh = y1 - y0;

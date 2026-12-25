@@ -767,7 +767,7 @@ public sealed partial class Renderer3D
                 * (0.86f + TreeHash(tx / 3, ty / 3, z / 3, 1) % 29 * 0.01f)
             : 1f - 0.3f * cover;
         Color light = Warm(new Color(mesh.Daylight.ToVector3() * shade), tx, ty, z + 0.5f,
-            mesh.HoldingLight, mesh.LightOrigin, mesh.PlacedLights);
+            mesh.HoldingLight, mesh.LightOrigin, mesh.PlacedLights, in mesh.WarmParams);
         if (!leaf)
             return light;
 

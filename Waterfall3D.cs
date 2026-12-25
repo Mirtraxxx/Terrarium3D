@@ -330,7 +330,7 @@ public static class Waterfall3D
     private static readonly Path _path = new();
     private static ushort[] _voxels = Array.Empty<ushort>();
     private static (int, int, int, int) _worldKey;
-    private static int _version = -1, _cursor, _style = -1;
+    private static int _version = -1, _cursor, _style = -1, _lightVersion;
     private static ulong _composed;
     private static bool _underground, _stale;
 
@@ -377,6 +377,11 @@ public static class Waterfall3D
         if (underground != _underground)
         {
             _underground = underground;
+            _stale = true;
+        }
+        if (underground && _lightVersion != CaveLight3D.LiveVersion)
+        {
+            _lightVersion = CaveLight3D.LiveVersion;
             _stale = true;
         }
         ReadEdits();
@@ -894,7 +899,9 @@ public static class Waterfall3D
 
     private static Color Light(in Quad quad)
     {
-        Color light = World3D.GetTileLight(quad.Lx, quad.Ly, _underground ? 0.32f : 0.5f);
+        Color light = World3D.GetTileLight(quad.Lx, quad.Ly, _underground ? CaveLight3D.OldBlockFloor : 0.5f, _underground);
+        if (_underground)
+            light = CaveLight3D.WarmLive(light, (quad.A.X + quad.C.X) * 0.5f, (quad.A.Y + quad.C.Y) * 0.5f, (quad.A.Z + quad.C.Z) * 0.5f);
         if (quad.Material >= 0)
             return light;
         // Clouds hang in open sky: the same daylight the falling rain takes, however far the camera is.

@@ -182,4 +182,164 @@ internal static class DaylightChecks
         Assert(found > 0, $"nothing drawn at {tx},{ty} in {layers[0]}");
         return best;
     }
+
+    // Caves stay readable without losing cave mood; torches (placed, held, natural) reach farther
+    // in all three axes with smooth falloff; settings apply live; blocks, walls, props, enemies,
+    // items, water and player hands agree; surface lighting is unchanged.
+    internal static void CaveLighting()
+    {
+        var lightingMethod = typeof(Lighting).GetMethod("GetColor", new[] { typeof(int), typeof(int) });
+        Color mockLight = Color.Black;
+        using var hook = new Hook(lightingMethod, new Func<Func<int, int, Color>, int, int, Color>((_, _, _) => mockLight));
+        try
+        {
+            // 1. Old look preserved vs Default vs Strongest (vanilla 0.91^d decay + natural hue + cutoff smoothness).
+            CaveLight3D.SetOverride(CaveLight3D.OldTorchStrength, CaveLight3D.OldCaveBrightness);
+            CaveLight3D.UndergroundFog(out float oldFogStart, out float oldFogEnd, out Vector3 oldFogCol);
+            Assert(oldFogStart == 38f && oldFogEnd == 74f && oldFogCol == Vector3.Zero, "old underground fog changed");
+            mockLight = Color.Black;
+            Color oldDark = World3D.GetTileLight(100, 200, CaveLight3D.OldBlockFloor, underground: true);
+            Assert(oldDark.R <= 8 && oldDark.G <= 8 && oldDark.B <= 8, $"old dark cave too bright: {oldDark}");
+
+            // At 18 tiles in air (0.91^18 = 0.183), default and strongest stretch vanilla light smoothly.
+            byte at18 = (byte)MathF.Round(MathF.Pow(0.91f, 18) * 255f);
+            mockLight = new Color(at18, (byte)(at18 * 0.9f), (byte)(at18 * 0.75f));
+            Color oldAt18 = World3D.GetTileLight(100, 200, CaveLight3D.OldBlockFloor, underground: true);
+            CaveLight3D.SetOverride(CaveLight3D.DefaultTorchStrength, CaveLight3D.OldCaveBrightness);
+            Color defAt18 = World3D.GetTileLight(100, 200, CaveLight3D.OldBlockFloor, underground: true);
+            CaveLight3D.SetOverride(CaveLight3D.MaxTorchStrength, CaveLight3D.OldCaveBrightness);
+            Color maxAt18 = World3D.GetTileLight(100, 200, CaveLight3D.OldBlockFloor, underground: true);
+            Assert(defAt18.R > oldAt18.R + 30 && maxAt18.R > defAt18.R + 20,
+                $"torch boost at 18 tiles too small: old {oldAt18.R}, def {defAt18.R}, max {maxAt18.R}");
+
+            // Smooth toe across vanilla's 0.0185 (~5/255) cutoff: no hard jump even in dark caves.
+            mockLight = new Color(5, 5, 5);
+            Color atCut = World3D.GetTileLight(100, 200, CaveLight3D.OldBlockFloor, underground: true);
+            mockLight = new Color(4, 4, 4);
+            Color belowCut = World3D.GetTileLight(100, 200, CaveLight3D.OldBlockFloor, underground: true);
+            Assert(Math.Abs(atCut.R - belowCut.R) <= 4, $"cutoff step at 0.0185: {belowCut.R} -> {atCut.R}");
+
+            // Natural glowing mushroom hue (blue) stays blue and reaches farther.
+            CaveLight3D.SetOverride(CaveLight3D.DefaultTorchStrength, CaveLight3D.DefaultCaveBrightness);
+            mockLight = new Color(25, 68, 112);
+            Color mush = World3D.GetTileLight(100, 200, CaveLight3D.OldBlockFloor, underground: true);
+            Assert(mush.B > mush.G + 30 && mush.G > mush.R + 25 && mush.B > 140, $"natural mushroom light lost hue or boost: {mush}");
+
+            // 2. Cave brightness progression + fog progression (with no light at all).
+            mockLight = Color.Black;
+            CaveLight3D.SetOverride(CaveLight3D.DefaultTorchStrength, CaveLight3D.DefaultCaveBrightness);
+            Color defDark = World3D.GetTileLight(100, 200, CaveLight3D.OldBlockFloor, underground: true);
+            CaveLight3D.UndergroundFog(out float defFogStart, out float defFogEnd, out Vector3 defFogCol);
+            CaveLight3D.SetOverride(CaveLight3D.MaxTorchStrength, CaveLight3D.MaxCaveBrightness);
+            Color maxDark = World3D.GetTileLight(100, 200, CaveLight3D.OldBlockFloor, underground: true);
+            CaveLight3D.UndergroundFog(out float maxFogStart, out float maxFogEnd, out Vector3 maxFogCol);
+            Assert(defDark.B > oldDark.B + 25 && maxDark.B > defDark.B + 25 && maxDark.B < 140,
+                $"cave brightness progression wrong: old {oldDark}, def {defDark}, max {maxDark}");
+            Assert(defFogStart > oldFogStart && defFogEnd > oldFogEnd && defFogCol.Z > 0.02f && defFogCol.Z < 0.2f,
+                $"default cave fog wrong: {defFogStart}..{defFogEnd} {defFogCol}");
+            Assert(maxFogStart > defFogStart && maxFogEnd > defFogEnd && maxFogCol.Z > defFogCol.Z,
+                $"strongest cave fog wrong: {maxFogStart}..{maxFogEnd} {maxFogCol}");
+
+            // 3. Surface lighting is completely unaffected by cave settings.
+            Color surf = World3D.GetTileLight(100, 100, 0.35f, underground: false);
+            Assert(surf.R == 89 && surf.G == 89 && surf.B == 89, $"surface floor changed: {surf}");
+
+            // 4. 3D Warm reach along X, Y, and Z + live settings relight + agreement across blocks/walls/props/entities/items/water/hands.
+            mockLight = Color.Black;
+            Flat();
+            // Carve an underground chamber with cabin walls, a plant, and water below it.
+            Air(1030, 140, 1060, 155, WallID.Wood);
+            Stone(1030, 156, 1060, 162);
+            Pool(1042, 154, 1046, 155);
+            Stone(1040, 155, 1040, 155, TileID.Plants);
+            World3D.Reset();
+            World3D.MineBlock(1045, 148, World3D.RoomZMax + 1); // expose WallBack quad inside the underground room
+            Liquid3D.Reset();
+            Waterfall3D.Reset();
+
+            var spriteLight = typeof(Renderer3D).GetMethod("SpriteLight", BindingFlags.NonPublic | BindingFlags.Instance);
+            Assert(spriteLight != null, "SpriteLight missing");
+            Color Sprite(Renderer3D r, int tx, int ty, float z)
+                => (Color)spriteLight.Invoke(r, new object[] { tx, ty, z, CaveLight3D.OldBlockFloor });
+
+            using var renderer = RendererChecks.NewRenderer();
+            var view = RendererChecks.View(1045, 148, underground: true);
+            CaveLight3D.SetOverride(CaveLight3D.OldTorchStrength, CaveLight3D.OldCaveBrightness);
+            RendererChecks.Settle(renderer, view);
+
+            // At Old dark with no torch: blocks, hands, entities, and water all stay dark (nothing glows!).
+            Color oldBlock = Brightest(renderer, 1045, 155.5f, 1, 1, Layer.Opaque);
+            var player = new Player3D { Position = new Vector3(1045.5f, -154f, World3D.HomeZ + 0.5f) };
+            Color oldHand = renderer.SampleHandLight(player);
+            Color oldMob = Sprite(renderer, 1045, 154, World3D.HomeZ + 0.5f);
+            Color oldWaterLight = World3D.GetTileLight(1044, 155, CaveLight3D.OldBlockFloor, underground: true);
+            Assert(oldBlock.R <= 10 && oldHand.R <= 10 && oldMob.R <= 10 && oldWaterLight.R <= 10,
+                $"something glows in old dark cave: block {oldBlock}, hand {oldHand}, mob {oldMob}, water {oldWaterLight}");
+
+            // Switch live to Default WITHOUT resetting world or renderer: chunks relight on next Settle!
+            int liveBefore = CaveLight3D.LiveVersion;
+            CaveLight3D.SetOverride(CaveLight3D.DefaultTorchStrength, CaveLight3D.DefaultCaveBrightness);
+            Assert(CaveLight3D.LiveVersion > liveBefore, "LiveVersion did not bump on setting change");
+            RendererChecks.Settle(renderer, view);
+            Color defBlock = Brightest(renderer, 1045, 155.5f, 1, 1, Layer.Opaque);
+            Color defWall = Brightest(renderer, 1045, 148, 1, 1, Layer.WallBack, Layer.WallFront);
+            Color defProp = Brightest(renderer, 1040, 155, 1, 1, Layer.Prop);
+            Color defHand = renderer.SampleHandLight(player);
+            Color defMob = Sprite(renderer, 1045, 154, World3D.HomeZ + 0.5f);
+            Color defWater = World3D.GetTileLight(1044, 155, CaveLight3D.OldBlockFloor, underground: true);
+            Assert(defBlock.B > oldBlock.B + 25, $"live setting change did not relight blocks: {oldBlock} -> {defBlock}");
+            Assert(Math.Abs(defBlock.B - defHand.B) <= 5 && Math.Abs(defBlock.B - defMob.B) <= 5
+                && Math.Abs(defBlock.B - defProp.B) <= 5 && Math.Abs(defBlock.B - defWater.B) <= 5,
+                $"cave objects disagree in dark: block {defBlock}, prop {defProp}, mob {defMob}, water {defWater}, hand {defHand}");
+            Assert(defWall.B > 25 && defWall.B < defBlock.B, $"wall should sit slightly recessed behind block: wall {defWall}, block {defBlock}");
+
+            // Place a 3D torch off HomeZ inside the room and verify reach in X, Y, Z AND agreement of mob/hand/water/blocks!
+            int tz = World3D.HomeZ + 3;
+            Assert(World3D.PlaceProp(1045, 155, tz, TileID.Torches), "failed to place 3D torch");
+            RendererChecks.Settle(renderer, view);
+
+            var torchPt = new Vector3(1045.5f, -155.5f, tz + 0.5f);
+            var list = new System.Collections.Generic.List<Vector3> { torchPt };
+            var oldP = new CaveLight3D.WarmParams(CaveLight3D.OldTorchStrength, CaveLight3D.OldCaveBrightness);
+            var defP = new CaveLight3D.WarmParams(CaveLight3D.DefaultTorchStrength, CaveLight3D.DefaultCaveBrightness);
+            var maxP = new CaveLight3D.WarmParams(CaveLight3D.MaxTorchStrength, CaveLight3D.MaxCaveBrightness);
+            Color baseDark = new(10, 10, 10);
+            // 16 blocks away along X, Y, and Z: Old is 0 (radius 10), Default clearly warms, Strongest warms more!
+            foreach (var offset in new[] { new Vector3(16, 0, 0), new Vector3(0, 16, 0), new Vector3(0, 0, 16) })
+            {
+                Vector3 q = torchPt + offset;
+                Color cOld = CaveLight3D.Warm(baseDark, q.X, q.Y, q.Z, false, default, list, in oldP);
+                Color cDef = CaveLight3D.Warm(baseDark, q.X, q.Y, q.Z, false, default, list, in defP);
+                Color cMax = CaveLight3D.Warm(baseDark, q.X, q.Y, q.Z, false, default, list, in maxP);
+                Assert(cOld.R == baseDark.R && cDef.R > baseDark.R + 60 && cMax.R > cDef.R + 40,
+                    $"3D torch reach along {offset}: old {cOld.R}, def {cDef.R}, max {cMax.R}");
+            }
+
+            // Beside the 3D torch, mob, hand, and water warm up together with blocks!
+            Color litBlock = Brightest(renderer, 1045, 155.5f, 1, 1, Layer.Opaque);
+            Color litMob = Sprite(renderer, 1045, 154, tz + 0.5f);
+            Color litHand = renderer.SampleHandLight(new Player3D { Position = new Vector3(1045.5f, -154f, tz + 0.5f) });
+            Color litWater = CaveLight3D.WarmLive(World3D.GetTileLight(1044, 155, CaveLight3D.OldBlockFloor, underground: true),
+                1044.5f, -155.5f, tz + 0.5f);
+            Assert(litBlock.R > 200 && litMob.R > 200 && litHand.R > 200 && litWater.R > 200,
+                $"objects beside 3D torch did not warm together: block {litBlock}, mob {litMob}, hand {litHand}, water {litWater}");
+
+            // Remove the placed torch, then verify a held torch lights chunks and cleans up completely when put away!
+            Assert(World3D.MineOverrideProp(1045, 155, tz), "failed to remove 3D torch");
+            var heldView = new Renderer3D.ChunkView(1032, 148, new Vector3(1032.5f, -148f, World3D.HomeZ + 0.5f), true, true, null);
+            RendererChecks.Settle(renderer, heldView);
+            Color withHeld = Brightest(renderer, 1032, 155.5f, 1, 1, Layer.Opaque);
+            RendererChecks.Settle(renderer, heldView with { HoldingLight = false });
+            Color withoutHeld = Brightest(renderer, 1032, 155.5f, 1, 1, Layer.Opaque);
+            Assert(withHeld.R > withoutHeld.R + 80 && Math.Abs(withoutHeld.B - defBlock.B) <= 2,
+                $"held torch did not light and clear cleanly: on {withHeld}, off {withoutHeld}, ambient {defBlock}");
+        }
+        finally
+        {
+            CaveLight3D.ClearOverride();
+            World3D.Reset();
+            Liquid3D.Reset();
+            Waterfall3D.Reset();
+        }
+    }
 }

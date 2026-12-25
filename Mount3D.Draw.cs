@@ -130,7 +130,10 @@ public static partial class Mount3D
         Mount mount = local.mount;
         bool drill = mount.Type == MountID.Drill;
         float yaw = firstPerson ? body.Yaw : body.FacingYaw;
-        Color light = World3D.GetTileLight((int)MathF.Floor(body.Position.X), (int)MathF.Floor(-body.Position.Y - 1f));
+        bool underground = Renderer3D.IsUnderground(local);
+        Color light = World3D.GetTileLight((int)MathF.Floor(body.Position.X), (int)MathF.Floor(-body.Position.Y - 1f),
+            underground ? CaveLight3D.OldBlockFloor : 0.35f, underground);
+        light = CaveLight3D.WarmLive(light, body.Position.X, body.Position.Y + 1f, body.Position.Z);
 
         Vector2 savedScreen = Main.screenPosition, savedVelocity = local.velocity;
         int savedDirection = local.direction;

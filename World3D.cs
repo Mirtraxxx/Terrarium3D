@@ -21,11 +21,15 @@ public static class World3D
     private static readonly HashSet<long> OverrideColumns = new(); // key >> 8
     private static readonly HashSet<long> LightProps = new();      // torch/campfire keys
 
+    private static bool IsLightPropTile(ushort type) => type is TileID.Torches or TileID.Campfire
+        or TileID.Candles or TileID.WaterCandle or TileID.PeaceCandle or TileID.ShadowCandle
+        or TileID.HangingLanterns or TileID.Chandeliers or TileID.Candelabras or TileID.Lamps;
+
     private static void SetOverride(long key, ushort stored)
     {
         Overrides[key] = stored;
         OverrideColumns.Add(key >> 8);
-        if (stored == TileID.Torches + 1 || stored == TileID.Campfire + 1)
+        if (stored > 0 && IsLightPropTile((ushort)(stored - 1)))
             LightProps.Add(key);
         else if (LightProps.Count > 0)
             LightProps.Remove(key);
@@ -2830,11 +2834,14 @@ public static class World3D
     }
 
     // Real Terraria lighting for a tile column, floored so caves stay readable.
-    public static Color GetTileLight(int tx, int ty, float minBrightness = 0.28f)
+    // When underground, applies CaveLight3D's torch boost and cave brightness floor.
+    public static Color GetTileLight(int tx, int ty, float minBrightness = 0.28f, bool underground = false)
     {
         try
         {
             Color c = Lighting.GetColor(tx, ty);
+            if (underground)
+                return CaveLight3D.ApplyUndergroundLight(c, minBrightness);
             byte floor = (byte)Math.Clamp(minBrightness * 255f, 0f, 255f);
             return new Color(
                 (byte)Math.Max(c.R, floor),
@@ -3002,6 +3009,9 @@ public static class World3D
     // tiles (in the tx/ty plane) of the centre, and refreshes their vanilla
     // 2D light so caves brighten even when the prop sits on an outer Z layer.
     public static void CollectNearbyLightProps(int centerTx, int centerTy, int range, List<Vector3> outPositions)
+        => CollectNearbyLightProps(centerTx, centerTy, range, outPositions, addVanillaLight: true);
+
+    public static void CollectNearbyLightProps(int centerTx, int centerTy, int range, List<Vector3> outPositions, bool addVanillaLight)
     {
         if (outPositions == null)
             return;
@@ -3016,6 +3026,8 @@ public static class World3D
             if (dx * dx + dy * dy > range * range)
                 continue;
             outPositions.Add(new Vector3(tx + 0.5f, -(ty + 0.5f), z + 0.5f));
+            if (!addVanillaLight)
+                continue;
             try
             {
                 Lighting.AddLight(tx, ty, 0.95f, 0.78f, 0.52f);

@@ -44,6 +44,7 @@ public static class Checks
         ("grass-joins", GrassTopChecks.Joins),
         ("daylight-props", DaylightChecks.Props),
         ("daylight-water", DaylightChecks.Water),
+        ("cave-lighting", DaylightChecks.CaveLighting),
         ("horizon-grass", GrassTopChecks.Distance),
         ("mesh-trees", RendererChecks.MeshTrees),
         ("horizon-bounds", HorizonChecks.Bounds),

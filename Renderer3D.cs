@@ -142,6 +142,7 @@ namespace Terrarium3D
             public Rectangle Urgent;
             public bool NeedsMesh = true, HasMesh, Evicted;
             public bool RelightAfterEdit;
+            public bool HadHeldLight;
             // The layer each tree, plant and object of the core was last drawn on.
             public readonly List<(int Tx, int Ty, ushort Type, float Z)> Props = new();
             public ChunkMesh Job;
@@ -190,6 +191,7 @@ namespace Terrarium3D
             public bool HoldingLight;
             public Vector3 LightOrigin;
             public readonly List<Vector3> PlacedLights = new();
+            public CaveLight3D.WarmParams WarmParams;
             public CellInfo[] Cells; // by grid value; entries in use are complete before the worker starts
 
             public readonly List<MovingPart> Parts = new();
@@ -304,6 +306,8 @@ namespace Terrarium3D
         private bool _holdingLight;
         private Vector3 _lightOrigin;
         private readonly List<Vector3> _placedTorchLights = new();
+        private readonly List<Vector3> _chunkLights = new();
+        private int _lastLightSettingsVersion;
         private BasicEffect _effect;
         private AlphaTestEffect _propEffect;
         private Texture2D _whiteTexture;
@@ -332,7 +336,7 @@ namespace Terrarium3D
         internal readonly HorizonLod3D Horizon = new();
         internal bool HorizonEnabled = true;
         private ulong _refreshLightAt;
-        private float PropFloor => _underground ? 0.04f : 0.35f;
+        private float PropFloor => _underground ? CaveLight3D.OldBlockFloor : 0.35f;
         internal static float WallZ => World3D.Depth - 0.04f;
 
         public void Draw(GraphicsDevice gd, Player3D player, Raycast3D.HitResult? target)
@@ -415,15 +419,23 @@ namespace Terrarium3D
                 }
 
                 // Surface fog follows contiguous committed pages during streaming.
-                // Caves: black fog pushed out so torch light matters.
+                // Caves: fog distance and tone follow CaveLight3D settings.
                 // Hell: volcanic dark-red fog pushed further out so the wide
                 // cavern reads as vast instead of pitch black.
                 bool inHell = Main.LocalPlayer?.ZoneUnderworldHeight == true;
-                float fogEnd = inHell ? 125f : (_underground ? 74f : Horizon.FogEnd);
-                float fogStart = inHell ? 52f : (_underground ? 38f : fogEnd * (550f / 850f));
-                Vector3 fogVec = (_underground && !inHell) ? Vector3.Zero : fogColor.ToVector3();
-                if (_underground)
+                float fogStart, fogEnd;
+                Vector3 fogVec;
+                if (_underground && !inHell)
+                {
+                    CaveLight3D.UndergroundFog(out fogStart, out fogEnd, out fogVec);
                     BiomeBackground.GetUndergroundFog(ugBgMode, eye, forward, inHell, ref fogStart, ref fogEnd, ref fogVec);
+                }
+                else
+                {
+                    fogEnd = inHell ? 125f : Horizon.FogEnd;
+                    fogStart = inHell ? 52f : fogEnd * (550f / 850f);
+                    fogVec = fogColor.ToVector3();
+                }
                 FirstPerson3D.LiquidFog(ref fogStart, ref fogEnd, ref fogVec, _underground);
 
                 _visibleChunks.Clear();
@@ -517,7 +529,7 @@ namespace Terrarium3D
                 MobilityVfx3D.Draw(gd, _effect.View, _effect.Projection, player);
                 Mount3D.Draw(gd, _effect.View, _effect.Projection, player, !thirdPerson && !diorama, diorama,
                     _effect.FogStart, _effect.FogEnd, _effect.FogColor);
-                Grapple3D.Draw(gd, _effect.View, _effect.Projection, player, PropFloor, fogStart, fogEnd, fogVec);
+                Grapple3D.Draw(gd, _effect.View, _effect.Projection, player, PropFloor, fogStart, fogEnd, fogVec, _underground);
 
                 // Crystal-clear 3D water, lava, honey, and shimmer volumes.
                 if (_underground || inHell) Liquid3D.Prepare(player, diorama, _underground);
@@ -1219,10 +1231,14 @@ namespace Terrarium3D
             int px = view.Px, py = view.Py;
             UndergroundBackgroundStyle ugBg = WantedUndergroundBackground();
             bool ugBgChanged = ugBg != _lastUndergroundBg;
+            _lastUndergroundBg = ugBg;
+            int lightSettingsVersion = CaveLight3D.SettingsVersion;
+            bool lightSettingsChanged = lightSettingsVersion != _lastLightSettingsVersion;
+            _lastLightSettingsVersion = lightSettingsVersion;
             bool relit = view.Underground != _underground
                 || (ugBg == UndergroundBackgroundStyle.Today && view.BiomeBg != _biomeBg)
-                || ugBgChanged;
-            _lastUndergroundBg = ugBg;
+                || ugBgChanged
+                || (view.Underground && lightSettingsChanged);
             bool reshaped = depth != _lastDepth || World3D.RoomDepth != _lastRoomDepth;
             Color daylight = SurfaceDaylight();
             // Any channel: an eclipse or a Blood Moon changes the hue more than the red.
@@ -1232,6 +1248,7 @@ namespace Terrarium3D
             bool edited = World3D.Version != _lastVersion;
             // Terraria propagates light several ticks after a torch edit.
             // A conversion changes no light, so background edits schedule no relight.
+            float relightStep = CaveLight3D.TorchStrength > 1.5f ? 4f : 3.5f;
             if (relit || reshaped || World3D.UrgentVersion != _lastUrgent)
                 _refreshLightAt = Main.GameUpdateCount + 12;
             else if (_refreshLightAt != ulong.MaxValue && Main.GameUpdateCount >= _refreshLightAt)
@@ -1239,8 +1256,8 @@ namespace Terrarium3D
                 _refreshLightAt = ulong.MaxValue;
                 RelightNear(px, py, true);
             }
-            else if ((view.Underground || !Main.dayTime) && (view.HoldingLight != _holdingLight
-                || (view.HoldingLight && Vector3.DistanceSquared(view.LightOrigin, _lightOrigin) >= 12.25f)))
+            if ((view.Underground || !Main.dayTime) && (view.HoldingLight != _holdingLight
+                || (view.HoldingLight && Vector3.DistanceSquared(view.LightOrigin, _lightOrigin) >= relightStep * relightStep)))
             {
                 RelightNear(px, py, false);
             }
@@ -1255,6 +1272,7 @@ namespace Terrarium3D
             // Vanilla's light of every torch on screen.
             _placedTorchLights.Clear();
             World3D.CollectNearbyLightProps(px, py, ViewRadiusX, _placedTorchLights);
+            CaveLight3D.SetLiveLights(_holdingLight, _lightOrigin, _placedTorchLights);
 
             int minChunkX = FloorDiv(px - ViewRadiusX, ChunkWidth);
             int maxChunkX = FloorDiv(px + ViewRadiusX, ChunkWidth);
@@ -1344,13 +1362,16 @@ namespace Terrarium3D
             return chunk;
         }
 
-        // Marks chunks within ~14 tiles for a light refresh. Their mesh stays on
+        // Marks chunks within torch reach for a light refresh. Their mesh stays on
         // screen until the new one is ready, so nothing flickers.
         private void RelightNear(int px, int py, bool afterEdit)
         {
+            int range = Math.Max(14, (int)MathF.Ceiling(CaveLight3D.WarmRadius) + 6);
             foreach (var chunk in _chunks.Values)
             {
-                if (TilesBetween(chunk.Core, px, py) <= 14 || (afterEdit && chunk.RelightAfterEdit))
+                if (TilesBetween(chunk.Core, px, py) <= range
+                    || (!afterEdit && chunk.HadHeldLight)
+                    || (afterEdit && chunk.RelightAfterEdit))
                     chunk.NeedsMesh = !chunk.Core.IsEmpty;
                 if (afterEdit)
                     chunk.RelightAfterEdit = false;
@@ -1642,6 +1663,7 @@ namespace Terrarium3D
                 chunk.HasMesh = true;
                 chunk.MeshSerial = mesh.Serial;
                 chunk.IsDistant = mesh.IsDistant;
+                chunk.HadHeldLight = mesh.HoldingLight;
                 chunk.Ranges = mesh.Ranges.ToArray();
                 chunk.Parts = mesh.Parts.ToArray();
                 chunk.Bounds = mesh.Bounds;
@@ -1837,14 +1859,14 @@ namespace Terrarium3D
         }
 
         private Color PropLight(ChunkMesh chunk, int tx, int ty)
-            => Daylit(chunk, _underground, tx, ty, World3D.GetTileLight(tx, ty, PropFloor));
+            => Daylit(chunk, _underground, tx, ty, World3D.GetTileLight(tx, ty, PropFloor, _underground));
 
         private readonly byte[] _pointSteps = new byte[PointSize * PointSize], _pointWater = new byte[PointSize * PointSize];
 
         // The light of something drawn every frame in tile tx,ty: what a mesh there gets.
         private Color EntityLight(int tx, int ty, float floor, float z)
         {
-            Color local = World3D.GetTileLight(tx, ty, floor);
+            Color local = World3D.GetTileLight(tx, ty, floor, _underground);
             if (_underground || ty > Main.worldSurface + SunReach)
                 return local;
             if (ty < Relief3D.SkyRow(tx, (int)z, World3D.Depth))
@@ -1861,6 +1883,19 @@ namespace Terrarium3D
                 water = _pointWater[_pointWater.Length / 2];
             }
             return SurfaceLight(local, SurfaceDaylight(), steps, water);
+        }
+
+        // Same as EntityLight plus 3D warm light from held and placed torches at depth z.
+        private Color SpriteLight(int tx, int ty, float z, float floor)
+            => Warm(EntityLight(tx, ty, floor, z), tx, ty, z);
+
+        // Light at the player's hands in first person so the held item agrees with the cave or daylight.
+        internal Color SampleHandLight(Player3D player)
+        {
+            if (player == null)
+                return Color.White;
+            Vector3 eye = player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+            return SpriteLight((int)MathF.Floor(eye.X), (int)MathF.Floor(-eye.Y), eye.Z, PropFloor);
         }
 
         // Main-thread half of a build: copies what the worker reads and emits
@@ -1900,16 +1935,18 @@ namespace Terrarium3D
                 ReadSunSteps(chunk.Core.X - SunReach, chunk.Core.Y - SunReach, SunWidth, SunHeight,
                     mesh.SunSteps, mesh.SunWater);
 
-            BoundingBox box = new(new Vector3(chunk.Core.Left - 10, -chunk.Core.Bottom - 10, -10),
-                new Vector3(chunk.Core.Right + 10, -chunk.Core.Top + 10, depth + 10));
+            mesh.WarmParams = CaveLight3D.CurrentWarm;
+            float reach = mesh.WarmParams.Radius;
+            BoundingBox box = new(new Vector3(chunk.Core.Left - reach, -chunk.Core.Bottom - reach, -reach),
+                new Vector3(chunk.Core.Right + reach, -chunk.Core.Top + reach, depth + reach));
             mesh.LightOrigin = _lightOrigin;
             mesh.HoldingLight = _holdingLight && box.Contains(_lightOrigin) != ContainmentType.Disjoint;
             // Around the chunk, not around the player: a mesh built from afar is kept on arrival.
-            _placedTorchLights.Clear();
+            _chunkLights.Clear();
             World3D.CollectNearbyLightProps(chunk.Core.Center.X, chunk.Core.Center.Y,
-                chunk.Core.Width + chunk.Core.Height + 20, _placedTorchLights);
-            _placedTorchLights.RemoveAll(light => box.Contains(light) == ContainmentType.Disjoint);
-            mesh.PlacedLights.AddRange(_placedTorchLights);
+                chunk.Core.Width + chunk.Core.Height + (int)MathF.Ceiling(reach), _chunkLights, addVanillaLight: false);
+            _chunkLights.RemoveAll(light => box.Contains(light) == ContainmentType.Disjoint);
+            mesh.PlacedLights.AddRange(_chunkLights);
 
             if (mesh.Grid.Length != chunk.Grid.Length)
                 mesh.Grid = new ushort[chunk.Grid.Length];
@@ -1956,7 +1993,7 @@ namespace Terrarium3D
                 && grid.AsSpan(tile * depth, depth).IndexOfAnyExcept((ushort)0) < 0)
                 return; // open sky
 
-            Color local = World3D.GetTileLight(tx, ty, underground ? 0.03f : 0.35f);
+            Color local = World3D.GetTileLight(tx, ty, underground ? CaveLight3D.OldBlockFloor : 0.35f, underground);
             // Blocks in walled air are what the wall looks like in 3D, so they take its
             // light; doors and tracks stand in front of it, like the other props.
             chunk.TileLight[tile] = Daylit(chunk, underground, tx, ty, local, wall: true);
@@ -2010,7 +2047,7 @@ namespace Terrarium3D
                         crop = new Rectangle(0, 0, 16, 16);
                     UVRect wallUv = FrameUv(wall, crop);
                     Color wallLight = Daylit(chunk, underground, tx, ty,
-                        World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.35f), wall: true) * 0.72f;
+                        World3D.GetTileLight(tx, ty, underground ? CaveLight3D.OldWallFloor : 0.35f, underground), wall: true) * 0.72f;
                     bool isRoom = World3D.IsRoomWallTile(tx, ty);
                     float zFront, zBack;
                     int frontVoxel, backVoxel;
@@ -2033,7 +2070,7 @@ namespace Terrarium3D
                     // No wall stands on the glass above land that slopes down to it.
                     if (!IsSolid(backVoxel) && (isRoom || !Relief3D.Uncovered(tx, ty, backVoxel, depth)))
                     {
-                        Color shade = Warm(wallLight, tx, ty, zBack);
+                        Color shade = Warm(chunk, wallLight, tx, ty, zBack);
                         shade.A = 255;
                         bool contactBack = !IsExposedBelow(backVoxel);
                         EmitQuad(chunk.Bucket(Layer.WallBack, t.WallType, wall), new(tx, -ty - 1, zBack), new(tx + 1, -ty - 1, zBack),
@@ -2042,7 +2079,7 @@ namespace Terrarium3D
                     }
                     if (!IsSolid(frontVoxel) && (isRoom || !Relief3D.Uncovered(tx, ty, frontVoxel, depth)))
                     {
-                        Color shade = Warm(wallLight, tx, ty, zFront);
+                        Color shade = Warm(chunk, wallLight, tx, ty, zFront);
                         shade.A = 255;
                         bool contactFront = !IsExposedBelow(frontVoxel);
                         EmitQuad(chunk.Bucket(Layer.WallFront, t.WallType, wall), new(tx + 1, -ty - 1, zFront), new(tx, -ty - 1, zFront),
@@ -2075,7 +2112,7 @@ namespace Terrarium3D
                                 doorStyle = door3D.Style;
                                 doorFrameX = door3D.SwingDir < 0 ? 36 : 0;
                             }
-                            EmitDoor(models, tx, ty, oz, propType == TileID.OpenDoor, doorFrameX, doorStyle, tileLight, widthZ: 1f);
+                            EmitDoor(chunk, models, tx, ty, oz, propType == TileID.OpenDoor, doorFrameX, doorStyle, tileLight, widthZ: 1f);
                         }
                     }
                     continue;
@@ -2111,7 +2148,7 @@ namespace Terrarium3D
                         if (!Fits(overrideTex, source))
                             continue;
                         UVRect overrideRect = FrameUv(overrideTex, source);
-                        Color overrideLight = Warm(PropLight(chunk, cx, cy), cx, cy, oz + 0.5f);
+                        Color overrideLight = Warm(chunk, PropLight(chunk, cx, cy), cx, cy, oz + 0.5f);
                         if (IsFurniture(propType))
                         {
                             float fz = oz + 0.5f;
@@ -2139,7 +2176,7 @@ namespace Terrarium3D
                     {
                     // A door that opens left has its hinge in the right column.
                     int frameX = t.TileFrameX % 72;
-                    EmitDoor(models, open && frameX >= 36 ? tx + 1 : tx, ty, World3D.HomeOf(tx, ty),
+                    EmitDoor(chunk, models, open && frameX >= 36 ? tx + 1 : tx, ty, World3D.HomeOf(tx, ty),
                         open, frameX, t.TileFrameY / 54, tileLight);
                 }
                 return;
@@ -2147,7 +2184,7 @@ namespace Terrarium3D
 
             if (t.HasTile && t.TileType == TileID.MinecartTrack)
             {
-                EmitTrack(models, tx, ty, tileLight);
+                EmitTrack(chunk, models, tx, ty, tileLight);
                 return;
             }
 
@@ -2169,7 +2206,7 @@ namespace Terrarium3D
                 && ComputeFrameRect(propTex, t, tx, ty, out UVRect propRect))
             {
                 var propBucket = chunk.PropBucket(t.TileType);
-                Color propLight = Warm(PropLight(chunk, tx, ty), tx, ty, zCenter);
+                Color propLight = Warm(chunk, PropLight(chunk, tx, ty), tx, ty, zCenter);
                 if (t.TileType == TileID.MushroomPlants)
                     propLight = new Color(140, 195, 255);
                 else if (t.TileType == TileID.ManaCrystal)
@@ -2261,7 +2298,6 @@ namespace Terrarium3D
                     if (first < 0)
                         continue;
                     Color tileLight = mesh.TileLight[tile];
-                    Color plainLight = Warm(tileLight, tx, ty, 0, false, default, null);
                     bool isSealed = ty >= mesh.SealedTy;
                     for (int z = first; z < depth; z++)
                     {
@@ -2285,8 +2321,8 @@ namespace Terrarium3D
                                 SurfaceLight(tileLight, mesh.Daylight, ty - sky + 1, 0).ToVector3()));
                         Color lit = lights
                             ? Warm(own, tx, ty, z + 0.5f,
-                                mesh.HoldingLight, mesh.LightOrigin, mesh.PlacedLights)
-                            : own == tileLight ? plainLight : Warm(own, tx, ty, 0, false, default, null);
+                                mesh.HoldingLight, mesh.LightOrigin, mesh.PlacedLights, in mesh.WarmParams)
+                            : own;
                         ushort type = (ushort)(cell - 1);
                         if (mesh.Trees != null)
                             lit = TreeVoxel(mesh, lit, type, tx, ty, z, occ, i, stepX, stepY);
@@ -2328,33 +2364,17 @@ namespace Terrarium3D
         }
 
         private Color Warm(Color shade, int x, int y, float z)
-            => Warm(shade, x, y, z, _holdingLight, _lightOrigin, _placedTorchLights);
+        {
+            CaveLight3D.WarmParams p = CaveLight3D.CurrentWarm;
+            return CaveLight3D.Warm(shade, x + 0.5f, -y - 0.5f, z, _holdingLight, _lightOrigin, _placedTorchLights, in p);
+        }
+
+        private static Color Warm(ChunkMesh mesh, Color shade, int x, int y, float z)
+            => CaveLight3D.Warm(shade, x + 0.5f, -y - 0.5f, z, mesh.HoldingLight, mesh.LightOrigin, mesh.PlacedLights, in mesh.WarmParams);
 
         private static Color Warm(Color shade, int x, int y, float z,
-            bool holdingLight, Vector3 lightOrigin, List<Vector3> placedLights)
-        {
-            Vector3 point = new(x + 0.5f, -y - 0.5f, z);
-            Vector3 total = shade.ToVector3();
-            if (holdingLight)
-            {
-                float d2 = Vector3.DistanceSquared(lightOrigin, point);
-                if (d2 < 100f)
-                {
-                    float weight = 1f - MathF.Sqrt(d2) / 10f;
-                    total += new Color(255, 195, 115).ToVector3() * (weight * weight);
-                }
-            }
-            // Placed 3D torches/campfires on any Z layer: warm orange falloff.
-            for (int i = 0; placedLights != null && i < placedLights.Count; i++)
-            {
-                float d2 = Vector3.DistanceSquared(placedLights[i], point);
-                if (d2 >= 100f)
-                    continue;
-                float weight = 1f - MathF.Sqrt(d2) / 10f;
-                total += new Color(255, 140, 60).ToVector3() * (weight * weight * 0.85f);
-            }
-            return new Color(total);
-        }
+            bool holdingLight, Vector3 lightOrigin, List<Vector3> placedLights, in CaveLight3D.WarmParams p)
+            => CaveLight3D.Warm(shade, x + 0.5f, -y - 0.5f, z, holdingLight, lightOrigin, placedLights, in p);
 
         private Texture2D TextureOf(Chunk chunk, in DrawRange range)
         {
@@ -2504,12 +2524,12 @@ namespace Terrarium3D
             if (back) PointOut(-Vector3.UnitZ);
         }
 
-        private void EmitDoor(List<VertexPositionColorTexture> mesh, int tx, int ty, int z,
+        private static void EmitDoor(ChunkMesh chunk, List<VertexPositionColorTexture> mesh, int tx, int ty, int z,
             bool open, int frameX, int style, Color tileLight, float widthZ = 3f)
         {
             // Local Z starts at the outer edge of the hinge jamb.
             Vector3 root = new(tx + 0.5f, -(ty + 1), widthZ > 1.5f ? z - 1f : z);
-            Vector3 light = Warm(tileLight, tx, ty, z + 0.5f).ToVector3();
+            Vector3 light = Warm(chunk, tileLight, tx, ty, z + 0.5f).ToVector3();
             bool MatchesStyle(string itemName) => ItemID.Search.TryGetId(itemName, out int id)
                 && ContentSamples.ItemsByType.TryGetValue(id, out var item) && item.placeStyle == style;
             Color wood = style switch
@@ -2584,7 +2604,7 @@ namespace Terrarium3D
                     TileID.VineRope => new(102, 166, 65), TileID.SilkRope => new(241, 220, 182),
                     TileID.WebRope => new(200, 210, 226), _ => new(194, 139, 75)
                 };
-                Vector3 shade = fiber.ToVector3() * Warm(PropLight(chunk, tx, ty), tx, ty, zCenter).ToVector3();
+                Vector3 shade = fiber.ToVector3() * Warm(chunk, PropLight(chunk, tx, ty), tx, ty, zCenter).ToVector3();
                 for (int i = 0; i < 8; i++)
                 {
                     float phase = i * MathHelper.PiOver2;
@@ -2616,7 +2636,7 @@ namespace Terrarium3D
                 return true;
 
             Vector3 root = new(tx + width * 0.5f, -ty - height, zCenter);
-            Vector3 light = Warm(PropLight(chunk, tx, ty), tx, ty, root.Z).ToVector3();
+            Vector3 light = Warm(chunk, PropLight(chunk, tx, ty), tx, ty, root.Z).ToVector3();
             void Part(float x, float y, float z, float w, float h, float d, Color color, float lean = 0f) =>
                 Box(mesh, root, x, y, z, w, h, d, new Color(color.ToVector3() * light), lean);
             void Glow(float x, float y, float z, float w, float h, float d, Color color) =>
@@ -2755,13 +2775,13 @@ namespace Terrarium3D
             return true;
         }
 
-        private void EmitTrack(List<VertexPositionColorTexture> mesh, int tx, int ty, Color tileLight)
+        private static void EmitTrack(ChunkMesh chunk, List<VertexPositionColorTexture> mesh, int tx, int ty, Color tileLight)
         {
             int z = World3D.Home(tx, ty), first = mesh.Count;
             Minecart3D.RailEdges(tx, ty, out float leftY, out float rightY, out bool left, out bool right);
             float slope = rightY - leftY;
             Vector3 origin = new(tx, leftY, z + 0.5f);
-            Vector3 light = Warm(tileLight, tx, ty, origin.Z).ToVector3();
+            Vector3 light = Warm(chunk, tileLight, tx, ty, origin.Z).ToVector3();
             Color steel = new(new Color(231, 240, 249).ToVector3() * Vector3.Max(light, new Vector3(0.36f)));
             Color timber = new(new Color(161, 103, 60).ToVector3() * light);
             Color dark = new(new Color(99, 62, 40).ToVector3() * light);
@@ -2864,9 +2884,12 @@ namespace Terrarium3D
             }
 
             _effect.Texture = _whiteTexture;
+            _effect.DiffuseColor = SpriteLight((int)MathF.Floor(player.Position.X), (int)MathF.Floor(-player.Position.Y - 0.5f),
+                player.Position.Z, PropFloor).ToVector3();
             _effect.World = Matrix.CreateRotationZ(pitch) * Matrix.CreateTranslation(origin);
             DrawBoxes(gd, CartMesh, CartMesh.Length);
             _effect.World = Matrix.Identity;
+            _effect.DiffuseColor = Vector3.One;
         }
 
         private static Texture2D LoadWallTexture(ushort type)
@@ -3561,7 +3584,7 @@ namespace Terrarium3D
                     ? PlayerBillboard3D.CartWorld(feet, player.Position, Minecart3D.SlopePitch)
                     : Mount3D.BillboardWorld(player);
                 DrawSprite(gd, frame, frame.Bounds, PlayerBillboard3D.Right, feet.X, feet.Y - PlayerBillboard3D.BottomOffset,
-                    PlayerBillboard3D.Scale, EntityLight((int)feet.X, (int)-(feet.Y + 0.5f), PropFloor, feet.Z), false, feet.Z);
+                    PlayerBillboard3D.Scale, SpriteLight((int)feet.X, (int)-(feet.Y + 0.5f), feet.Z, PropFloor), false, feet.Z);
             }
             finally
             {
@@ -3682,7 +3705,7 @@ namespace Terrarium3D
                     frame = StripFrame(tex, count, index);
                 }
                 // Half a tile above the feet: at the feet it is the floor block's light.
-                Color shade = EntityLight((int)nx, (int)-(ny + 0.5f), Enemy3D.IsBossPart(npc) ? MathF.Max(PropFloor, 0.6f) : PropFloor, Enemy3D.GetZ(npc));
+                Color shade = SpriteLight((int)nx, (int)-(ny + 0.5f), nz, Enemy3D.IsBossPart(npc) ? MathF.Max(PropFloor, 0.6f) : PropFloor);
                 bool flip = Enemy3D.GetSpriteFlip(npc, right);
                 float scale = npc.scale / 16f;
                 float fogStart = _propEffect.FogStart, fogEnd = _propEffect.FogEnd;
@@ -3790,8 +3813,9 @@ namespace Terrarium3D
 
                 Rectangle frame = ItemFrame(item.type, tex);
                 float scale = 0.85f / Math.Max(frame.Width, frame.Height);
-                Color shade = EntityLight((int)ix, (int)-iy, MathF.Max(PropFloor, 0.35f), Item3D.GetZ(item));
-                DrawSprite(gd, tex, frame, right, ix, iy, scale, shade, zPos: Item3D.GetZ(item));
+                float iz = Item3D.GetZ(item);
+                Color shade = SpriteLight((int)ix, (int)-iy, iz, PropFloor);
+                DrawSprite(gd, tex, frame, right, ix, iy, scale, shade, zPos: iz);
             }
         }
 
@@ -3820,8 +3844,9 @@ namespace Terrarium3D
                 if (dx * dx + dy * dy > (float)ViewRadiusX * ViewRadiusX)
                     continue;
 
-                if (Enemy3D.DrawDeerclopsShot(gd, _propEffect, proj, right, EntityLight((int)ix, (int)-iy, PropFloor, Projectile3D.GetZ(proj)))
-                    || Enemy3D.DrawBossShot(gd, _propEffect, proj, right, EntityLight((int)ix, (int)-iy, MathF.Max(PropFloor, 0.6f), Projectile3D.GetZ(proj))))
+                float pz = Projectile3D.GetZ(proj);
+                if (Enemy3D.DrawDeerclopsShot(gd, _propEffect, proj, right, SpriteLight((int)ix, (int)-iy, pz, PropFloor))
+                    || Enemy3D.DrawBossShot(gd, _propEffect, proj, right, SpriteLight((int)ix, (int)-iy, pz, MathF.Max(PropFloor, 0.6f))))
                     continue;
 
                 var asset = TextureAssets.Projectile[proj.type];
@@ -3832,12 +3857,12 @@ namespace Terrarium3D
                 int count = proj.type < Main.projFrames.Length ? Main.projFrames[proj.type] : 1;
                 Rectangle frame = StripFrame(tex, count, proj.frame);
                 float scale = 1.2f / Math.Max(frame.Width, frame.Height);
-                Color shade = EntityLight((int)ix, (int)-iy, PropFloor, Projectile3D.GetZ(proj));
+                Color shade = SpriteLight((int)ix, (int)-iy, pz, PropFloor);
                 Projectile3D.GetSpritePose(proj, right, out float angle, out bool flip);
                 (float sin, float cos) = MathF.SinCos(angle);
                 Vector3 across = (right * cos - Vector3.Up * sin) * (frame.Width * scale * 0.5f);
                 Vector3 up = (right * sin + Vector3.Up * cos) * (frame.Height * scale * 0.5f);
-                Vector3 center = new(ix, iy, Projectile3D.GetZ(proj));
+                Vector3 center = new(ix, iy, pz);
                 UVRect uv = FrameUv(tex, frame);
                 float left = flip ? uv.U1 : uv.U0, rightU = flip ? uv.U0 : uv.U1;
                 _sprite[0] = _sprite[3] = new(center - across - up, shade, new Vector2(left, uv.V1));
@@ -4023,7 +4048,7 @@ namespace Terrarium3D
                 slot = GrassTops.Slot(type, sheet, tile.TileColor, painted);
                 sheet = painted;
             }
-            Color light = Warm(EntityLight(tx, ty, _underground ? 0.03f : 0.35f, z), tx, ty, z + 0.5f);
+            Color light = SpriteLight(tx, ty, z + 0.5f, _underground ? CaveLight3D.OldBlockFloor : 0.35f);
             light = new Color(light.ToVector3() * 0.8f);
             void Emit() => EmitVoxelFaces(plain, tx, ty, z, info, light, grass, slot, GrassTops.Style,
                 occ, at, stepX, stepY, false, false);

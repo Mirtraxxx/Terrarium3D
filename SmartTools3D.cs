@@ -72,6 +72,8 @@ namespace Terrarium3D
 
         // The blocks in the way of the tunnel being dug, the next one first. Empty when it is not digging.
         internal static readonly List<Point3> Tunnel = new();
+        // The cell where Smart Cursor will place the held platform. Highlighted and placed verbatim.
+        internal static Point3? PlaceTarget;
         private static Point3 _next;
 
         // Vanilla looks from every tile of the player's front to the mouse and takes the nearest block in the way,
@@ -128,6 +130,86 @@ namespace Terrarium3D
             next = new Raycast3D.HitResult(_next.X, _next.Y, _next.Z, alongX ? -Math.Sign(way.X) : 0, alongY ? -Math.Sign(way.Y) : 0,
                 alongX || alongY ? 0 : -Math.Sign(way.Z), Vector3.Distance(eye, Centre(_next)));
             return true;
+        }
+
+        internal static bool IsPlatformItem(Item item) => item is { IsAir: false, createTile: >= TileID.Dirt }
+            && item.createTile < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[item.createTile];
+
+        // Vanilla Step_Platforms adapted to 3D: extends an existing platform along the horizontal direction
+        // you face (level, or block-by-block stairs when looking clearly up/down), lets you widen a row by
+        // facing/aiming sideways, and falls back to the nearest valid cell along the aim ray.
+        internal static bool FindPlatformCell(Vector3 eye, Vector3 dir, float reach, Player3D body, out Point3 cell)
+        {
+            const float StairUpSin = 0.30f;    // ~17.5 deg up
+            const float StairDownSin = -0.45f; // ~26.7 deg down
+            const float PlatSnapReach = 2.5f;
+            cell = default;
+
+            int intent = dir.Y > StairUpSin ? -1 : dir.Y < StairDownSin ? 1 : 0; // tile Y: -1 up, +1 down
+            float hLen = MathF.Sqrt(dir.X * dir.X + dir.Z * dir.Z);
+            if (hLen > 0.05f)
+            {
+                int fx = MathF.Abs(dir.X) >= MathF.Abs(dir.Z) ? Math.Sign(dir.X) : 0;
+                int fz = fx == 0 ? Math.Sign(dir.Z) : 0;
+                int px = (int)MathF.Floor(body.Position.X);
+                int pz = (int)MathF.Floor(body.Position.Z);
+                int footY = (int)MathF.Floor(-body.Position.Y + 0.05f);
+
+                int anchorY = World3D.IsPlatform(px, footY, pz) ? footY
+                    : World3D.IsPlatform(px, footY + 1, pz) ? footY + 1
+                    : -1;
+                if (anchorY >= 0)
+                {
+                    int maxSteps = (int)MathF.Ceiling(reach) + 1;
+                    for (int k = 1; k <= maxSteps; k++)
+                    {
+                        var next = new Point3(px + fx * k, anchorY + intent * k, pz + fz * k);
+                        if (!World3D.InBounds(next.X, next.Y, next.Z)
+                            || Vector3.DistanceSquared(Centre(next), eye) > reach * reach)
+                            break;
+                        if (World3D.IsPlatform(next.X, next.Y, next.Z))
+                            continue;
+                        if (!IsEmpty(next) || !body.CanPlaceAt(next.X, next.Y, next.Z))
+                            return false;
+                        cell = next;
+                        return true;
+                    }
+                }
+            }
+
+            // Fallback (not standing on a platform, or starting off a solid block / aiming at a nearby edge):
+            // choose the valid empty cell nearest the aim ray, matching vanilla's Step_Platforms adjacency rules.
+            float best = PlatSnapReach * PlatSnapReach;
+            bool found = false;
+            bool foundPreferred = false;
+            foreach (Point3 at in Reachable(eye, reach))
+            {
+                Vector3 to = Centre(at) - eye;
+                float along = Vector3.Dot(to, dir);
+                if (along < 0.3f || along > reach)
+                    continue;
+                if (!IsEmpty(at) || !body.CanPlaceAt(at.X, at.Y, at.Z))
+                    continue;
+                bool sidePlat = TouchesPlatform(at);
+                bool diagPlat = intent == -1 ? TouchesPlatformAt(at.X, at.Y + 1, at.Z)
+                    : intent == 1 ? TouchesPlatformAt(at.X, at.Y - 1, at.Z)
+                    : false;
+                bool solidAnchor = Touches(at, below: true, above: false);
+                bool preferred = intent != 0 ? diagPlat : (sidePlat || solidAnchor);
+                if (!preferred && !sidePlat && !solidAnchor)
+                    continue;
+                float off = (to - dir * along).LengthSquared() + along * 0.001f;
+                if (off >= PlatSnapReach * PlatSnapReach)
+                    continue;
+                if ((preferred && !foundPreferred) || (preferred == foundPreferred && off < best))
+                {
+                    best = off;
+                    cell = at;
+                    found = true;
+                    foundPreferred = preferred;
+                }
+            }
+            return found;
         }
 
         // Aiming past an edge builds onto it: the empty cell against the world nearest the crosshair's line.
@@ -206,7 +288,10 @@ namespace Terrarium3D
                 || below && World3D.IsSolid(at.X, at.Y + 1, at.Z) || above && World3D.IsSolid(at.X, at.Y - 1, at.Z);
 
         private static bool TouchesPlatform(Point3 at)
-            => World3D.IsPlatform(at.X - 1, at.Y, at.Z) || World3D.IsPlatform(at.X + 1, at.Y, at.Z)
-                || World3D.IsPlatform(at.X, at.Y, at.Z - 1) || World3D.IsPlatform(at.X, at.Y, at.Z + 1);
+            => TouchesPlatformAt(at.X, at.Y, at.Z);
+
+        private static bool TouchesPlatformAt(int x, int y, int z)
+            => World3D.IsPlatform(x - 1, y, z) || World3D.IsPlatform(x + 1, y, z)
+                || World3D.IsPlatform(x, y, z - 1) || World3D.IsPlatform(x, y, z + 1);
     }
 }

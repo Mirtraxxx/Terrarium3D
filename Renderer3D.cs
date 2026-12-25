@@ -745,8 +745,8 @@ namespace Terrarium3D
                 // The drill's outline replaces the single-block wireframe.
                 bool outlined = Mount3D.DrawOutline(gd, _effect, _whiteTexture);
 
-                // Yellow wireframe around the targeted voxel.
-                if (target.HasValue && !outlined)
+                // Yellow wireframe around the targeted voxel (or Smart Cursor placement cell).
+                if ((target.HasValue || SmartTools3D.PlaceTarget.HasValue) && !outlined)
                 {
                     _effect.FogEnabled = false;
                     gd.BlendState = BlendState.Opaque;
@@ -754,7 +754,7 @@ namespace Terrarium3D
                     gd.RasterizerState = RasterizerState.CullNone;
                     gd.SamplerStates[0] = SamplerState.PointClamp;
                     _effect.Texture = _whiteTexture;
-                    DrawTargetWireframe(gd, target.Value);
+                    DrawTargetWireframe(gd, target);
                 }
 
                 // Over everything: the see-through drill with its rider, or the
@@ -5141,13 +5141,16 @@ namespace Terrarium3D
 
         // The block under the crosshair. With the Smart Cursor digging, its next block glows and the ones
         // after it are outlined, so the tunnel can be seen before it is dug.
-        private void DrawTargetWireframe(GraphicsDevice gd, Raycast3D.HitResult target)
+        private void DrawTargetWireframe(GraphicsDevice gd, Raycast3D.HitResult? target)
         {
             _targetLines.Clear();
             _targetFaces.Clear();
             bool smart = SmartTools3D.Tunnel.Count > 0;
-            if (!smart)
-                Box(target.Tx, target.Ty, target.Z, target.Z == World3D.Home(target.Tx, target.Ty) ? Color.Cyan : Color.Yellow);
+            bool smartPlace = !smart && SmartTools3D.PlaceTarget.HasValue;
+            if (!smart && !smartPlace && target is { } hit)
+                Box(hit.Tx, hit.Ty, hit.Z, hit.Z == World3D.Home(hit.Tx, hit.Ty) ? Color.Cyan : Color.Yellow);
+            if (smartPlace && SmartTools3D.PlaceTarget is { } place)
+                Glow(place, 0.014f, 0.075f, SmartTools3D.Yellow, SmartTools3D.Yellow * (0.28f + 0.1f * MathF.Sin(Main.GlobalTimeWrappedHourly * 6f)));
             for (int i = SmartTools3D.Tunnel.Count - 1; i >= 0; i--)
             {
                 SmartTools3D.Point3 cell = SmartTools3D.Tunnel[i];
@@ -5156,7 +5159,7 @@ namespace Terrarium3D
                 else
                     Glow(cell, 0.014f, 0.075f, SmartTools3D.Yellow, SmartTools3D.Yellow * (0.38f + 0.12f * MathF.Sin(Main.GlobalTimeWrappedHourly * 6f)));
             }
-            if (smart)
+            if (smart || smartPlace)
             {
                 gd.BlendState = BlendState.AlphaBlend;
                 gd.DepthStencilState = DepthStencilState.DepthRead;

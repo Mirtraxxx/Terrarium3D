@@ -1080,4 +1080,183 @@ public static class ToolChecks
             Checks.Assert(dropped > 0, $"extractinator dropped nothing for item {inputId}");
         }
     }
+
+    // Smart Cursor platform laying: starting from one platform, holding the button while facing
+    // each horizontal direction extends an unbroken row of 10 with 10 items consumed and the
+    // highlighted cell matching the placed cell every time; looking up builds block-by-block
+    // stairs; turning sideways widens a row; speed follows useTime * tileSpeed; off stays untouched.
+    public static void PlatformLaying()
+    {
+        Player p = SetupArena();
+        var sys = new TerrariumSystem();
+        int off = World3D.HomeZ + 20;
+        const int StartX = 200, Y = FloorY - 4;
+        bool prevSmart = SandboxHooks.SmartCursorActive;
+        var playerProp = typeof(TerrariumSystem).GetProperty("Player", Any);
+        var body = (Player3D)playerProp.GetValue(null);
+        Vector3 prevPos = body.Position;
+        bool prevGround = body.OnGround;
+        var targetProp = typeof(TerrariumSystem).GetProperty("CurrentTarget", Any);
+        var tryPlace = typeof(TerrariumSystem).GetMethod("TryFindPlaceCell", Any);
+
+        Item plat = new()
+        {
+            type = ItemID.WoodPlatform,
+            createTile = TileID.Platforms,
+            stack = 200,
+            maxStack = 9999,
+            consumable = true,
+            useTime = 10,
+        };
+        p.inventory[0] = plat;
+        p.selectedItem = 0;
+        p.tileSpeed = 1f;
+
+        void ClearPocket()
+        {
+            for (int x = StartX - 18; x <= StartX + 18; x++)
+                for (int y = Y - 16; y <= Y + 8; y++)
+                    for (int z = off - 18; z <= off + 18; z++)
+                    {
+                        if (World3D.IsPlatform(x, y, z))
+                            World3D.MinePlatform(x, y, z);
+                        else
+                            World3D.MineBlock(x, y, z);
+                    }
+        }
+
+        bool FindCell(Vector3 eye, Vector3 dir, out SmartTools3D.Point3 cell)
+        {
+            targetProp.SetValue(null, Raycast3D.Cast(eye, dir, 7f, out Raycast3D.HitResult hit) ? hit : null);
+            object[] args = { p, eye, dir, default(SmartTools3D.Point3) };
+            bool ok = (bool)tryPlace.Invoke(sys, args);
+            cell = (SmartTools3D.Point3)args[3];
+            return ok;
+        }
+
+        try
+        {
+            SandboxHooks.SmartCursorActive = true;
+            // 1. Extend along all 4 horizontal directions while holding right-click and walking.
+            var dirs = new (int Fx, int Fz, string Label)[]
+            {
+                (1, 0, "+X"), (-1, 0, "-X"), (0, 1, "+Z"), (0, -1, "-Z")
+            };
+            foreach (var (fx, fz, label) in dirs)
+            {
+                ClearPocket();
+                int before = plat.stack;
+                Checks.Assert(World3D.PlaceBlock(StartX, Y, off, TileID.Platforms, 0), $"{label}: starter platform");
+                body.Position = new Vector3(StartX + 0.5f, -Y, off + 0.5f);
+                body.OnGround = true;
+                Vector3 dir = new(fx, 0f, fz);
+                float cd = 0f;
+                int placed = 0;
+                for (int tick = 0; tick < 600 && placed < 10; tick++)
+                {
+                    cd -= 1f / 60f;
+                    // Walk slowly forward along the newly extended row.
+                    var nextPos = body.Position + new Vector3(fx * 0.08f, 0f, fz * 0.08f);
+                    int tx = (int)MathF.Floor(nextPos.X), tz = (int)MathF.Floor(nextPos.Z);
+                    if (World3D.IsPlatform(tx, Y, tz))
+                        body.Position = nextPos;
+                    Vector3 eye = body.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+                    if (cd <= 0f)
+                    {
+                        Checks.Assert(FindCell(eye, dir, out var cell), $"{label} step {placed}: no place cell");
+                        Checks.Assert(SmartTools3D.PlaceTarget == cell, $"{label} step {placed}: highlight {SmartTools3D.PlaceTarget} != placed {cell}");
+                        Checks.Assert(body.CanPlaceAt(cell.X, cell.Y, cell.Z), $"{label} step {placed}: overlaps player at {cell}");
+                        Checks.Assert(World3D.InBounds(cell.X, cell.Y, cell.Z), $"{label} step {placed}: out of bounds {cell}");
+                        Checks.Assert(Placing3D.Place(p, plat, cell.X, cell.Y, cell.Z), $"{label} step {placed}: Place failed at {cell}");
+                        placed++;
+                        cd = TerrariumSystem.ToolCooldown(p, plat, usePickSpeed: false, extraMultiplier: p.tileSpeed);
+                    }
+                }
+                Checks.Assert(placed == 10, $"{label}: placed {placed}, expected 10");
+                Checks.Assert(before - plat.stack == 10, $"{label}: consumed {before - plat.stack} items, expected 10");
+                for (int k = 0; k <= 10; k++)
+                    Checks.Assert(World3D.IsPlatform(StartX + fx * k, Y, off + fz * k),
+                        $"{label}: gap in row at step {k}");
+            }
+
+            // 2. Stairs looking clearly up (+X, pitch up).
+            {
+                ClearPocket();
+                int before = plat.stack;
+                Checks.Assert(World3D.PlaceBlock(StartX, Y, off, TileID.Platforms, 0), "stairs: starter platform");
+                body.Position = new Vector3(StartX + 0.5f, -Y, off + 0.5f);
+                body.OnGround = true;
+                Vector3 dir = Vector3.Normalize(new Vector3(1f, 0.5f, 0f));
+                int placed = 0;
+                for (int step = 0; step < 10; step++)
+                {
+                    Vector3 eye = body.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+                    Checks.Assert(FindCell(eye, dir, out var cell), $"stairs step {step}: no place cell");
+                    Checks.Assert(SmartTools3D.PlaceTarget == cell, $"stairs step {step}: highlight {SmartTools3D.PlaceTarget} != placed {cell}");
+                    Checks.Assert(cell == new SmartTools3D.Point3(StartX + step + 1, Y - step - 1, off),
+                        $"stairs step {step}: expected ({StartX + step + 1},{Y - step - 1},{off}), got {cell}");
+                    Checks.Assert(body.CanPlaceAt(cell.X, cell.Y, cell.Z), $"stairs step {step}: overlaps player");
+                    Checks.Assert(Placing3D.Place(p, plat, cell.X, cell.Y, cell.Z), $"stairs step {step}: Place failed");
+                    body.Position = new Vector3(cell.X + 0.5f, -cell.Y, cell.Z + 0.5f);
+                    placed++;
+                }
+                Checks.Assert(placed == 10 && before - plat.stack == 10, $"stairs: consumed {before - plat.stack}, expected 10");
+                for (int k = 0; k <= 10; k++)
+                    Checks.Assert(World3D.IsPlatform(StartX + k, Y - k, off), $"stairs: gap at step {k}");
+            }
+
+            // 3. Widening a one-block row into a two-wide floor.
+            {
+                ClearPocket();
+                int before = plat.stack;
+                for (int x = StartX; x < StartX + 5; x++)
+                    Checks.Assert(World3D.PlaceBlock(x, Y, off, TileID.Platforms, 0), "widen: base row");
+                body.Position = new Vector3(StartX + 0.5f, -Y, off + 0.5f);
+                Vector3 eye = body.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+                Checks.Assert(FindCell(eye, Vector3.UnitZ, out var firstSide)
+                    && firstSide == new SmartTools3D.Point3(StartX, Y, off + 1)
+                    && SmartTools3D.PlaceTarget == firstSide, $"widen: first side cell was {firstSide}");
+                Checks.Assert(Placing3D.Place(p, plat, firstSide.X, firstSide.Y, firstSide.Z), "widen: place first side");
+                body.Position = new Vector3(StartX + 0.5f, -Y, off + 1.5f);
+                for (int i = 1; i < 5; i++)
+                {
+                    eye = body.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+                    Checks.Assert(FindCell(eye, Vector3.UnitX, out var nextSide)
+                        && nextSide == new SmartTools3D.Point3(StartX + i, Y, off + 1)
+                        && SmartTools3D.PlaceTarget == nextSide, $"widen step {i}: got {nextSide}");
+                    Checks.Assert(Placing3D.Place(p, plat, nextSide.X, nextSide.Y, nextSide.Z), $"widen step {i}: Place failed");
+                    body.Position = new Vector3(nextSide.X + 0.5f, -Y, off + 1.5f);
+                }
+                Checks.Assert(before - plat.stack == 5, $"widen: consumed {before - plat.stack}, expected 5");
+                for (int x = StartX; x < StartX + 5; x++)
+                    Checks.Assert(World3D.IsPlatform(x, Y, off) && World3D.IsPlatform(x, Y, off + 1), $"widen: missing floor at x={x}");
+            }
+
+            // 4. Placement speed follows useTime and vanilla tileSpeed bonus.
+            float baseCd = TerrariumSystem.ToolCooldown(p, plat, usePickSpeed: false, extraMultiplier: 1f);
+            float fastCd = TerrariumSystem.ToolCooldown(p, plat, usePickSpeed: false, extraMultiplier: 1f / 1.5f);
+            Checks.Assert(MathF.Abs(baseCd - 10f / 60f) < 0.002f, $"base cooldown {baseCd} != {10f / 60f}");
+            Checks.Assert(fastCd < baseCd, $"Brick Layer tileSpeed did not speed up placement ({fastCd} vs {baseCd})");
+
+            // 5. Smart cursor OFF stays unchanged (aiming into empty air past the ledge does not place).
+            SandboxHooks.SmartCursorActive = false;
+            SmartTools3D.PlaceTarget = null;
+            ClearPocket();
+            Checks.Assert(World3D.PlaceBlock(StartX, Y, off, TileID.Platforms, 0), "off: starter platform");
+            body.Position = new Vector3(StartX + 0.5f, -Y, off + 0.5f);
+            Vector3 offEye = body.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+            Checks.Assert(!FindCell(offEye, Vector3.UnitX, out _) && SmartTools3D.PlaceTarget == null,
+                "smart cursor off should not smart-extend a platform in empty air");
+        }
+        finally
+        {
+            SandboxHooks.SmartCursorActive = prevSmart;
+            SmartTools3D.PlaceTarget = null;
+            targetProp.SetValue(null, null);
+            body.Position = prevPos;
+            body.OnGround = prevGround;
+            World3D.Reset();
+            Placing3D.Reset();
+        }
+    }
 }

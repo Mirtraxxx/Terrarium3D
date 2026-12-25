@@ -109,7 +109,6 @@ namespace Terrarium3D
             public int MinX, MaxX, MinY, MaxY;
             public int TopX0, TopX1, BotX0, BotX1;
             public int HingeY0, HingeY1, LatchY0, LatchY1;
-            public bool HingeAtMaxX;
             public Vector2 EdgeUv;
             public Vector2 DarkUv;
             public Vector2 KnobUv;
@@ -1065,7 +1064,6 @@ namespace Terrarium3D
             int minX = 32, maxX = -1, minY = 48, maxY = -1;
             int darkestSum = int.MaxValue;
             int darkSx = fx, darkSy = fy;
-            int edgeCountL = 0, edgeCountR = 0;
 
             for (int ry = 0; ry < 48; ry++)
             {
@@ -1094,12 +1092,8 @@ namespace Terrarium3D
                 return null;
 
             // In Tiles_11 facing-right columns (0..1), the hinge is on the left edge (minX) and the latch/knob on the right (maxX).
-            bool hingeAtMaxX = false;
-            _ = edgeCountL;
-            _ = edgeCountR;
-
             // Sample edge color from an interior border pixel (skip 1px dark outline when possible).
-            int edgeRx = hingeAtMaxX ? Math.Max(minX, maxX - 1) : Math.Min(maxX, minX + 1);
+            int edgeRx = Math.Min(maxX, minX + 1);
             int edgeSx = fx + (edgeRx >= 16 ? 2 : 0) + edgeRx;
             int edgeSy = fy + (20 / 16) * 2 + 20;
             int bestEdgeSum = -1;
@@ -1115,8 +1109,8 @@ namespace Terrarium3D
             }
 
             // Sample brightest pixel near the latch middle height for the 3D knob.
-            int knobX0 = hingeAtMaxX ? minX : Math.Max(minX, maxX - 6);
-            int knobX1 = hingeAtMaxX ? Math.Min(maxX, minX + 6) : maxX;
+            int knobX0 = Math.Max(minX, maxX - 6);
+            int knobX1 = maxX;
             int knobSx = edgeSx, knobSy = edgeSy;
             int bestKnobSum = -1;
             for (int ry = Math.Max(minY + 14, 18); ry <= Math.Min(maxY - 14, 30); ry++)
@@ -1134,8 +1128,8 @@ namespace Terrarium3D
             // Sample a trim/frame pixel from the vertical hinge stile away from top ornaments (like pumpkin stems).
             int trimSx = edgeSx, trimSy = edgeSy;
             int bestTrimSum = -1;
-            int stileX0 = hingeAtMaxX ? Math.Max(minX, maxX - 3) : minX;
-            int stileX1 = hingeAtMaxX ? maxX : Math.Min(maxX, minX + 3);
+            int stileX0 = minX;
+            int stileX1 = Math.Min(maxX, minX + 3);
             for (int ry = Math.Max(minY + 10, 12); ry <= Math.Min(maxY - 10, 36); ry += 2)
                 for (int rx = stileX0; rx <= stileX1; rx++)
                 {
@@ -1179,13 +1173,12 @@ namespace Terrarium3D
                 MaxX = maxX,
                 MinY = minY,
                 MaxY = maxY,
-                HingeAtMaxX = hingeAtMaxX,
                 TopX0 = topX0, TopX1 = topX1,
                 BotX0 = botX0, BotX1 = botX1,
-                HingeY0 = hingeAtMaxX ? rightY0 : leftY0,
-                HingeY1 = hingeAtMaxX ? rightY1 : leftY1,
-                LatchY0 = hingeAtMaxX ? leftY0 : rightY0,
-                LatchY1 = hingeAtMaxX ? leftY1 : rightY1,
+                HingeY0 = leftY0,
+                HingeY1 = leftY1,
+                LatchY0 = rightY0,
+                LatchY1 = rightY1,
                 EdgeUv = new Vector2((edgeSx + 0.5f) * invW, (edgeSy + 0.5f) * invH),
                 DarkUv = new Vector2((darkSx + 0.5f) * invW, (darkSy + 0.5f) * invH),
                 KnobUv = new Vector2((knobSx + 0.5f) * invW, (knobSy + 0.5f) * invH),
@@ -1303,21 +1296,9 @@ namespace Terrarium3D
                         float uRight = (frame.Fx + xPad + sx1 + 0.9f) * invW;
 
                         // Keep hinge pixel edge pinned at along=0 and latch/knob edge at along=span.
-                        float a0, a1, uA, uB;
-                        if (frame.HingeAtMaxX)
-                        {
-                            a0 = span * ((frame.MaxX - sx1) / rW);
-                            a1 = span * ((frame.MaxX + 1 - sx0) / rW);
-                            uA = uRight;
-                            uB = uLeft;
-                        }
-                        else
-                        {
-                            a0 = span * ((sx0 - frame.MinX) / rW);
-                            a1 = span * ((sx1 + 1 - frame.MinX) / rW);
-                            uA = uLeft;
-                            uB = uRight;
-                        }
+                        float a0 = span * ((sx0 - frame.MinX) / rW);
+                        float a1 = span * ((sx1 + 1 - frame.MinX) / rW);
+                        float uA = uLeft, uB = uRight;
 
                         Vector3 p0 = ToWorld(a0, yBot, normal);
                         Vector3 p1 = ToWorld(a1, yBot, normal);

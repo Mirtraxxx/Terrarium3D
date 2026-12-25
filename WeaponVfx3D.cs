@@ -457,98 +457,143 @@ public static class WeaponVfx3D
         float length = SandboxHooks.LastPrismLength;
         if (length <= 0) return;
         float charge = Math.Clamp(SandboxHooks.LastPrismCharge, 0, 1);
-        Vector3 start = SandboxHooks.LastPrismOrigin, dir = Unit(SandboxHooks.LastPrismDir, Vector3.Forward);
-        Vector3 end = start + dir * length;
-        if (Vector3.DistanceSquared(_eye, start) < 4.5f)
-        {
-            start = _eye + dir * 1.45f + _right * 0.34f - _up * 0.26f;
-            dir = Unit(end - start, dir);
-            length = Vector3.Distance(start, end);
-        }
-        if (length < 0.001f) return;
-        Basis(dir, out var u, out var v);
-        float conv = Math.Clamp(charge / 0.85f, 0f, 1f);
-        float spread = 0.54f * MathF.Pow(1f - conv, 1.35f);
-        float focus = MathHelper.SmoothStep(0f, 1f, (charge - 0.80f) / 0.16f);
-        float spin = _prismSpin;
-        float hue = _time * 0.32f % 6f;
-        Vector3 middle = start - dir * 0.19f;
-        Vector3 back = middle - dir * 0.14f;
-        float auraWidth = MathHelper.Lerp(0.13f, 0.28f, conv);
-        float coreWidth = MathHelper.Lerp(0.055f, 0.13f, conv);
+        float ticks = charge * 180f;
+        float spreadFrac = 1f - charge; // 1 -> 0 over 180 ticks (exact vanilla Projectile.cs:35990)
+        float spinPeriod = ticks < 120f
+            ? 20f - 4f * (ticks / 120f)
+            : ticks < 180f
+                ? 16f - 10f * ((ticks - 120f) / 60f)
+                : 1.75f;
+        float beamOpacity = ticks < 120f
+            ? Math.Max(0.55f, ticks / 120f * 0.78f)
+            : ticks < 180f
+                ? 0.78f + (ticks - 120f) / 60f * 0.22f
+                : 1f;
 
-        // Six facets and six straight rays share the same rotating frame.
+        Vector3 aimDir = Unit(SandboxHooks.LastPrismDir, Vector3.Forward);
+        Vector3 worldStart = SandboxHooks.LastPrismOrigin;
+        Vector3 targetPoint = worldStart + aimDir * length;
+        bool firstPerson = Vector3.DistanceSquared(_eye, worldStart) < 4.5f;
+        // Anchor small prism low-right in first-person so beams never cover the crosshair or screen
+        Vector3 start = firstPerson
+            ? _eye + aimDir * 1.65f + _right * 0.44f - _up * 0.30f
+            : worldStart;
+        Vector3 dir = Unit(targetPoint - start, aimDir);
+        float distToTarget = Vector3.Distance(start, targetPoint);
+        if (distToTarget < 0.05f) return;
+        Basis(dir, out var u, out var v);
+
+        bool focused = charge >= 0.995f;
+        float hueCycle = (_time * 0.45f) % 1f;
+
+        // Small sleek triangular prism jewel at the hand (never a giant white blob)
+        float prismSize = firstPerson ? 0.14f : 0.22f;
+        Vector3 mid = start - dir * (prismSize * 1.1f);
+        Vector3 basePt = start - dir * (prismSize * 2.1f);
+        Color jewel = Color.Lerp(new Color(190, 220, 255), Color.White, charge);
         for (int i = 0; i < 6; i++)
         {
-            int index = (i + (int)hue) % 6;
-            Color tint = Color.Lerp(Spectrum[index], Spectrum[(index + 1) % 6], hue - (int)hue);
-            float angle = spin + i * MathF.Tau / 6f;
-            Vector3 radial = Radial(u, v, angle);
-            Vector3 a = middle + radial * 0.16f;
-            Vector3 b = middle + Radial(u, v, angle + MathF.Tau / 6f) * 0.16f;
-            Color facet = Opacity(tint, 0.61f + 0.24f * MathF.Sin(angle + _time * 3f));
-            Triangle(a, b, start, facet, facet, Color.White);
-            Triangle(b, a, back, facet, facet, Color.White);
-
-            if (focus >= 1f) continue;
-            Vector3 beamDir = Unit(dir + radial * spread, dir);
-            Vector3 beamEnd = start + beamDir * length;
-            // Once collinear, the six additive passes share one brightness budget.
-            float fade = (1f - focus) / (1f + 5f * MathHelper.SmoothStep(0f, 1f, (conv - 0.94f) / 0.06f));
-            Color glow = Opacity(tint, (0.26f + 0.49f * conv) * fade);
-            Color white = Opacity(Color.White, (0.21f + 0.79f * conv) * fade);
-            Streak(start, beamEnd, auraWidth, glow, glow);
-            Streak(start, beamEnd, coreWidth, white, white);
-            Vector3 tip = _up * auraWidth;
-            Streak(beamEnd - tip, beamEnd + tip, coreWidth * 0.55f, glow, white);
+            float a0 = _prismSpin + i * MathF.Tau / 6f;
+            float a1 = a0 + MathF.Tau / 6f;
+            Vector3 p0 = mid + Radial(u, v, a0) * (prismSize * 0.72f);
+            Vector3 p1 = mid + Radial(u, v, a1) * (prismSize * 0.72f);
+            Color tint = Spectrum[i];
+            Triangle(p0, p1, start, Opacity(tint, 0.55f), Opacity(tint, 0.55f), Opacity(Color.White, 0.85f));
+            Triangle(p1, p0, basePt, Opacity(tint, 0.45f), Opacity(tint, 0.45f), Opacity(jewel, 0.65f));
         }
 
-        Vector3 side = Unit(Vector3.Cross(dir, _eye - start), _right);
-        float pulse = 0.5f + 0.5f * MathF.Sin(_time * 4f);
-        Color pink = Color.Lerp(Spectrum[0], new Color(255, 153, 248), pulse);
-        Color cyan = Color.Lerp(Spectrum[4], new Color(124, 175, 255), 1f - pulse);
-        float scale = MathHelper.Lerp(0.76f, 1f, Math.Clamp(length / 6f, 0f, 1f));
-        float bulb = MathHelper.Lerp(0.075f + 0.145f * conv, 0.325f * scale, focus);
+        // Small tight muzzle glow at the prism tip
+        float muzzleR = (firstPerson ? 0.11f : 0.16f) * (0.75f + 0.55f * charge);
+        Vector3 sideAxis = Unit(Vector3.Cross(dir, _eye - start), _right);
+        Color mPink = new(255, 80, 210);
+        Color mCyan = new(70, 230, 255);
         for (int i = 0; i < 12; i++)
         {
             Vector3 a = Radial(_right, _up, i * MathF.Tau / 12f);
             Vector3 b = Radial(_right, _up, (i + 1) * MathF.Tau / 12f);
-            Color halo = Color.Lerp(cyan, pink, 0.5f + 0.5f * Vector3.Dot(a, side));
-            Triangle(start, start + a * (1.56f * bulb), start + b * (1.56f * bulb),
-                halo, Color.Transparent, Color.Transparent);
-            Triangle(start, start + a * bulb, start + b * bulb, Color.White, halo, halo);
+            Color edge = Color.Lerp(mCyan, mPink, 0.5f + 0.5f * Vector3.Dot(a, sideAxis));
+            Triangle(start, start + a * (muzzleR * 1.45f), start + b * (muzzleR * 1.45f),
+                Opacity(edge, 0.45f), Color.Transparent, Color.Transparent);
+            Triangle(start, start + a * (muzzleR * 0.7f), start + b * (muzzleR * 0.7f),
+                Opacity(Color.White, 0.75f), Opacity(edge, 0.25f), Opacity(edge, 0.25f));
         }
-        if (focus <= 0f) return;
 
-        float radius = (0.275f + 0.012f * pulse) * scale * focus;
-        Vector3 neck = start + dir * MathF.Min(0.9f, length);
-        Color core = Opacity(Color.White, focus);
-        // A short flared base joins the octagonal core without a seam.
-        Vector3 previous = u * radius;
-        for (int i = 1; i <= 8; i++)
+        if (!focused)
         {
-            Vector3 next = Radial(u, v, i * MathF.Tau / 8f) * radius;
-            Quad(start + previous * 1.15f, start + next * 1.15f, neck + next, neck + previous, core, core);
-            if (length > 0.9f)
-                Quad(neck + previous, neck + next, end + next, end + previous, core, core);
-            previous = next;
-        }
-        Vector3 offset = side * (radius * 0.14f);
-        Color warm = Opacity(pink, 0.78f * focus), cool = Opacity(cyan, 0.78f * focus);
-        Streak(start + offset, end + offset, radius * 1.12f, warm, warm);
-        Streak(start - offset, end - offset, radius * 1.12f, cool, cool);
-        Streak(start, end, radius, core, core);
+            // Six thin, long, translucent rainbow beams sweeping in a true 3D cone (vanilla Projectile.cs:35982-36030)
+            float coneAngle = (MathF.PI / 6f) * spreadFrac;
+            float cosC = MathF.Cos(coneAngle), sinC = MathF.Sin(coneAngle);
+            float outerW = MathHelper.Lerp(0.11f, 0.19f, charge);
+            float innerW = MathHelper.Lerp(0.036f, 0.068f, charge);
+            float reach = MathF.Max(length, 48f);
 
-        Vector3 hit = end - dir * MathF.Min(0.06f, length);
-        for (int i = 0; i < 6; i++)
-        {
-            Vector3 ray = Radial(_right, _up, spin * 0.2f + i * MathF.Tau / 6f);
-            Vector3 wing = Vector3.Cross(ray, Vector3.Cross(_right, _up)) * radius;
-            Triangle(hit - wing, hit + wing, hit + ray * (radius * 4.5f),
-                core, core, Opacity(Spectrum[i], focus * 0.24f));
+            for (int i = 0; i < 6; i++)
+            {
+                float num700 = i - 2.5f;
+                float theta = (ticks + num700 * spinPeriod) / (spinPeriod * 6f) * MathF.Tau;
+                Vector3 radial = Radial(u, v, theta);
+                Vector3 bDir = Unit(dir * cosC + radial * sinC, dir);
+                float bLen = reach;
+                for (float d = 1.5f; d < reach; d += 0.75f)
+                {
+                    Vector3 sample = start + bDir * d;
+                    int tx = (int)MathF.Floor(sample.X), ty = (int)MathF.Floor(-sample.Y), tz = (int)MathF.Floor(sample.Z);
+                    if (World3D.InBounds(tx, ty, tz) && World3D.IsSolid(tx, ty, tz)) { bLen = d; break; }
+                }
+                Vector3 bEnd = start + bDir * bLen;
+                // Slightly offset each beam around the prism face
+                Vector3 bStart = start + radial * (prismSize * 0.35f);
+
+                float hue = (i / 6f + hueCycle) % 1f;
+                int idx = (int)(hue * 6f) % 6;
+                float frac = hue * 6f - (int)(hue * 6f);
+                Color tint = Color.Lerp(Spectrum[idx], Spectrum[(idx + 1) % 6], frac);
+                // Keep beams slim near the eye in first-person
+                float nearScale = firstPerson ? 0.65f : 1f;
+                Color glowC = Opacity(tint, beamOpacity * 0.58f);
+                Color coreC = Opacity(Color.White, beamOpacity * 0.75f);
+                Streak(bStart, bEnd, outerW * nearScale, glowC, glowC);
+                Streak(bStart, bEnd, innerW * nearScale, coreC, coreC);
+
+                // Small impact spark where each beam lands
+                if (bLen < reach - 0.1f)
+                {
+                    Star(bEnd, 0.24f + 0.14f * charge, Opacity(tint, beamOpacity * 0.85f));
+                    Star(bEnd, 0.12f, Opacity(Color.White, beamOpacity));
+                }
+            }
+            return;
         }
-        Lighting.AddLight((int)MathF.Floor(hit.X), (int)MathF.Floor(-hit.Y),
-            0.94f * focus, 0.86f * focus, 1.15f * focus);
+
+        // Focused (180+ ticks): one crisp long white laser with vibrant pink and cyan edges
+        // (matching vanilla 2D screenshot: sleek, bright, reaches far, never fills the view)
+        float beamEndLen = MathF.Max(distToTarget, 48f);
+        for (float d = 1.5f; d < beamEndLen; d += 0.6f)
+        {
+            Vector3 sample = start + dir * d;
+            int tx = (int)MathF.Floor(sample.X), ty = (int)MathF.Floor(-sample.Y), tz = (int)MathF.Floor(sample.Z);
+            if (World3D.InBounds(tx, ty, tz) && World3D.IsSolid(tx, ty, tz)) { beamEndLen = d; break; }
+        }
+        Vector3 end = start + dir * beamEndLen;
+        float pulse = 0.5f + 0.5f * MathF.Sin(_time * 8f);
+        float coreW = (firstPerson ? 0.15f : 0.34f) * (0.96f + 0.06f * pulse);
+        float edgeW = coreW * 0.78f;
+        Vector3 edgeOff = sideAxis * (coreW * 0.92f);
+
+        // Pink edge on one side, cyan edge on the other, crisp white core down the middle
+        Streak(start + edgeOff, end + edgeOff, edgeW, Opacity(mPink, 0.96f), Opacity(mPink, 0.88f));
+        Streak(start - edgeOff, end - edgeOff, edgeW, Opacity(mCyan, 0.96f), Opacity(mCyan, 0.88f));
+        // Subtle outer soft halo
+        Streak(start, end, coreW * 1.55f, Opacity(Color.Lerp(mCyan, mPink, 0.5f), 0.25f), Opacity(Color.Lerp(mCyan, mPink, 0.5f), 0.20f));
+        // Pure white core
+        Streak(start, end, coreW, Opacity(Color.White, 0.98f), Opacity(Color.White, 0.96f));
+
+        // Crisp impact burst where the focused beam terminates
+        Vector3 hit = end - dir * MathF.Min(0.08f, beamEndLen);
+        Star(hit, 0.75f + 0.18f * pulse, Opacity(Color.White, 0.95f));
+        Star(hit + sideAxis * 0.18f, 0.48f, Opacity(mPink, 0.78f));
+        Star(hit - sideAxis * 0.18f, 0.48f, Opacity(mCyan, 0.78f));
+        Lighting.AddLight((int)MathF.Floor(hit.X), (int)MathF.Floor(-hit.Y), 0.95f, 0.88f, 1.15f);
     }
 
     public static void Draw(GraphicsDevice gd, Matrix view, Matrix projection, Player3D player)

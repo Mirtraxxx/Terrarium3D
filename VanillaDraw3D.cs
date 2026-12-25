@@ -78,10 +78,15 @@ public static class VanillaDraw3D
     private static Color _captureLight;
     private static BlendKind _captureBlend;
     private static bool _headlessActive;
+    private static bool _swungAttach;
+    private static float _attachOriginX, _attachHx, _attachHz, _attachPlayerZ;
+    private static bool _lastSwungAttach;
+    private static float _lastAttachOriginX, _lastAttachHx, _lastAttachHz, _lastAttachPlayerZ;
     private static readonly List<Hook> _hooks = new();
     private static MethodInfo _drawProjInner;
     private static Action<Main, Projectile> _drawProjInnerFn;
     private static Main _headlessMain;
+    private static SpriteBatch _headlessBatch;
 
     // Expose read-only access for tests
     public static int LastSpriteCount => _sprites.Count;
@@ -270,6 +275,11 @@ public static class VanillaDraw3D
         if (ffDraw != null)
             _hooks.Add(new Hook(ffDraw, new FinalFractalDrawHook(OnFinalFractalDraw)));
 
+        // Terraprisma (EmpressBladeDrawer) fallback when GameShaders.Misc["EmpressBlade"] is missing off-screen
+        var ebDraw = typeof(EmpressBladeDrawer).GetMethod("Draw", new[] { typeof(Projectile) });
+        if (ebDraw != null)
+            _hooks.Add(new Hook(ebDraw, new EmpressBladeDrawHook(OnEmpressBladeDraw)));
+
         // Prevent vanilla shader Apply() from touching GraphicsDevice during capture
         var miscApply = typeof(MiscShaderData).GetMethod("Apply", new[] { typeof(DrawData?) });
         if (miscApply != null)
@@ -302,6 +312,12 @@ public static class VanillaDraw3D
             _hooks.Add(new Hook(lgPt, (Func<Func<Point, Color>, Point, Color>)
                 ((orig, pt) => _capturing ? _captureLight : orig(pt))));
 
+        // Skip PrepareDrawnProjectileDrawing while capturing (we manage entity/shader state and avoid Main.Transform null off-screen)
+        var prepProj = typeof(Main).GetMethod("PrepareDrawnProjectileDrawing", new[] { typeof(Projectile) });
+        if (prepProj != null)
+            _hooks.Add(new Hook(prepProj, (Action<Action<Main, Projectile>, Main, Projectile>)
+                ((orig, self, p) => { if (_capturing) { Main.CurrentDrawnEntity = p; Main.CurrentDrawnEntityShader = 0; return; } orig(self, p); })));
+
         // Skip LoadProjectile/LoadItem when running with our headless Main placeholder
         var loadProj = typeof(Main).GetMethod("LoadProjectile", new[] { typeof(int) });
         if (loadProj != null)
@@ -330,6 +346,9 @@ public static class VanillaDraw3D
 
     private delegate void FinalFractalDrawOrig(ref FinalFractalHelper self, Projectile proj);
     private delegate void FinalFractalDrawHook(FinalFractalDrawOrig orig, ref FinalFractalHelper self, Projectile proj);
+
+    private delegate void EmpressBladeDrawOrig(ref EmpressBladeDrawer self, Projectile proj);
+    private delegate void EmpressBladeDrawHook(EmpressBladeDrawOrig orig, ref EmpressBladeDrawer self, Projectile proj);
 
     private static void HookSpriteBatchDraw()
     {
@@ -560,6 +579,21 @@ public static class VanillaDraw3D
         _fallbackStrip.DrawTrail();
     }
 
+    private static void OnEmpressBladeDraw(EmpressBladeDrawOrig orig, ref EmpressBladeDrawer self, Projectile proj)
+    {
+        if (!_capturing || (Main.pixelShader != null && GameShaders.Misc != null && GameShaders.Misc.ContainsKey("EmpressBlade")))
+        {
+            orig(ref self, proj);
+            return;
+        }
+        Color start = self.ColorStart, end = self.ColorEnd;
+        _fallbackStrip.PrepareStripWithProceduralPadding(proj.oldPos, proj.oldRot,
+            p => Color.Lerp(start, end, p) * (1f - p) * proj.Opacity,
+            p => MathHelper.Lerp(26f, 0f, p),
+            -Main.screenPosition + proj.Size / 2f, includeBacksides: true);
+        _fallbackStrip.DrawTrail();
+    }
+
     // ---- Capture ----
 
     public static bool Capture(Projectile proj, Color light)
@@ -579,14 +613,46 @@ public static class VanillaDraw3D
         Color prevLight = _captureLight;
         BlendKind prevBlend = _captureBlend;
         Vector2 savedScreen = Main.screenPosition;
+        Vector2 savedProjPos = proj.position;
+        Vector2 savedProjVel = proj.velocity;
         bool savedMenu = Main.gameMenu;
         Entity savedEntity = Main.CurrentDrawnEntity;
         int savedShader = Main.CurrentDrawnEntityShader;
+        bool swungForAttach = false;
+        float attachHx = 1f, attachHz = 0f, attachOriginX = 0f, attachPlayerZ = 0f, attachDistXZ = 0f;
+
+        // Player-anchored attachments (whips, yoyos, flails) compute their string/chain/segments
+        // from the 2D X gap to owner.MountedCenter; swing into the real 3D distance while capturing.
+        if (proj.owner >= 0 && proj.owner < Main.player.Length && Main.player[proj.owner] is { } attachOwner
+            && (proj.aiStyle is ProjAIStyleID.Yoyo or ProjAIStyleID.Flail or ProjAIStyleID.Whip || ProjectileID.Sets.IsAWhip[proj.type]))
+        {
+            float pzNow = Projectile3D.GetZ(proj);
+            attachPlayerZ = TerrariumSystem.Player.Position.Z;
+            Vector2 mc = attachOwner.MountedCenter;
+            float dx = proj.Center.X - mc.X;
+            float dz = (pzNow - attachPlayerZ) * 16f;
+            attachDistXZ = MathF.Sqrt(dx * dx + dz * dz);
+            if (attachDistXZ > 1f)
+            {
+                attachHx = dx / attachDistXZ;
+                attachHz = dz / attachDistXZ;
+                attachOriginX = mc.X;
+                proj.position.X = mc.X + attachDistXZ - proj.width * 0.5f;
+                float vzNow = Projectile3D.GetVz(proj);
+                proj.velocity.X = proj.velocity.X * attachHx + vzNow * attachHz;
+                swungForAttach = true;
+            }
+        }
 
         _capturing = true;
         _captureProj = proj;
         _captureLight = light;
         _captureBlend = BlendKind.Alpha;
+        _swungAttach = swungForAttach;
+        _attachOriginX = attachOriginX;
+        _attachHx = attachHx;
+        _attachHz = attachHz;
+        _attachPlayerZ = attachPlayerZ;
         Main.screenPosition = Vector2.Zero;
         Main.CurrentDrawnEntity = proj;
         Main.CurrentDrawnEntityShader = 0;
@@ -597,6 +663,11 @@ public static class VanillaDraw3D
         }
         finally
         {
+            if (swungForAttach)
+            {
+                proj.position = savedProjPos;
+                proj.velocity = savedProjVel;
+            }
             Main.screenPosition = savedScreen;
             Main.gameMenu = savedMenu;
             Main.CurrentDrawnEntity = savedEntity;
@@ -605,7 +676,15 @@ public static class VanillaDraw3D
             _captureProj = prevProj;
             _captureLight = prevLight;
             _captureBlend = prevBlend;
+            _swungAttach = false;
         }
+
+        // Persist attachment mapping for the immediately following DrawSprites/DrawStrips replay
+        _lastSwungAttach = swungForAttach;
+        _lastAttachOriginX = attachOriginX;
+        _lastAttachHx = attachHx;
+        _lastAttachHz = attachHz;
+        _lastAttachPlayerZ = attachPlayerZ;
 
         return _sprites.Count > 0 || _strips.Count > 0;
     }
@@ -615,18 +694,22 @@ public static class VanillaDraw3D
         if (_drawProjInnerFn == null) return;
         if (proj.owner < 0 || proj.owner >= Main.player.Length || Main.player[proj.owner] == null) return;
         Main savedMain = Main.instance;
+        SpriteBatch savedBatch = Main.spriteBatch;
         bool prevHeadless = _headlessActive;
         if (savedMain == null)
         {
             _headlessActive = true;
             Main.instance = _headlessMain ??= (Main)RuntimeHelpers.GetUninitializedObject(typeof(Main));
         }
+        if (savedBatch == null)
+            Main.spriteBatch = _headlessBatch ??= (SpriteBatch)RuntimeHelpers.GetUninitializedObject(typeof(SpriteBatch));
         try
         {
             _drawProjInnerFn(Main.instance, proj);
         }
         finally
         {
+            if (savedBatch == null) Main.spriteBatch = null;
             if (savedMain == null)
             {
                 Main.instance = null;
@@ -637,7 +720,7 @@ public static class VanillaDraw3D
 
     // ---- 3D Replay ----
 
-    private static Vector3 ResolveWorldPos(Projectile proj, Vector2 worldPx, int oldPosIdx, out float z)
+    private static Vector3 ResolveWorldPos(Projectile proj, Vector2 worldPx, int oldPosIdx, Vector3 camRight, Vector3 camUp, out float z)
     {
         float pz = Projectile3D.GetZ(proj);
         Vector2 pc = proj.Center;
@@ -647,11 +730,34 @@ public static class VanillaDraw3D
             return new Vector3(worldPx.X / 16f, -worldPx.Y / 16f, z);
         }
 
+        // Player-anchored attachments captured in the swung plane (whips, yoyo strings, flail chains)
+        if (_lastSwungAttach && (proj.aiStyle is ProjAIStyleID.Yoyo or ProjAIStyleID.Flail or ProjAIStyleID.Whip || ProjectileID.Sets.IsAWhip[proj.type]))
+        {
+            float alongTiles = (worldPx.X - _lastAttachOriginX) / 16f;
+            float wx = _lastAttachOriginX / 16f + alongTiles * _lastAttachHx;
+            float wz = _lastAttachPlayerZ + alongTiles * _lastAttachHz;
+            z = wz;
+            return new Vector3(wx, -worldPx.Y / 16f, wz);
+        }
+
         // Exact match to projectile center
         if (Vector2.DistanceSquared(worldPx, pc) <= 1.5f)
         {
             z = pz;
             return new Vector3(worldPx.X / 16f, -worldPx.Y / 16f, z);
+        }
+
+        // Local decorative offsets around billboarded slashes & glows (rim sparkles, 4-way outlines)
+        // must stay on the camera plane so they never detach sideways when viewed from the side.
+        if (proj.type is ProjectileID.TerraBlade2 or ProjectileID.TerraBlade2Shot
+            or ProjectileID.NightsEdge or ProjectileID.TrueNightsEdge
+            or ProjectileID.Excalibur or ProjectileID.TrueExcalibur
+            or ProjectileID.TheHorsemansBlade or ProjectileID.LightsBane)
+        {
+            Vector2 dPx = (worldPx - pc) / 16f;
+            Vector3 p3 = new Vector3(pc.X / 16f, -pc.Y / 16f, pz) + camRight * dPx.X - camUp * dPx.Y;
+            z = p3.Z;
+            return p3;
         }
 
         // Match against proj.oldPos (handles Zenith ghosts, Betsy trail, Razorblade, Star Wrath, etc.)
@@ -870,13 +976,13 @@ public static class VanillaDraw3D
             for (int i = 0; i < strip.Count; i++)
             {
                 ref readonly StripVert v = ref _stripVerts[strip.Offset + i];
-                Vector3 p = ResolveWorldPos(proj, v.Position, v.OldPosIndex, out _);
+                Vector3 p = ResolveWorldPos(proj, v.Position, v.OldPosIndex, camRight, Vector3.Up, out _);
 
                 Vector3 tangent;
                 if (i + 1 < strip.Count)
                 {
                     ref readonly StripVert nextV = ref _stripVerts[strip.Offset + i + 1];
-                    tangent = ResolveWorldPos(proj, nextV.Position, nextV.OldPosIndex, out _) - p;
+                    tangent = ResolveWorldPos(proj, nextV.Position, nextV.OldPosIndex, camRight, Vector3.Up, out _) - p;
                 }
                 else if (hasPrev)
                 {
@@ -935,9 +1041,13 @@ public static class VanillaDraw3D
         bool flipTravel = false;
         Vector2 vel = proj.velocity;
         float vz = Projectile3D.GetVz(proj);
-        bool isZenith = proj.type == ProjectileID.FinalFractal;
+        bool isPlanarSlash = proj.type is ProjectileID.FinalFractal
+            or ProjectileID.TerraBlade2 or ProjectileID.TerraBlade2Shot
+            or ProjectileID.NightsEdge or ProjectileID.TrueNightsEdge
+            or ProjectileID.Excalibur or ProjectileID.TrueExcalibur
+            or ProjectileID.TheHorsemansBlade or ProjectileID.LightsBane;
         bool isMinionLike = proj.minion || Main.projPet[proj.type];
-        if (!isZenith && !isMinionLike && (MathF.Abs(vz) > 0.05f) && (vel != Vector2.Zero || vz != 0f))
+        if (!isPlanarSlash && !isMinionLike && (MathF.Abs(vz) > 0.05f) && (vel != Vector2.Zero || vz != 0f))
         {
             float across = vel.X * camRight.X + vz * camRight.Z;
             if (across * across + vel.Y * vel.Y >= 0.04f * (vel.LengthSquared() + vz * vz))
@@ -969,7 +1079,7 @@ public static class VanillaDraw3D
             batchTex = sp.Texture;
             batchBlend = sp.Blend;
 
-            Vector3 anchor = ResolveWorldPos(proj, sp.Position, -1, out _);
+            Vector3 anchor = ResolveWorldPos(proj, sp.Position, -1, camRight, camUp, out _);
             if (!NearEyeFade(eye, anchor, out float fade)) continue;
 
             int tw = sp.Texture.Width, th = sp.Texture.Height;
@@ -1003,11 +1113,28 @@ public static class VanillaDraw3D
             float yTop = oy / 16f;         // +camUp in 3D corresponds to -Y in 2D
             float yBot = (oy - drawH) / 16f;
 
-            // Clockwise 2D rotation around anchor: (+x right, +y down) -> (+camRight, -camUp)
-            float angle = sp.Rotation + (isZenith ? 0f : angleDelta);
+            // Keep swung attachment segments (chains, strings, whips) visible from any angle
+            float angle = sp.Rotation + (isPlanarSlash || _lastSwungAttach ? 0f : angleDelta);
             (float sin, float cos) = MathF.SinCos(angle);
             Vector3 ax = camRight * cos - camUp * sin;
             Vector3 ay = camRight * sin + camUp * cos;
+            if (_lastSwungAttach && sp.DestSize.X <= 0f && MathF.Abs(drawH) > MathF.Abs(drawW) * 1.4f
+                && (proj.aiStyle is ProjAIStyleID.Yoyo or ProjAIStyleID.Flail or ProjAIStyleID.Whip || ProjectileID.Sets.IsAWhip[proj.type]))
+            {
+                // Orient long chain/string/whip segment along the 3D vector toward the player
+                Vector3 ownerPos = new(_lastAttachOriginX / 16f, -Main.player[proj.owner].MountedCenter.Y / 16f, _lastAttachPlayerZ);
+                Vector3 projPos = new(proj.Center.X / 16f, -proj.Center.Y / 16f, Projectile3D.GetZ(proj));
+                Vector3 segDir = projPos - ownerPos;
+                if (segDir.LengthSquared() > 0.01f)
+                {
+                    segDir = Vector3.Normalize(segDir);
+                    Vector3 side = Vector3.Cross(segDir, eye - anchor);
+                    if (side.LengthSquared() < 1e-6f) side = camRight;
+                    else side = Vector3.Normalize(side);
+                    ax = side;
+                    ay = -segDir;
+                }
+            }
 
             Vector3 tl = anchor + ax * xMin + ay * yTop;
             Vector3 tr = anchor + ax * xMax + ay * yTop;

@@ -422,15 +422,38 @@ public static class RangedMagic3D
         if (_prismHitTimer <= 0f)
         {
             _prismHitTimer = 0.10f;
-            float scale = 0.5f + 1.3f * SandboxHooks.LastPrismCharge; // 0.5x diverging to 1.8x focused
+            float charge = SandboxHooks.LastPrismCharge;
+            float ticks = charge * 180f;
+            float spreadFrac = 1f - charge;
+            float scale = charge >= 0.995f ? 3f : MathF.Max(0.25f, 1.4f * (1f - spreadFrac)); // vanilla Projectile.cs:36031-36035
             int dmg = Math.Max(1, (int)MathF.Round(MathF.Max(1, local.GetWeaponDamage(item)) * scale));
             int crit = local.GetWeaponCrit(item);
             Vector3 origin = SandboxHooks.LastPrismOrigin;
-            Vector3 end = origin + dir * length;
+            Vector3 right = Vector3.Normalize(Vector3.Cross(dir, Math.Abs(dir.Y) > 0.96f ? Vector3.UnitX : Vector3.Up));
+            Vector3 up = Vector3.Cross(dir, right);
+            float coneAngle = (MathF.PI / 6f) * spreadFrac;
+            float cosC = MathF.Cos(coneAngle), sinC = MathF.Sin(coneAngle);
+            float spinPeriod = ticks < 120f ? 20f - 4f * (ticks / 120f)
+                : ticks < 180f ? 16f - 10f * ((ticks - 120f) / 60f) : 1.75f;
+            int beamCount = charge >= 0.995f ? 1 : 6;
             for (int i = 0; i < Main.maxNPCs; i++)
             {
                 NPC n = Main.npc[i];
-                if (!Enemy(n, local) || !Contact(n, origin, end, 1.25f, out Vector3 point)) continue;
+                if (!Enemy(n, local)) continue;
+                Vector3 hitPoint = default;
+                bool hitAny = false;
+                for (int b = 0; b < beamCount; b++)
+                {
+                    Vector3 bDir = dir;
+                    if (beamCount > 1)
+                    {
+                        float theta = (ticks + (b - 2.5f) * spinPeriod) / (spinPeriod * 6f) * MathF.Tau;
+                        bDir = Unit(dir * cosC + (right * MathF.Cos(theta) + up * MathF.Sin(theta)) * sinC, dir);
+                    }
+                    if (Contact(n, origin, origin + bDir * length, 1.25f, out hitPoint)) { hitAny = true; break; }
+                }
+                if (!hitAny) continue;
+                Vector3 point = hitPoint;
                 int sign = n.Center.X >= local.Center.X ? 1 : -1;
                 bool isCrit = Main.rand.Next(100) < crit;
                 int beforeLife = n.life;

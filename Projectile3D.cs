@@ -32,6 +32,7 @@ public static partial class Projectile3D
     private const float AimCone = 0.707f;   // cos 45: beyond that the shot was not meant for the player
     private const float FollowSpeed = 0.25f; // tiles per tick, for minions and pets
 
+    private static bool _installed;
     private static readonly State[] States = new State[Main.maxProjectiles + 1];
     private static readonly float[,] Trail = new float[Main.maxProjectiles + 1, 80]; // the depths of oldPos, for Trails()
     private static int _moving = -1; // slot inside Projectile.Update right now
@@ -735,6 +736,8 @@ public static partial class Projectile3D
 
     internal static void InstallHooks()
     {
+        if (_installed) return;
+        _installed = true;
         On_Projectile.NewProjectile_IEntitySource_float_float_float_float_int_int_float_int_float_float_float += OnNewProjectile;
         On_Projectile.Update += OnUpdate;
         // Not AI(): it is small enough to be inlined into an Update hook compiled before

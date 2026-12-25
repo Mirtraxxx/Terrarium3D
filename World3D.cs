@@ -3241,7 +3241,7 @@ public static class World3D
             {
                 int dx = tx - cx;
                 int dy = ty - cy;
-                if (dx * dx + dy * dy > r2 || tx < 1 || tx >= Main.maxTilesX - 1 || ty < 1 || ty >= Main.maxTilesY - 1)
+                if (dx * dx + dy * dy > r2 || !InBounds(tx, ty, 0))
                     continue;
 
                 var column = new Column(tx, ty);

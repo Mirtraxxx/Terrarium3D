@@ -210,6 +210,7 @@ public static class GrappleChecks
         CleanStops();
         Gear();
         Keys();
+        Clear(); // a hook still attached would hold the player in the checks after this one
     }
 
     // Range, launch and retract speed, pull speed, hang point and how many hooks stay attached.

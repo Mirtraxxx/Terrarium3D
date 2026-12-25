@@ -865,8 +865,29 @@ namespace Terrarium3D
                     PlayerBillboard3D.Use(local.HeldItem, meleeDir, rangedCooldown);
                     _mineCooldown = rangedCooldown;
                 }
+                else if (Placing3D.IsExtractinatorItem(local.HeldItem)
+                    && Placing3D.TryFindExtractinator(eye, dir, reach, out int exX, out int exY, out int exZ, out ushort exType)
+                    && Placing3D.TryUseExtractinator(local, local.HeldItem, exX, exY, exZ, exType))
+                {
+                    float mult = exType == TileID.ChlorophyteExtractinator ? 0.33f : 1f;
+                    _mineCooldown = ToolCooldown(local, local.HeldItem, usePickSpeed: false, extraMultiplier: mult);
+                    PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
+                }
                 else if (local.HeldItem != null && local.HeldItem.axe > 0 && TryChopTree(eye, dir))
                 {
+                    PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
+                }
+                else if (CurrentTarget.HasValue && local.HeldItem != null
+                    && local.HeldItem.type is ItemID.StaffofRegrowth or ItemID.AcornAxe
+                    && Placing3D.TryUseRegrowth(local, local.HeldItem, CurrentTarget.Value.Tx, CurrentTarget.Value.Ty, CurrentTarget.Value.Z))
+                {
+                    _mineCooldown = ToolCooldown(local, local.HeldItem, usePickSpeed: false);
+                    PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
+                }
+                else if (CurrentTarget.HasValue && local.HeldItem != null && Placing3D.IsGrassSeedTile(local.HeldItem.createTile)
+                    && Placing3D.Place(local, local.HeldItem, CurrentTarget.Value.Tx, CurrentTarget.Value.Ty, CurrentTarget.Value.Z))
+                {
+                    _mineCooldown = ToolCooldown(local, local.HeldItem, usePickSpeed: false);
                     PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
                 }
                 else if (local.HeldItem?.hammer > 0

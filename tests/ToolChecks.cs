@@ -761,4 +761,110 @@ public static class ToolChecks
         long allocAfter = GC.GetAllocatedBytesForCurrentThread();
         Checks.Assert(allocAfter - allocBefore == 0, $"settled FallingBlocks3D.Step allocated {allocAfter - allocBefore} bytes");
     }
+
+    // Item 5: Grass seeds and Staff/Axe of Regrowth convert only matching unactuated
+    // target blocks (never open air or wrong base), on Home and off-Home layers;
+    // Extractinator accepts silt, slush and desert fossil and drops vanilla loot.
+    public static void SeedsRegrowthExtractinator()
+    {
+        Player p = SetupArena();
+        int hz = World3D.HomeZ;
+        int offZ = hz + 20;
+        for (int x = 140; x <= 190; x++)
+            for (int y = FloorY - 8; y < FloorY; y++)
+                World3D.MineBlock(x, y, offZ);
+
+        // 1. Grass seeds MUST NOT place floating grass in open air
+        Item grassSeed = new() { type = ItemID.GrassSeeds, createTile = TileID.Grass, stack = 5, maxStack = 9999, consumable = true };
+        Checks.Assert(!Placing3D.Place(p, grassSeed, 150, FloorY - 2, hz) && grassSeed.stack == 5,
+            "grass seeds placed floating grass in open air on HomeZ");
+        Checks.Assert(!Placing3D.Place(p, grassSeed, 150, FloorY - 2, offZ) && grassSeed.stack == 5,
+            "grass seeds placed floating grass in open air off HomeZ");
+
+        // Grass seeds MUST NOT convert stone or mud or actuated dirt
+        SyntheticWorld.Set(151, FloorY - 1, TileID.Stone);
+        SyntheticWorld.Set(152, FloorY - 1, TileID.Mud);
+        SyntheticWorld.Set(153, FloorY - 1, TileID.Dirt);
+        Tile actDirt = Main.tile[153, FloorY - 1];
+        actDirt.IsActuated = true;
+        World3D.Reset();
+        Checks.Assert(!Placing3D.Place(p, grassSeed, 151, FloorY - 1, hz) && grassSeed.stack == 5, "grass seeds converted stone");
+        Checks.Assert(!Placing3D.Place(p, grassSeed, 152, FloorY - 1, hz) && grassSeed.stack == 5, "grass seeds converted mud");
+        Checks.Assert(!Placing3D.Place(p, grassSeed, 153, FloorY - 1, hz) && grassSeed.stack == 5, "grass seeds converted actuated dirt");
+
+        // Grass seeds convert unactuated Dirt on HomeZ and off HomeZ
+        SyntheticWorld.Set(154, FloorY - 1, TileID.Dirt);
+        World3D.Reset();
+        Checks.Assert(Placing3D.Place(p, grassSeed, 154, FloorY - 1, hz) && grassSeed.stack == 4
+            && Main.tile[154, FloorY - 1].TileType == TileID.Grass,
+            "grass seeds failed to convert dirt on HomeZ");
+
+        Checks.Assert(World3D.PlaceBlock(154, FloorY - 1, offZ, TileID.Dirt), "place off-Home dirt");
+        Checks.Assert(Placing3D.Place(p, grassSeed, 154, FloorY - 1, offZ) && grassSeed.stack == 3
+            && World3D.TryGetTileType(154, FloorY - 1, offZ, out ushort offGrass) && offGrass == TileID.Grass,
+            "grass seeds failed to convert dirt off HomeZ");
+
+        // Jungle grass seeds require Mud, NOT Dirt
+        Item jungleSeed = new() { type = ItemID.JungleGrassSeeds, createTile = TileID.JungleGrass, stack = 3, maxStack = 9999, consumable = true };
+        SyntheticWorld.Set(155, FloorY - 1, TileID.Dirt);
+        SyntheticWorld.Set(156, FloorY - 1, TileID.Mud);
+        World3D.Reset();
+        Checks.Assert(!Placing3D.Place(p, jungleSeed, 155, FloorY - 1, hz) && jungleSeed.stack == 3, "jungle seeds converted dirt");
+        Checks.Assert(Placing3D.Place(p, jungleSeed, 156, FloorY - 1, hz) && jungleSeed.stack == 2
+            && Main.tile[156, FloorY - 1].TileType == TileID.JungleGrass,
+            "jungle seeds failed to convert mud");
+
+        // 2. Staff of Regrowth & Axe of Regrowth: Dirt->Grass, Stone->Moss, GrayBrick->MossBrick, NOT air/sand/actuated dirt
+        MethodInfo tryRegrowth = typeof(Placing3D).GetMethod("TryUseRegrowth", Any);
+        Checks.Assert(tryRegrowth != null, "Placing3D.TryUseRegrowth missing");
+        Item staff = new() { type = ItemID.StaffofRegrowth, createTile = TileID.Grass, stack = 1, maxStack = 1 };
+        Item axe = new() { type = ItemID.AcornAxe, createTile = TileID.Grass, axe = 30, stack = 1, maxStack = 1 };
+
+        SyntheticWorld.Set(160, FloorY - 1, TileID.Dirt);
+        SyntheticWorld.Set(161, FloorY - 1, TileID.Stone);
+        SyntheticWorld.Set(162, FloorY - 1, TileID.GrayBrick);
+        SyntheticWorld.Set(163, FloorY - 1, TileID.Sand);
+        World3D.Reset();
+        // Air and sand refused
+        Checks.Assert(!(bool)tryRegrowth.Invoke(null, new object[] { p, staff, 164, FloorY - 2, hz }), "staff worked on air");
+        Checks.Assert(!(bool)tryRegrowth.Invoke(null, new object[] { p, staff, 163, FloorY - 1, hz }), "staff worked on sand");
+        // Dirt -> Grass (not consumed)
+        Checks.Assert((bool)tryRegrowth.Invoke(null, new object[] { p, staff, 160, FloorY - 1, hz })
+            && Main.tile[160, FloorY - 1].TileType == TileID.Grass && staff.stack == 1,
+            "staff did not convert dirt to grass");
+        // Axe of Regrowth: Stone -> Moss, GrayBrick -> MossBrick
+        Checks.Assert((bool)tryRegrowth.Invoke(null, new object[] { p, axe, 161, FloorY - 1, hz })
+            && Main.tileMoss[Main.tile[161, FloorY - 1].TileType] && axe.stack == 1,
+            $"axe of regrowth did not grow moss on stone (got {Main.tile[161, FloorY - 1].TileType})");
+        Checks.Assert((bool)tryRegrowth.Invoke(null, new object[] { p, axe, 162, FloorY - 1, hz })
+            && TileID.Sets.tileMossBrick[Main.tile[162, FloorY - 1].TileType] && axe.stack == 1,
+            $"axe of regrowth did not grow moss on gray brick (got {Main.tile[162, FloorY - 1].TileType})");
+        // Off-Home Dirt -> Grass
+        World3D.MineBlock(160, FloorY - 1, offZ);
+        Checks.Assert(World3D.PlaceBlock(160, FloorY - 1, offZ, TileID.Dirt), "place off-Home dirt for regrowth");
+        Checks.Assert((bool)tryRegrowth.Invoke(null, new object[] { p, staff, 160, FloorY - 1, offZ })
+            && World3D.TryGetTileType(160, FloorY - 1, offZ, out ushort rgOff) && rgOff == TileID.Grass,
+            "staff did not convert dirt off HomeZ");
+
+        // 3. Extractinator accepts Silt, Slush and Desert Fossil and consumes 1 + spawns loot (refuses Dirt)
+        MethodInfo tryExtract = typeof(Placing3D).GetMethod("TryUseExtractinator", Any);
+        Checks.Assert(tryExtract != null, "Placing3D.TryUseExtractinator missing");
+        SyntheticWorld.Set(170, FloorY - 1, TileID.Extractinator);
+        World3D.Reset();
+        p.position = new Vector2(168 * 16f, FloorY * 16f - Player.defaultHeight);
+        Item dirtItem = new() { type = ItemID.DirtBlock, createTile = TileID.Dirt, stack = 5, maxStack = 9999, consumable = true };
+        Checks.Assert(!(bool)tryExtract.Invoke(null, new object[] { p, dirtItem, 170, FloorY - 1, hz, TileID.Extractinator })
+            && dirtItem.stack == 5, "extractinator accepted dirt");
+
+        foreach (int inputId in new[] { ItemID.SiltBlock, ItemID.SlushBlock, ItemID.DesertFossil })
+        {
+            for (int i = 0; i < Main.item.Length; i++)
+                Main.item[i] = new Item();
+            Item input = new() { type = inputId, stack = 3, maxStack = 9999, consumable = true };
+            bool used = (bool)tryExtract.Invoke(null, new object[] { p, input, 170, FloorY - 1, hz, TileID.Extractinator });
+            int dropped = Main.item.Count(i => i.active && i.stack > 0);
+            Checks.Assert(used && input.stack == 2, $"extractinator rejected item {inputId} (used={used}, stack={input.stack})");
+            Checks.Assert(dropped > 0, $"extractinator dropped nothing for item {inputId}");
+        }
+    }
 }

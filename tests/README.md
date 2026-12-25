@@ -119,6 +119,7 @@ install: `-p:tML=<folder>\`.
 | tool-axe-hammer | axe power and useTime on trees and cactus, hammer power on Shadow Orbs and walls (with CanPlayerSmashWall), Demon Altar Hardmode + >=80% hammer rule and half-HP backlash, and vanilla block sloping on the vanilla 2D layer rendered as half-blocks and wedges in 3D |
 | tool-actuated | actuated blocks and platforms are non-solid in 3D for Player3D, Enemy3D and projectiles (vanilla 2D layer and off-layer), remain visible/targetable, and are drawn dimmed (~40% brightness) in chunk meshes |
 | tool-falling-blocks | sand, silt, slush, ebonsand, crimsand, pearlsand and shell pile fall when support is mined or blown up off the vanilla 2D layer, land, stack, hurt players and mobs at matching depth, and settle with zero idle work or allocations |
+| tool-seeds-extractinator | grass seeds and Staff/Axe of Regrowth convert only matching unactuated target blocks (never open air or wrong base) on Home and off-Home layers; Extractinator accepts silt, slush and desert fossil and drops vanilla loot |
 | cave-height | new-world cave height pass: 2x and 3x raise ceilings in order, floors stay walkable, surface hills, ocean floor, underworld, dungeon brick, falling sand and tiny pockets stay untouched, Normal changes nothing, `WorldGen.genRand` is never touched, same seed repeats identically, and missing pass names never crash |
 | two-worlds | two worlds created in a row without entering the first: the second keeps its own shape off the middle layer |
 

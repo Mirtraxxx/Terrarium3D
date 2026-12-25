@@ -2818,6 +2818,24 @@ public static class World3D
         LiquidFlow3D.NotifyEdit(tx, ty, z);
     }
 
+    // Converts an existing solid voxel in place (used by grass seeds and Staff/Axe of Regrowth).
+    internal static bool ConvertBlock(int tx, int ty, int z, ushort newType)
+    {
+        if (!InBounds(tx, ty, z) || IsActuated(tx, ty, z))
+            return false;
+        SetOverride(Key(tx, ty, z), (ushort)(newType + 1));
+        if (z == Home(tx, ty) && Main.tile[tx, ty].HasTile)
+            EditVoxelTile(tx, ty, () =>
+            {
+                Tile t = Main.tile[tx, ty];
+                t.TileType = newType;
+                WorldGen.SquareTileFrame(tx, ty);
+            });
+        else
+            RecordSingleEdit(tx, ty);
+        return true;
+    }
+
     // Main.tile changes made by vanilla calls cascade (trees, doors, multi-tile
     // furniture, vines, falling sand), so the edit log records what actually
     // changed: snapshot a window around the target, run the edit, compare.

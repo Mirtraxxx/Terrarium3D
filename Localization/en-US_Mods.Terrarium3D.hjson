@@ -213,6 +213,11 @@ Configs: {
 			Tooltip: How cobwebs look in 3D. Changes right away, no reload.
 		}
 
+		BuffRange: {
+			Label: Buff Range
+			Tooltip: Shows how far campfires, heart lanterns, candles and the like reach, while you hold one or look at one. Changes right away, no reload.
+		}
+
 		PlatformStyle: {
 			Label: Platforms
 			Tooltip: How platforms look in 3D. Wood and thin floor turn see-through where they hide an enemy or while you jump through them. Changes right away, no reload.
@@ -386,6 +391,25 @@ Configs: {
 
 		Round: {
 			Label: B: round spider webs
+			Tooltip: ""
+		}
+	}
+
+	BuffRangeStyle: {
+		Tooltip: ""
+
+		Off: {
+			Label: Off
+			Tooltip: ""
+		}
+
+		GroundFootprint: {
+			Label: A: line on the ground
+			Tooltip: ""
+		}
+
+		FloatingMotes: {
+			Label: B: faint shimmer with sparks
 			Tooltip: ""
 		}
 	}

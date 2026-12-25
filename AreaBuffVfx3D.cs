@@ -8,7 +8,7 @@ using Vertex = Microsoft.Xna.Framework.Graphics.VertexPositionColor;
 
 namespace Terrarium3D;
 
-// Preview options for area-buff range visualization. Off by default until the user picks one.
+// How the active range of a campfire, heart lantern and the like is shown, while holding one or looking at it.
 public enum BuffRangeStyle : byte
 {
     Off = 0,
@@ -20,12 +20,10 @@ public enum BuffRangeStyle : byte
 /// Live ambient effects for area-buff objects (campfire embers & smoke, heart lantern pulse &
 /// floating hearts, star in a bottle sparkles, candle flames) plus two optional range indicators
 /// driven directly by Hazards3D.GetObjectBuffBounds so shown range == counted range.
-/// Behind internal switches defaulted to Off until the user chooses a style from previews.
 /// </summary>
 public static class AreaBuffVfx3D
 {
-    internal static BuffRangeStyle RangeStyle { get; set; } = BuffRangeStyle.Off;
-    internal static bool LivelyObjects { get; set; } = false;
+    internal static Func<BuffRangeStyle> WantedRange = () => TerrariumConfig.Instance?.BuffRange ?? BuffRangeStyle.GroundFootprint;
     internal static bool ForceShowRange { get; set; } = false;
     // Optional deterministic clock (seconds) for screenshots; < 0 uses Main.GlobalTimeWrappedHourly.
     internal static float TimeOverride { get; set; } = -1f;
@@ -194,10 +192,7 @@ public static class AreaBuffVfx3D
     internal static void Draw(GraphicsDevice gd, Matrix view, Matrix projection, Player3D player,
         Vector3 eye, Vector3 forward, Player local)
     {
-        BuffRangeStyle style = RangeStyle;
-        bool lively = LivelyObjects;
-        if (style == BuffRangeStyle.Off && !lively)
-            return;
+        BuffRangeStyle style = WantedRange();
         if (gd == null || player == null)
             return;
 
@@ -223,7 +218,7 @@ public static class AreaBuffVfx3D
             if (!prop.Lit)
                 continue;
 
-            if (lively && Vector3.DistanceSquared(PropCenter(prop), eye) <= lifeDistSq)
+            if (Vector3.DistanceSquared(PropCenter(prop), eye) <= lifeDistSq)
                 EmitPropLife(prop, t);
 
             if (style != BuffRangeStyle.Off)
@@ -432,23 +427,6 @@ public static class AreaBuffVfx3D
                 AddSoftHaloBillboard(basePos + Vector3.Up * 0.55f, 1.45f * flicker,
                     new Color(255, 145, 40, 105), new Color(255, 70, 10, 0));
 
-                // Rising flames positioned slightly around/above the blocky flame core so they stay visible.
-                Vector3 flameTop = new(basePos.X, -(p.Ty + 1.05f), p.Z);
-                for (int i = 0; i < 5; i++)
-                {
-                    float ox = (i - 2f) * 0.24f + MathF.Sin(t * 9f + phase + i * 1.7f) * 0.08f;
-                    float oz = (i % 2 == 0 ? -0.44f : 0.44f) + (Hash(seed, 10 + i) - 0.5f) * 0.14f;
-                    float h = (0.50f + 0.22f * Hash(seed, 20 + i)) * (0.85f + 0.22f * MathF.Sin(t * 12f + i * 2.1f + phase));
-                    Vector3 fBase = flameTop + new Vector3(ox, -0.15f, oz);
-                    Vector3 fTip = fBase + new Vector3(MathF.Sin(t * 7f + i) * 0.14f, h, 0f);
-                    Vector3 side = _camRight * 0.20f;
-                    AddTri(true, fBase - side, fBase + side, fTip,
-                        new Color(255, 118, 22, 165), new Color(255, 118, 22, 165), new Color(255, 225, 90, 0));
-                    Vector3 innerSide = _camRight * 0.10f;
-                    AddTri(true, fBase - innerSide, fBase + innerSide, fTip * 0.72f + fBase * 0.28f,
-                        new Color(255, 240, 150, 185), new Color(255, 240, 150, 185), new Color(255, 255, 210, 0));
-                }
-
                 // Rising embers (warm bright sparks curling upward clear of the solid block).
                 for (int i = 0; i < 11; i++)
                 {
@@ -468,8 +446,8 @@ public static class AreaBuffVfx3D
                     float driftX = MathF.Sin(age * 4f + i * 1.9f + phase) * 0.35f + age * 0.30f;
                     float driftZ = (Hash(seed, 70 + i) - 0.5f) * 0.45f;
                     Vector3 sp = basePos + new Vector3(driftX, 1.5f + age * 3.0f, driftZ);
-                    float sz = 0.24f + age * 0.36f;
-                    byte a = (byte)(78 * (1f - age) * MathF.Min(1f, age * 4f));
+                    float sz = 0.10f + age * 0.14f;
+                    byte a = (byte)(70 * (1f - age) * MathF.Min(1f, age * 4f));
                     AddBillboard(false, sp, sz, sz, new Color((byte)115, (byte)108, (byte)104, a));
                 }
                 break;

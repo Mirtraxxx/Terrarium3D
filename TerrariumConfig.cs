@@ -66,6 +66,9 @@ public class TerrariumConfig : ModConfig
     [DefaultValue(WebStyle.Tuft)]
     public WebStyle WebStyle { get; set; } = WebStyle.Tuft;
 
+    [DefaultValue(BuffRangeStyle.GroundFootprint)]
+    public BuffRangeStyle BuffRange { get; set; } = BuffRangeStyle.GroundFootprint;
+
     [DefaultValue(PlatformStyle.Wood)]
     public PlatformStyle PlatformStyle { get; set; } = PlatformStyle.Wood;
 

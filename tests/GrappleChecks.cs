@@ -760,7 +760,7 @@ public static class GrappleChecks
         BuildAimArena();
         pa = ThreeAt(ItemID.DiamondHook, 120.5f, 100, z);
         Look(new Vector3(128.5f, -94.5f, z + 0.5f)); // direct hit
-        Grapple3D.EvaluateAim(pa, Body); // warm-up
+        for (int i = 0; i < 100; i++) Grapple3D.EvaluateAim(pa, Body); // warm-up
         var sw = new System.Diagnostics.Stopwatch();
         long allocBefore = GC.GetAllocatedBytesForCurrentThread();
         sw.Restart();
@@ -771,7 +771,7 @@ public static class GrappleChecks
         long directAlloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
 
         Look(new Vector3(120.5f, -90f, z + 100f)); // worst case: open sky (full 12-ray assist fan)
-        Grapple3D.EvaluateAim(pa, Body); // warm-up
+        for (int i = 0; i < 100; i++) Grapple3D.EvaluateAim(pa, Body); // warm-up
         allocBefore = GC.GetAllocatedBytesForCurrentThread();
         sw.Restart();
         for (int i = 0; i < runs; i++)

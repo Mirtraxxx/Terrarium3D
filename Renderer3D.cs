@@ -491,6 +491,7 @@ namespace Terrarium3D
         private Texture2D _whiteTexture;
         private Texture2D _glassTexture;
         internal readonly GrassTop3D GrassTops = new();
+        internal readonly PropModels3D PropModels = new();
         internal Func<GrassStyle> WantedGrass = () => TerrariumConfig.Instance?.GrassStyle ?? GrassStyle.Skin;
         internal Func<BackgroundStyle> WantedSurfaceBackground = () => TerrariumConfig.Instance?.BackgroundMode ?? BackgroundStyle.TerracedBiomeRidges;
         internal Func<UndergroundBackgroundStyle> WantedUndergroundBackground = () => TerrariumConfig.Instance?.UndergroundBackgroundMode ?? UndergroundBackgroundStyle.ReliefRock;
@@ -1269,6 +1270,7 @@ namespace Terrarium3D
             _webTexture?.Dispose();
             _webTexture = null;
             GrassTops.Dispose();
+            PropModels.Dispose();
             Enemy3D.DisposeModels();
             Enemy3D.DisposeHeadLights();
             Enemy3D.DisposeMoonLord();
@@ -2863,7 +2865,7 @@ namespace Terrarium3D
             switch (range.Layer)
             {
                 case Layer.GrassTop: return GrassTops.Texture;
-                case Layer.Models: return _whiteTexture;
+                case Layer.Models: return range.Texture ?? _whiteTexture;
                 case Layer.BiomeBack or Layer.BiomeFront or Layer.BiomeBlendBack or Layer.BiomeBlendFront:
                     return range.Texture ?? chunk.BiomeBg;
                 case Layer.WallBack or Layer.WallFront: return range.Texture;
@@ -3275,6 +3277,9 @@ namespace Terrarium3D
                     }
                     break;
                 case TileID.Pots:
+                    if (TryGetTileTextureCached(TileID.Pots, out Texture2D potTex)
+                        && PropModels.EmitPot(chunk.BucketInfo(Layer.Models, TileID.Pots, potTex), potTex, fx, fy, root, light, cell))
+                        break;
                     Color clay = new(198, 98, 64);
                     Part(0, 0, 0, 0.95f, 0.25f, 0.95f, bark);
                     Part(0, 0.25f, 0, 1.48f, 0.76f, 1.48f, clay);

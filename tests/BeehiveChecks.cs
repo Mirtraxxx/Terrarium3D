@@ -19,6 +19,9 @@ public static class BeehiveChecks
     {
         LandShape prevShape = Relief3D.Shape;
         SyntheticWorld.Build();
+        // Digging a hive block can let a bee out.
+        for (int i = 0; i < Main.npc.Length; i++)
+            Main.npc[i] ??= new NPC { whoAmI = i };
         Main.maxTilesX = 320;
         Main.maxTilesY = 300;
         Main.worldSurface = 100;

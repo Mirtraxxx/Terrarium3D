@@ -175,6 +175,7 @@ public static class Checks
         ("cave-height", CaveHeightChecks.Run),
         ("two-worlds", WorldSwitchChecks.CreatedInARow),
         ("round-land", ReliefChecks.Run),
+        ("crimson-veins", CrimsonVeinsChecks.Run),
         ("hazards-3d", PlayerMechanicsChecks.Hazards3DCheck),
         ("area-buffs-3d", PlayerMechanicsChecks.AreaBuffs3DCheck),
         ("falls-3d", PlayerMechanicsChecks.Falls3DCheck),

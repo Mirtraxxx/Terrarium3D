@@ -820,6 +820,104 @@ namespace Terrarium3D
             return true;
         }
 
+        // A furnace or forge cut out of its own sprite, 24x16 pixels of an eighth of a tile: the
+        // mouth is sunk, the fire glows, and the bricks carry on round the sides.
+        // mouth: its columns and rows, last ones included. front 0 has a mouth on both sides.
+        public bool EmitForge(Renderer3D.ChunkMesh.BucketData bucket, Texture2D tex, int fx, int fy,
+            Vector3 root, Vector3 light, uint cell, int front, Rectangle mouth)
+        {
+            SheetData sheet = GetSheet(tex);
+            if (sheet == null)
+                return false;
+            const int W = 24, H = 16, D = 12;
+            const float Px = 1f / 8f, Half = D * Px / 2f, Sunk = 0.5f;
+            Color At(int c, int r) => c is < 0 or >= W || r is < 0 or >= H ? Color.Transparent
+                : sheet.At(fx + c / 8 * 18 + c % 8 * 2, fy + r / 8 * 18 + r % 8 * 2);
+            bool Full(int c, int r) => At(c, r).A > 128;
+            bool Mouth(int c, int r) => mouth.Contains(c, r) && Full(c, r);
+            // The brick shown d pixels in from an outline, where there is no mouth or fire to repeat.
+            Color Brick(int c, int r, Color edge) => Full(c, r) && !Mouth(c, r) && !Hot(At(c, r)) ? At(c, r) : edge;
+            static bool Hot(Color c) => c.R > 190 && c.G > 70 && c.G > c.B * 2;
+            float X(int c) => (c - W / 2) * Px;
+            float Y(int r) => (H - r) * Px;
+            void Quad(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Color color, float shade, bool glow = false)
+            {
+                Vector3 material = color.ToVector3() * shade;
+                Color lit = glow ? color : new Color(material * light), scale = glow ? Color.Transparent : new Color(material);
+                foreach (Vector3 p in (ReadOnlySpan<Vector3>)[p0, p1, p2, p0, p2, p3])
+                    bucket.Faces.Add(new(root + p, lit, Vector2.Zero));
+                bucket.AddQuadMeta(scale, scale, scale, scale, cell);
+            }
+
+            for (int r = 0; r < H; r++)
+            {
+                float top = Y(r), low = Y(r + 1);
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    bool open = front == 0 || front == side;
+                    (Color Color, bool Deep) Seen(int c) => !Mouth(c, r) ? (At(c, r), false)
+                        : open ? (At(c, r), true) : (Brick(c, 11 + r % 4, At(c, 12)), false);
+                    for (int c = 0, end; c < W; c = end)
+                    {
+                        end = c + 1;
+                        if (!Full(c, r))
+                            continue;
+                        var seen = Seen(c);
+                        while (end < W && Full(end, r) && Seen(end) == seen)
+                            end++;
+                        float z = side * (seen.Deep ? Half - Sunk : Half), x0 = X(c), x1 = X(end);
+                        bool glow = Hot(seen.Color);
+                        if (side < 0) Quad(new(x0, low, z), new(x1, low, z), new(x1, top, z), new(x0, top, z), seen.Color, 0.88f, glow);
+                        else Quad(new(x0, low, z), new(x0, top, z), new(x1, top, z), new(x1, low, z), seen.Color, 0.81f, glow);
+                    }
+                    if (!open)
+                        continue;
+                    // The brick around the mouth, from its lip to the back.
+                    float lip = side * Half, back = side * (Half - Sunk), za = Math.Min(lip, back), zb = Math.Max(lip, back);
+                    for (int c = 0; c < W; c++)
+                    {
+                        if (!Mouth(c, r))
+                            continue;
+                        if (Full(c - 1, r) && !Mouth(c - 1, r)) East(c, za, zb, At(c - 1, r), 0.5f);
+                        if (Full(c + 1, r) && !Mouth(c + 1, r)) West(c + 1, za, zb, At(c + 1, r), 0.46f);
+                        if (Full(c, r - 1) && !Mouth(c, r - 1)) Under(c, r, za, zb, At(c, r - 1));
+                        if (Full(c, r + 1) && !Mouth(c, r + 1)) Over(c, r + 1, za, zb, At(c, r + 1), 0.8f);
+                    }
+                }
+                void West(int c, float za, float zb, Color color, float shade)
+                    => Quad(new(X(c), low, za), new(X(c), top, za), new(X(c), top, zb), new(X(c), low, zb), color, shade);
+                void East(int c, float za, float zb, Color color, float shade)
+                    => Quad(new(X(c), low, za), new(X(c), low, zb), new(X(c), top, zb), new(X(c), top, za), color, shade);
+
+                // Outlines: sides, tops and overhangs.
+                for (int c = 0; c < W; c++)
+                {
+                    if (!Full(c, r))
+                        continue;
+                    if (!Full(c - 1, r)) Wrap(d => Brick(c + d, r, At(c, r)), (za, zb, color) => West(c, za, zb, color, 0.68f));
+                    if (!Full(c + 1, r)) Wrap(d => Brick(c - d, r, At(c, r)), (za, zb, color) => East(c + 1, za, zb, color, 0.74f));
+                    if (!Full(c, r - 1)) Wrap(d => Brick(c, r + Math.Min(d, 3), At(c, r)), (za, zb, color) => Over(c, r, za, zb, color, 1f));
+                    if (r < H - 1 && !Full(c, r + 1)) Under(c, r + 1, -Half, Half, At(c, r));
+                }
+            }
+            return true;
+
+            void Over(int c, int r, float za, float zb, Color color, float shade)
+                => Quad(new(X(c), Y(r), za), new(X(c + 1), Y(r), za), new(X(c + 1), Y(r), zb), new(X(c), Y(r), zb), color, shade);
+            void Under(int c, int r, float za, float zb, Color color)
+                => Quad(new(X(c), Y(r), zb), new(X(c + 1), Y(r), zb), new(X(c + 1), Y(r), za), new(X(c), Y(r), za), color, 0.48f);
+            // From one face to the other, in as few pieces as its colours allow.
+            void Wrap(Func<int, Color> colorAt, Action<float, float, Color> emit)
+            {
+                for (int d = 0, end; d < D; d = end)
+                {
+                    Color color = colorAt(Math.Min(d, D - 1 - d));
+                    for (end = d + 1; end < D && colorAt(Math.Min(end, D - 1 - end)) == color; end++) { }
+                    emit(d * Px - Half, end * Px - Half, color);
+                }
+            }
+        }
+
         private static void EmitSolidQuad(Renderer3D.ChunkMesh.BucketData bucket,
             Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Vector2 uv, Vector3 light, uint cell, float shade)
         {

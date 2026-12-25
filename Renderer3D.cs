@@ -3475,6 +3475,10 @@ namespace Terrarium3D
                 case TileID.Furnaces:
                 case TileID.Hellforge:
                 case TileID.AdamantiteForge: // its second style is the titanium one
+                    Rectangle mouth = type == TileID.Furnaces ? new(4, 4, 13, 5) : type == TileID.Hellforge ? new(4, 3, 14, 6) : new(8, 8, 8, 6);
+                    if (TryGetTileTextureCached(type, out Texture2D forgeTex)
+                        && PropModels.EmitForge(bucket, forgeTex, fx, 0, root, light, cell, facingSign, mouth))
+                        break;
                     Color stone = type == TileID.Hellforge ? new(134, 52, 50)
                         : type == TileID.Furnaces ? new(125, 122, 132)
                         : fx < 54 ? new(190, 46, 78) : new(98, 116, 124);
@@ -4905,7 +4909,7 @@ namespace Terrarium3D
                 float scale = 0.85f / Math.Max(frame.Width, frame.Height);
                 float iz = Item3D.GetZ(item);
                 iy += Item3D.Settled(item);
-                Color shade = SpriteLight((int)ix, (int)-iy, iz, PropFloor);
+                Color shade = item.GetAlpha(SpriteLight((int)ix, (int)-iy, iz, PropFloor));
                 DrawSprite(gd, tex, frame, right, ix, iy, scale, shade, zPos: iz);
             }
         }

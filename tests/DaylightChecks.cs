@@ -99,6 +99,39 @@ internal static class DaylightChecks
         });
     }
 
+    // A fallen star lit the ground under it at every depth: a stripe across the land.
+    internal static void StarLight()
+    {
+        RangedChecks.Setup();
+        StrayLight3D.InstallHooks();
+        ProjectileChecks.MuteLight(false);
+        const BindingFlags any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+        var engine = new Terraria.Graphics.Light.LightingEngine();
+        typeof(Lighting).GetField("_activeEngine", any).SetValue(null, engine);
+        var lights = (System.Collections.ICollection)typeof(Terraria.Graphics.Light.LightingEngine).GetField("_perFrameLights", any).GetValue(engine);
+        (Main.dayTime, Main.gamePaused) = (false, false);
+        int Lit(bool threeD, double surface)
+        {
+            engine.Clear();
+            typeof(Terraria.Graphics.Light.LightingEngine).GetField("_perFrameLights", any).FieldType.GetMethod("Clear").Invoke(lights, null);
+            RangedChecks.Mode(threeD);
+            Main.worldSurface = surface;
+            var star = new Item(ItemID.FallenStar) { whoAmI = 0, position = new Vector2(160 * 16, 100 * 16), playerIndexTheItemIsReservedFor = 255 };
+            Main.item[0] = star;
+            star.UpdateItem(0);
+            Assert(star.active && star.type == ItemID.FallenStar, "the star is gone");
+            return lights.Count;
+        }
+        try
+        {
+            Assert(Lit(false, 200) > 0, "a star no longer lights the 2D game");
+            Assert(Lit(true, 200) == 0, "a star lights the ground at every depth");
+            Assert(Lit(true, 50) > 0, "a star lights nothing underground");
+            Assert(new Item(ItemID.FallenStar).GetAlpha(Color.Black).R > 100, "the star itself is dark at night");
+        }
+        finally { RangedChecks.Mode(false); ProjectileChecks.MuteLight(true); }
+    }
+
     private static void Flat()
     {
         Wide();

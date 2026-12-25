@@ -29,6 +29,12 @@ public static class ProjectileChecks
     private static void Mode(bool threeD)
         => typeof(TerrariumSystem).GetProperty("Active3D", Any).SetValue(null, threeD);
 
+    internal static void MuteLight(bool mute)
+    {
+        if (mute) light.Apply();
+        else light.Undo();
+    }
+
     internal static Player Setup()
     {
         typeof(MovementChecks).GetMethod("Flat", Any).Invoke(null, null);

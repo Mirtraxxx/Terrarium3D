@@ -2832,6 +2832,7 @@ public static class World3D
         bool killTile = z == Home(tx, ty) && Main.tile[tx, ty].HasTile;
 
         Placing3D.Drop(tx, ty, z, killTile ? -1 : tileType);
+        Hazards3D.ClearOffHomePropState(tx, ty, z);
         long key = Key(tx, ty, z);
         ActuatedVoxels.Remove(key);
         SetOverride(key, 0);
@@ -3124,6 +3125,7 @@ public static class World3D
         // Crafting3D drops its placed objects itself.
         bool killTile = z == Home(tx, ty) && Main.tile[tx, ty].HasTile;
         Placing3D.Drop(tx, ty, z, killTile || Crafting3D.IsPlacedObject(type) ? -1 : type);
+        Hazards3D.ClearOffHomePropState(tx, ty, z);
         SetOverride(Key(tx, ty, z), 0);
 
         if (killTile)
@@ -3181,6 +3183,9 @@ public static class World3D
             int dx = tx - centerTx;
             int dy = ty - centerTy;
             if (dx * dx + dy * dy > range * range)
+                continue;
+            if (TryGetOverride(tx, ty, z, out ushort lightType) && Hazards3D.IsToggleableBuffProp(lightType)
+                && !Hazards3D.IsOffHomePropLit(tx, ty, z))
                 continue;
             outPositions.Add(new Vector3(tx + 0.5f, -(ty + 0.5f), z + 0.5f));
             if (!addVanillaLight)

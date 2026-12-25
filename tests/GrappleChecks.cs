@@ -607,7 +607,181 @@ public static class GrappleChecks
         Checks.Assert(Grapple3D.Clash(new[] { "E" }, toggle) == null, "vanilla's E reported as a clash");
         Checks.Assert(Grapple3D.Clash(new[] { "Mouse2" }, toggle)?.Key == "Mouse2", "right button clash missed");
         Checks.Assert(Grapple3D.Clash(new[] { "V" }, toggle)?.Key == "V", "toggle key clash missed");
+        Checks.Assert(Grapple3D.Clash(new[] { "V" }, toggle)?.Use == "toggle 2D/3D", "clash message not in English");
         // Vanilla's chain loop: a link every 12 px while the player is 25 px or more away.
         Checks.Assert(Grapple3D.Links(Vector3.Zero, new Vector3(100f / 16f, 0f, 0f), 12f, 25f).Count == 7, "chain spacing");
+    }
+
+    public static void AimCheck()
+    {
+        Setup();
+        int z = Outer;
+
+        // Build a test arena off HomeZ: solid back wall at x=142, closer pillar wall at x=130 (partial),
+        // floating platform strip at y=94 x=126..132, far out-of-range wall at x=165, and a tree trunk for Squirrel Hook.
+        void BuildAimArena()
+        {
+            Setup();
+            for (int y = 85; y <= 105; y++)
+            for (int dz = -6; dz <= 6; dz++)
+                Block(142, y, z + dz, TileID.Stone);
+            // Low/far wall beyond even Static Hook range (37.5 blocks from x=120.5 -> x=165 is 44.5 blocks).
+            for (int y = 85; y <= 105; y++)
+            for (int dz = -4; dz <= 4; dz++)
+                Block(165, y, z + dz, TileID.Stone);
+            // Thin platform ledge at y=94, x=126..131, z=Outer.
+            for (int x = 126; x <= 131; x++)
+                Block(x, 94, z, TileID.Platforms);
+            // Ceiling block in range above.
+            for (int x = 116; x <= 125; x++)
+                Block(x, 90, z, TileID.Stone);
+            // Small side block for depth aiming.
+            Block(125, 96, z + 5, TileID.Stone);
+            Block(125, 96, z - 5, TileID.Stone);
+        }
+
+        // 0. No hook equipped: marker reports HasHook == false.
+        BuildAimArena();
+        Player bare = ThreeAt(ItemID.None, 120.5f, 100, z);
+        bare.miscEquips[4].TurnToAir();
+        var bareAim = Grapple3D.EvaluateAim(bare, Body);
+        Checks.Assert(!bareAim.HasHook && !bareAim.CanCatch, "marker reported a hook when none was equipped");
+
+        // 1. Multiple hook kinds over many look directions: marker must match real firing 100%.
+        int[] testHooks =
+        {
+            ItemID.GrapplingHook,   // 300 px (18.75 blocks)
+            ItemID.DiamondHook,     // 450 px (28.125 blocks)
+            ItemID.WebSlinger,      // 375 px (23.4375 blocks), 8 hooks
+            ItemID.DualHook,        // 440 px (27.5 blocks)
+            ItemID.IvyWhip,         // 400 px (25 blocks)
+            ItemID.StaticHook,      // 600 px (37.5 blocks)
+            ItemID.LunarHook,       // 550 px (34.375 blocks)
+            ItemID.SquirrelHook,    // 300 px (18.75 blocks), catches trees too
+            ItemID.QueenSlimeHook,  // 480 px (30 blocks), teleports
+        };
+
+        int totalShots = 0, totalCatches = 0, totalMisses = 0;
+        foreach (int item in testHooks)
+        {
+            float[] yaws = { -MathF.PI * 0.5f, -MathF.PI * 0.5f + 0.18f, -MathF.PI * 0.5f - 0.18f, -MathF.PI * 0.5f + 0.45f, 0f, MathF.PI };
+            float[] pitches = { -0.35f, -0.05f, 0.25f, 0.52f, 0.9f, 1.45f };
+            foreach (float yaw in yaws)
+            foreach (float pitch in pitches)
+            {
+                BuildAimArena();
+                Player p = ThreeAt(item, 120.5f, 100, z);
+                Body.Yaw = yaw;
+                Body.Pitch = pitch;
+                var aim = Grapple3D.EvaluateAim(p, Body);
+                Checks.Assert(aim.HasHook, $"item {item}: HasHook false");
+
+                p.QuickGrapple();
+                Checks.Assert(Out().Count == 1, $"item {item}: expected 1 hook fired, got {Out().Count}");
+                for (int t = 0; t < 120 && Attached() == 0 && Out().Count > 0; t++)
+                    Tick(p, move: false);
+                bool latched = Attached() > 0;
+                totalShots++;
+                if (latched) totalCatches++; else totalMisses++;
+                Checks.Assert(aim.CanCatch == latched,
+                    $"item {item} yaw={yaw:F2} pitch={pitch:F2}: marker CanCatch={aim.CanCatch} (assist={aim.AimAssisted}, anchor={aim.Anchor}, dist={aim.DistancePx:F1}/{aim.MaxRangePx:F1}) vs actual latched={latched}");
+                if (latched)
+                {
+                    var live = Grapple3D.Live[0];
+                    Checks.Assert(live.Anchor == aim.Anchor,
+                        $"item {item} yaw={yaw:F2} pitch={pitch:F2}: marker anchor {aim.Anchor} vs latched anchor {live.Anchor}");
+                }
+            }
+        }
+        Checks.Assert(totalCatches > 20 && totalMisses > 20, $"aim sweep lacked variety: catches={totalCatches}, misses={totalMisses}");
+
+        // 2. Near-miss on a platform edge (from below AND edge-on): aim help catches it without overriding direct hits.
+        // Look across Z at the platform strip (y=94, world Y in [-95, -94]): passing 0.32 blocks BELOW it
+        // misses every voxel directly (~2.3 degrees off at 8 blocks) and aim help must snap onto (128, 94, z).
+        BuildAimArena();
+        Player pa = ThreeAt(ItemID.GrapplingHook, 128.5f, 100, z - 8);
+        Body.Position = new Vector3(128.5f, -96.0f - Player3D.EyeHeight, z - 8.5f);
+        Vector3 belowEdge = new(128.5f, -95.32f, z + 0.5f);
+        Look(belowEdge);
+        var assistBelow = Grapple3D.EvaluateAim(pa, Body);
+        Checks.Assert(assistBelow.CanCatch && assistBelow.AimAssisted && assistBelow.Anchor == (128, 94, z),
+            $"near-miss below platform edge failed: CanCatch={assistBelow.CanCatch}, Assist={assistBelow.AimAssisted}, Anchor={assistBelow.Anchor}");
+        pa.QuickGrapple();
+        for (int t = 0; t < 80 && Attached() == 0 && Out().Count > 0; t++)
+            Tick(pa, move: false);
+        Checks.Assert(Attached() == 1 && Grapple3D.Live[0].Anchor == (128, 94, z),
+            "firing on assisted below-platform near-miss did not latch onto platform edge");
+
+        // Edge-on: player at same Y level as platform (eye at -94.5), looking 0.48 blocks past z+1 face
+        // (wider than LatchHalf = 0.3125 so the unassisted hook misses, ~3.4 degrees off at 8 blocks).
+        BuildAimArena();
+        pa = ThreeAt(ItemID.GrapplingHook, 118.5f, 96, z);
+        Body.Position = new Vector3(118.5f, -94.5f - Player3D.EyeHeight, z + 0.5f);
+        Look(new Vector3(126.2f, -94.5f, z + 1.48f));
+        var assistEdge = Grapple3D.EvaluateAim(pa, Body);
+        Checks.Assert(assistEdge.CanCatch && assistEdge.AimAssisted && assistEdge.Anchor == (126, 94, z),
+            $"near-miss edge-on platform failed: CanCatch={assistEdge.CanCatch}, Assist={assistEdge.AimAssisted}, Anchor={assistEdge.Anchor}, Spot={assistEdge.Spot}");
+
+        // Direct hit is NEVER overridden by aim help.
+        BuildAimArena();
+        pa = ThreeAt(ItemID.GrapplingHook, 128.5f, 100, z - 6);
+        Look(new Vector3(128.5f, -94.5f, z + 0.5f)); // dead center on platform face across Z
+        var direct = Grapple3D.EvaluateAim(pa, Body);
+        Checks.Assert(direct.CanCatch && !direct.AimAssisted && direct.Anchor == (128, 94, z),
+            $"direct hit was altered by aim help: {direct}");
+
+        // 3. Cannot latch through a solid wall or beyond range.
+        Setup();
+        for (int y = 92; y <= 104; y++)
+        for (int dz = -5; dz <= 5; dz++)
+            Block(125, y, z + dz, TileID.Stone); // solid wall in front
+        Block(130, 96, z, TileID.Platforms);     // platform behind wall
+        pa = ThreeAt(ItemID.GrapplingHook, 120.5f, 100, z);
+        Look(new Vector3(130.5f, -96.5f, z + 0.5f));
+        var throughWall = Grapple3D.EvaluateAim(pa, Body);
+        Checks.Assert(throughWall.CanCatch && throughWall.Anchor.X == 125,
+            $"hook aimed through solid wall: {throughWall.Anchor}");
+
+        // Just beyond range (GrapplingHook = 300px = 18.75 blocks): block at x=142 (21.5 blocks away).
+        Setup();
+        for (int y = 92; y <= 104; y++)
+        for (int dz = -3; dz <= 3; dz++)
+            Block(142, y, z + dz, TileID.Stone);
+        pa = ThreeAt(ItemID.GrapplingHook, 120.5f, 100, z);
+        Look(new Vector3(142.5f, -98.5f, z + 0.5f));
+        var tooFar = Grapple3D.EvaluateAim(pa, Body);
+        Checks.Assert(!tooFar.CanCatch, $"hook claimed in range past 300px: {tooFar}");
+        pa.QuickGrapple();
+        for (int t = 0; t < 120 && Out().Count > 0; t++)
+            Tick(pa, move: false);
+        Checks.Assert(Attached() == 0, "hook latched past its max range");
+
+        // 4. Performance & zero allocation check.
+        BuildAimArena();
+        pa = ThreeAt(ItemID.DiamondHook, 120.5f, 100, z);
+        Look(new Vector3(128.5f, -94.5f, z + 0.5f)); // direct hit
+        for (int i = 0; i < 100; i++) Grapple3D.EvaluateAim(pa, Body); // warm-up
+        var sw = new System.Diagnostics.Stopwatch();
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        sw.Restart();
+        const int runs = 5000;
+        for (int i = 0; i < runs; i++)
+            Grapple3D.EvaluateAim(pa, Body);
+        double directUs = sw.Elapsed.TotalMilliseconds * 1000.0 / runs;
+        long directAlloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+
+        Look(new Vector3(120.5f, -90f, z + 100f)); // worst case: open sky (full 12-ray assist fan)
+        for (int i = 0; i < 100; i++) Grapple3D.EvaluateAim(pa, Body); // warm-up
+        allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        sw.Restart();
+        for (int i = 0; i < runs; i++)
+            Grapple3D.EvaluateAim(pa, Body);
+        double skyUs = sw.Elapsed.TotalMilliseconds * 1000.0 / runs;
+        long skyAlloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+
+        Checks.Assert(directAlloc == 0 && skyAlloc == 0, $"EvaluateAim allocated bytes: direct={directAlloc}, sky={skyAlloc}");
+        Console.WriteLine($"  grapple-aim: {totalShots} shots ({totalCatches} hit / {totalMisses} miss) across {testHooks.Length} hooks matched 100%; "
+            + $"cost direct={directUs:F2} us/frame, open-sky={skyUs:F2} us/frame (0 B alloc)");
+        Clear();
     }
 }

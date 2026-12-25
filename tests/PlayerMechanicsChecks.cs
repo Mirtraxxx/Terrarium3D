@@ -581,8 +581,136 @@ public static class PlayerMechanicsChecks
             "HomeZ area buffs leaked 40 layers away in depth");
         Checks.Assert(Main.SceneMetrics.EnoughTilesForCorruption, "Corruption biome broke off HomeZ");
 
+        // 3. Off-layer lit/unlit toggle + save/load + mining reset + exact border agreement.
+        ResetArena();
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        PlaceItemOffZ(p, ItemID.Campfire, 156, FloorY - 1, offLayer);
+        PlaceItemOffZ(p, ItemID.WaterCandle, 164, FloorY - 1, offLayer);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Scan(p);
+        Checks.Assert(Main.SceneMetrics.HasCampfire && Main.SceneMetrics.WaterCandleCount > 0,
+            "fixture: off-layer campfire/candle should start lit");
+
+        var toggleMethod = typeof(TerrariumSystem).GetMethod("TryInteractNearbyChestOrDoor", Any);
+        var sys = new TerrariumSystem();
+        bool RightClickOffHome(int tx, int ty, int z)
+        {
+            TerrariumSystem.Player.Position = new Vector3(tx + 0.5f, -FloorY, z - 2.5f);
+            TerrariumSystem.Player.SyncToTerraria(p);
+            Vector3 eye = TerrariumSystem.Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+            Vector3 aim = new Vector3(tx + 0.5f, -(ty + 0.5f), z + 0.5f);
+            return (bool)toggleMethod.Invoke(sys, new object[] { p, eye, Vector3.Normalize(aim - eye) });
+        }
+
+        // Toggle campfire & candle off via right-click (matches vanilla campfire right-click toggle).
+        Checks.Assert(RightClickOffHome(156, FloorY - 1, offLayer),
+            "right-click did not toggle off-layer campfire");
+        Checks.Assert(RightClickOffHome(164, FloorY - 1, offLayer),
+            "right-click did not toggle off-layer water candle");
+        TerrariumSystem.Player.Position = new Vector3(160.5f, -FloorY, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Scan(p);
+        Checks.Assert(!Main.SceneMetrics.HasCampfire, "unlit off-layer campfire still granted buff");
+        Checks.Assert(Main.SceneMetrics.WaterCandleCount == 0, "switched-off off-layer water candle still counted");
+
+        // Save/load preserves unlit state across tModLoader's world load sequence
+        // (ClearWorld -> OnWorldLoad -> LoadWorldData -> PostWorldLoad), and OnWorldLoad
+        // itself must not wipe already-restored saved state.
+        var hazSys = new Hazards3D();
+        var tag = new Terraria.ModLoader.IO.TagCompound();
+        hazSys.SaveWorldData(tag);
+        hazSys.ClearWorld();
+        hazSys.OnWorldLoad();
+        hazSys.LoadWorldData(tag);
+        hazSys.PostWorldLoad();
+        Scan(p);
+        Checks.Assert(!Main.SceneMetrics.HasCampfire && Main.SceneMetrics.WaterCandleCount == 0,
+            "unlit off-layer campfire/candle lost state across ClearWorld -> OnWorldLoad -> LoadWorldData -> PostWorldLoad");
+        hazSys.OnWorldLoad();
+        Scan(p);
+        Checks.Assert(!Main.SceneMetrics.HasCampfire && Main.SceneMetrics.WaterCandleCount == 0,
+            "OnWorldLoad wiped saved unlit off-layer campfire/candle state");
+
+        // Relight via right-click: buffs return.
+        Checks.Assert(RightClickOffHome(156, FloorY - 1, offLayer),
+            "right-click did not relight off-layer campfire");
+        Checks.Assert(RightClickOffHome(164, FloorY - 1, offLayer),
+            "right-click did not relight off-layer water candle");
+        TerrariumSystem.Player.Position = new Vector3(160.5f, -FloorY, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Scan(p);
+        Checks.Assert(Main.SceneMetrics.HasCampfire && Main.SceneMetrics.WaterCandleCount > 0,
+            "relighted off-layer campfire/candle did not restore buffs");
+
+        // Toggle off, mine, replace: replacement starts lit.
+        Checks.Assert(RightClickOffHome(156, FloorY - 1, offLayer), "could not extinguish before mining");
+        Checks.Assert(World3D.MineOverrideProp(156, FloorY - 1, offLayer), "could not mine off-layer campfire");
+        PlaceItemOffZ(p, ItemID.Campfire, 156, FloorY - 1, offLayer);
+        TerrariumSystem.Player.Position = new Vector3(160.5f, -FloorY, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Scan(p);
+        Checks.Assert(Main.SceneMetrics.HasCampfire, "newly placed campfire inherited old unlit state");
+
+        // Fireplace & Peace/Shadow candles off-layer toggle too.
+        PlaceItemOffZ(p, ItemID.Fireplace, 152, FloorY - 1, offLayer);
+        PlaceItemOffZ(p, ItemID.PeaceCandle, 168, FloorY - 1, offLayer);
+        PlaceItemOffZ(p, ItemID.ShadowCandle, 172, FloorY - 1, offLayer);
+        Checks.Assert(RightClickOffHome(156, FloorY - 1, offLayer), "could not turn off campfire");
+        Checks.Assert(RightClickOffHome(152, FloorY - 1, offLayer), "could not turn off fireplace");
+        Checks.Assert(RightClickOffHome(168, FloorY - 1, offLayer), "could not turn off peace candle");
+        Checks.Assert(RightClickOffHome(172, FloorY - 1, offLayer), "could not turn off shadow candle");
+        TerrariumSystem.Player.Position = new Vector3(160.5f, -FloorY, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Scan(p);
+        Checks.Assert(!Main.SceneMetrics.HasCampfire && Main.SceneMetrics.PeaceCandleCount == 0
+            && Main.SceneMetrics.ShadowCandleCount == 0,
+            "unlit off-layer fireplace/peace/shadow candle still granted buff");
+
+        // Shown range (GetObjectBuffBounds) must equal counted range (IsInAreaBuffRange + SceneMetrics) at all 6 borders.
+        ResetArena();
+        Set3D(true);
+        int bz = World3D.HomeZ - 4; // +/-28 stays inside [0, 96]
+        int btx = 160, bty = FloorY - 1;
+        float propZ = bz + 0.5f;
+        p = MakePlayer(btx, propZ);
+        Checks.Assert(World3D.PlaceProp(btx, bty, bz, TileID.Campfire), "fixture: border test campfire");
+        var getBounds = typeof(Hazards3D).GetMethod("GetObjectBuffBounds", Any);
+        var inRange = typeof(Hazards3D).GetMethod("IsInAreaBuffRange", Any);
+        Checks.Assert(getBounds != null && inRange != null, "Hazards3D single-source range helpers missing");
+        object[] bArgs = { btx, bty, propZ, Vector3.Zero, Vector3.Zero };
+        getBounds.Invoke(null, bArgs);
+        Vector3 bMin = (Vector3)bArgs[3], bMax = (Vector3)bArgs[4];
+        Vector3 mid = (bMin + bMax) * 0.5f;
+        const float eps = 0.1f;
+        (string Face, Vector3 Inside, Vector3 Outside)[] faces =
+        {
+            ("-X", new(bMin.X + eps, mid.Y, mid.Z), new(bMin.X - eps, mid.Y, mid.Z)),
+            ("+X", new(bMax.X - eps, mid.Y, mid.Z), new(bMax.X + eps, mid.Y, mid.Z)),
+            ("-Y", new(mid.X, bMin.Y + eps, mid.Z), new(mid.X, bMin.Y - eps, mid.Z)),
+            ("+Y", new(mid.X, bMax.Y - eps, mid.Z), new(mid.X, bMax.Y + eps, mid.Z)),
+            ("-Z", new(mid.X, mid.Y, bMin.Z + eps), new(mid.X, mid.Y, bMin.Z - eps)),
+            ("+Z", new(mid.X, mid.Y, bMax.Z - eps), new(mid.X, mid.Y, bMax.Z + eps)),
+        };
+        foreach (var (face, inside, outside) in faces)
+        {
+            bool helperIn = (bool)inRange.Invoke(null, new object[] { btx, bty, propZ, inside });
+            bool helperOut = (bool)inRange.Invoke(null, new object[] { btx, bty, propZ, outside });
+            Checks.Assert(helperIn && !helperOut, $"range helper mismatch on {face}: inside={helperIn}, outside={helperOut}");
+
+            TerrariumSystem.Player.Position = inside;
+            p.position = new Vector2(inside.X * 16f - p.width * 0.5f, -inside.Y * 16f - p.height * 0.5f);
+            Scan(p);
+            Checks.Assert(Main.SceneMetrics.HasCampfire, $"SceneMetrics missed campfire just inside {face} border ({inside})");
+
+            TerrariumSystem.Player.Position = outside;
+            p.position = new Vector2(outside.X * 16f - p.width * 0.5f, -outside.Y * 16f - p.height * 0.5f);
+            Scan(p);
+            Checks.Assert(!Main.SceneMetrics.HasCampfire, $"SceneMetrics counted campfire just outside {face} border ({outside})");
+        }
+
         Set3D(false);
-        Console.WriteLine("  campfire, heart lantern, star in bottle, sunflower, bast, banner, water candle + biomes: all 3D-exact");
+        Console.WriteLine("  campfire, heart lantern, star in bottle, sunflower, bast, banner, water candle + biomes + toggle/save/borders: all 3D-exact");
     }
 
     // Check 3: Water and honey stop fall damage; extraFall (Frog Leg, Amphibian Boots),

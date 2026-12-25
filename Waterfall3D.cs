@@ -604,6 +604,8 @@ public static class Waterfall3D
             return LiquidFlow3D.TryGet(x, y, z, out _, out float flow) ? flow : 0f;
         if (!home && SkyIsland3D.IsInsideIsland(x, y))
             return SkyIsland3D.TryGetWater(x, y, z, out _, out float sky) ? sky : 0f;
+        if (!home && Beehive3D.TryQueryLiquid(x, y, z, out bool hasHoney, out _, out float honey))
+            return hasHoney ? honey : 0f;
         Tile tile = Main.tile[x, y];
         if (tile.LiquidAmount > 0)
             return tile.LiquidAmount / 255f;

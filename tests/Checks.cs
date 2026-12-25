@@ -25,6 +25,7 @@ public static class Checks
         ("living-edits", PropAndTerrainChecks.LivingEdits),
         ("living-pass", PropAndTerrainChecks.LivingPass),
         ("living-tree", PropAndTerrainChecks.LivingTree),
+        ("beehive", BeehiveChecks.Run),
         ("match-config", MatchConfig),
         ("match-edits", MatchEdits),
         ("edit-log", EditLog),

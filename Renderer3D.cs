@@ -2338,13 +2338,15 @@ namespace Terrarium3D
                 int prop = Ramps3D.PropLayer(tx, ty);
                 if (prop >= 0 && prop < depth)
                     mesh.RampMarks.Add((row + prop, Ramps3D.Prop));
-                bool edited = World3D.ColumnEdited(tx, ty), island = SkyIsland3D.IsInsideIsland(tx, ty);
-                if (!edited && !island && !actuated)
+                bool edited = World3D.ColumnEdited(tx, ty), island = SkyIsland3D.IsInsideIsland(tx, ty), hive = Beehive3D.ColumnHasHoney(tx, ty);
+                if (!edited && !island && !hive && !actuated)
                     continue;
                 for (int z = 0; z < depth; z++)
                     if (edited && World3D.HasPlacedProp(tx, ty, z))
                         mesh.RampMarks.Add((row + z, Ramps3D.Prop));
                     else if (island && SkyIsland3D.TryGetWater(tx, ty, z, out _, out _))
+                        mesh.RampMarks.Add((row + z, Ramps3D.Wet));
+                    else if (hive && Beehive3D.TryQueryLiquid(tx, ty, z, out bool hasHoney, out _, out _) && hasHoney)
                         mesh.RampMarks.Add((row + z, Ramps3D.Wet));
                     else if (edited && z != home && World3D.IsPlaced(tx, ty, z) || actuated && World3D.IsActuated(tx, ty, z))
                         mesh.RampMarks.Add((row + z, Ramps3D.Rigid));

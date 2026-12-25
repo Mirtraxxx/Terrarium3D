@@ -893,6 +893,7 @@ public static class World3D
     {
         DungeonEntrance3D.Reset();
         SkyIsland3D.Reset();
+        Beehive3D.Reset();
         ClearOverrides();
         ActuatedVoxels.Clear();
         Natural3D.Reset();
@@ -1634,6 +1635,8 @@ public static class World3D
             ref readonly Env e = ref Around(world);
             if (Solid(e, z, out ushort type))
                 return (ushort)(type + 1);
+            if (e.Depth >= 60 && z != e.HomeZ && Beehive3D.Owns(tx, ty, z, e.HomeZ))
+                return 0;
             NaturalTile t = z == e.HomeZ ? NaturalTile.From(Main.tile[tx, ty]) : Natural3D.At(tx, ty);
             if (ty >= e.Underworld && IsHellRuinedWall(t.WallType)
                 && (z < e.HellRoomZMin || z > e.HellRoomZMax))
@@ -2042,6 +2045,11 @@ public static class World3D
         public bool Solid(in Env world, int z, out ushort tileType)
         {
             ref readonly Env e = ref Around(world);
+            if (e.Depth >= 60 && Beehive3D.TryGetVoxel(tx, ty, z, e.HomeZ, out bool hiveSolid, out ushort hiveType))
+            {
+                tileType = hiveType;
+                return hiveSolid;
+            }
             bool solid = Shape(e, z, out tileType);
             // A cave open to the sky counts its mouth and the air over it; the round land shaped those.
             if (_round && ty < e.Surface - Relief3D.Widen)

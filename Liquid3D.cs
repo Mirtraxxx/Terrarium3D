@@ -145,6 +145,8 @@ public static class Liquid3D
             return LiquidFlow3D.TryGet(x, y, z, out liquidType, out fill) && !World3D.IsSolid(x, y, z);
         if (SkyIsland3D.IsInsideIsland(x, y))
             return SkyIsland3D.TryGetWater(x, y, z, out liquidType, out fill) && !World3D.IsSolid(x, y, z);
+        if (Beehive3D.TryQueryLiquid(x, y, z, out bool hasHoney, out liquidType, out fill))
+            return hasHoney && !World3D.IsSolid(x, y, z);
         if (TryGetLiquidAt(x, y, out liquidType, out fill) && !World3D.IsSolid(x, y, z) && !Relief3D.Dry(x, y, z, World3D.Depth))
             return true;
         liquidType = LiquidID.Water;
@@ -434,7 +436,7 @@ public static class Liquid3D
                 Want(x, y - 1);
                 Want(x, y + 1);
             }
-            bool skyWater = SkyIsland3D.ColumnHasWater(x, y);
+            bool skyWater = SkyIsland3D.ColumnHasWater(x, y) || Beehive3D.ColumnHasHoney(x, y);
             if (t.LiquidAmount == 0 && !skyWater)
             {
                 // Ocean dip columns are dry in 2D but carved open in 3D.
@@ -452,11 +454,11 @@ public static class Liquid3D
             Want(x, y);
             if (t.LiquidAmount / 255f >= 0.98f && y > 0 && Main.tile[x, y - 1].LiquidAmount / 255f >= 0.98f)
                 Want(x, y - 1);
-            if (y + 1 < Main.maxTilesY && Main.tile[x, y + 1].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x, y + 1))
+            if (y + 1 < Main.maxTilesY && Main.tile[x, y + 1].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x, y + 1) && !Beehive3D.ColumnHasHoney(x, y + 1))
                 Want(x, y + 1);
-            if (x > 0 && Main.tile[x - 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x - 1, y))
+            if (x > 0 && Main.tile[x - 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x - 1, y) && !Beehive3D.ColumnHasHoney(x - 1, y))
                 Want(x - 1, y);
-            if (x + 1 < Main.maxTilesX && Main.tile[x + 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x + 1, y))
+            if (x + 1 < Main.maxTilesX && Main.tile[x + 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x + 1, y) && !Beehive3D.ColumnHasHoney(x + 1, y))
                 Want(x + 1, y);
             // Carved dips sit 1..3 rows below ocean water.
             if (t.LiquidType == LiquidID.Water && World3D.IsOceanBand(x, y))
@@ -643,6 +645,56 @@ public static class Liquid3D
         }
     }
 
+    private static void RebuildHiveColumn(int x, int y, int zLimit, bool diorama, bool underground, Color water, ref ulong hash)
+    {
+        float bottom = -y - 1f;
+        Span<bool> open = _colSelf;
+        ReadColumn(x, y, open, zLimit);
+        int runStart = 0, prevMask = 0, prevType = -1;
+        float prevFill = 0;
+        for (int z = 0; z <= zLimit; z++)
+        {
+            int curType = -1, curMask = 0;
+            float curFill = 0;
+            if (z < zLimit && open[z] && TryGetFill(x, y, z, out int zt, out float zf))
+            {
+                curType = zt;
+                curFill = zf;
+                unchecked
+                {
+                    hash = (hash * 1099511628211UL) ^ (ulong)((uint)(x * 7349 + y * 9173 + z * 131 + zt * 256 + (int)MathF.Round(zf * 255f) + 1));
+                }
+                if (zf < 0.98f || !TryGetFill(x, y - 1, z, out _, out float af) || af < 0.98f) curMask |= 1;
+                if (!TryGetFill(x, y + 1, z, out _, out _) && !World3D.IsSolid(x, y + 1, z)) curMask |= 2;
+                if (!TryGetFill(x - 1, y, z, out _, out _) && !World3D.IsSolid(x - 1, y, z)) curMask |= 4;
+                if (!TryGetFill(x + 1, y, z, out _, out _) && !World3D.IsSolid(x + 1, y, z)) curMask |= 8;
+                if (z == 0 || z == zLimit - 1)
+                {
+                    var (mesh, _, _, edge) = FlowColors(zt, water, diorama, underground, x, y, z + 0.5f);
+                    mesh.Quad(new Vector3(x, bottom, z == 0 ? 0 : zLimit), Vector3.UnitX, Vector3.UnitY * zf, edge);
+                }
+            }
+            if (curType == prevType && curMask == prevMask
+                && (curType == -1 || (int)MathF.Round(curFill * 255f) == (int)MathF.Round(prevFill * 255f)))
+                continue;
+            if (prevType != -1)
+            {
+                var (mesh, tint, side, _) = FlowColors(prevType, water, diorama, underground, x, y, (runStart + z) * 0.5f);
+                Vector3 p = new(x, bottom, runStart);
+                Vector3 span = Vector3.UnitZ * (z - runStart);
+                Vector3 rise = Vector3.UnitY * prevFill;
+                if ((prevMask & 1) != 0) mesh.Quad(p + rise, Vector3.UnitX, span, tint);
+                if ((prevMask & 2) != 0) mesh.Quad(p, Vector3.UnitX, span, side);
+                if ((prevMask & 4) != 0) mesh.Quad(p, span, rise, side);
+                if ((prevMask & 8) != 0) mesh.Quad(p + Vector3.UnitX, span, rise, side);
+            }
+            runStart = z;
+            prevType = curType;
+            prevFill = curFill;
+            prevMask = curMask;
+        }
+    }
+
     private static void Rebuild(int cx, int cy, int depth, bool diorama, bool underground)
     {
         int zLimit = Math.Min(depth, 128);
@@ -660,6 +712,11 @@ public static class Liquid3D
             if (LiquidFlow3D.ColumnHasOverride(x, y))
             {
                 RebuildFlowColumn(x, y, zLimit, diorama, underground, water, ref hash);
+                continue;
+            }
+            if (Beehive3D.ColumnHasHoney(x, y) || (t.LiquidAmount > 0 && Beehive3D.IsInsideHive(x, y)))
+            {
+                RebuildHiveColumn(x, y, zLimit, diorama, underground, water, ref hash);
                 continue;
             }
             if (t.LiquidAmount == 0 && !skyWater)
@@ -783,9 +840,9 @@ public static class Liquid3D
                 top = true;
             else if (!top && Main.tile[x, y - 1].LiquidAmount / 255f < 0.98f)
                 top = true;
-            bool belowDry = y + 1 >= Main.maxTilesY || (Main.tile[x, y + 1].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x, y + 1));
-            bool leftDry = x <= 0 || (Main.tile[x - 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x - 1, y));
-            bool rightDry = x + 1 >= Main.maxTilesX || (Main.tile[x + 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x + 1, y));
+            bool belowDry = y + 1 >= Main.maxTilesY || (Main.tile[x, y + 1].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x, y + 1) && !Beehive3D.ColumnHasHoney(x, y + 1));
+            bool leftDry = x <= 0 || (Main.tile[x - 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x - 1, y) && !Beehive3D.ColumnHasHoney(x - 1, y));
+            bool rightDry = x + 1 >= Main.maxTilesX || (Main.tile[x + 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x + 1, y) && !Beehive3D.ColumnHasHoney(x + 1, y));
 
             // Above column only matters when !top: the top face then appears
             // exactly where the tile above is solid. When top, mask bit 1 is

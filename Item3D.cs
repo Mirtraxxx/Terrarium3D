@@ -17,6 +17,8 @@ public static class Item3D
     private const int MaxHints = 24;
 
     private static readonly float[] _z = new float[Main.maxItems];
+    private static readonly float[] _settled = new float[Main.maxItems];
+    private static readonly byte[] _still = new byte[Main.maxItems];
     private static readonly bool[] _tracked = new bool[Main.maxItems];
     private static readonly Hint[] _hints = new Hint[MaxHints];
     private static int _hintNext;
@@ -44,6 +46,22 @@ public static class Item3D
         if (item != null && item.whoAmI >= 0 && item.whoAmI < _tracked.Length && _tracked[item.whoAmI])
             return _z[item.whoAmI];
         return item != null ? World3D.HomeZAt(item.Center) : World3D.HomeZ + 0.5f;
+    }
+
+    // How far above or below its 2D height the item is drawn, to lie on the 3D ground.
+    internal static float Settled(Item item)
+        => item.whoAmI >= 0 && item.whoAmI < _tracked.Length && _tracked[item.whoAmI] ? _settled[item.whoAmI] : 0f;
+
+    // On a 2D slope a lying item twitches between speed 0 and one tick of gravity, so one
+    // tick's speed can't tell lying from falling: a falling item is slow for 3 ticks at most.
+    private static void Settle(int i, Item it, float x)
+    {
+        if (it.velocity.Y is < 0f or > 0.11f)
+            _still[i] = 0;
+        else if (_still[i] < 4)
+            _still[i]++;
+        float want = _still[i] < 4 ? 0f : Ramps3D.Settle(x, -it.Bottom.Y / 16f, _z[i]);
+        _settled[i] += (want - _settled[i]) * 0.3f;
     }
 
     internal static void NudgeZ(int slot, float targetZ, float frac)
@@ -108,6 +126,7 @@ public static class Item3D
                     _z[i] = World3D.HomeZAt(it.Center);
                 }
                 _tracked[i] = true;
+                (_settled[i], _still[i]) = (0f, 0);
             }
             else if (player != null)
             {
@@ -120,6 +139,7 @@ public static class Item3D
                     _z[i] += (Math.Clamp(player.Position.Z, 0.5f, World3D.Depth - 0.5f) - _z[i]) * t;
                 }
             }
+            Settle(i, it, ix);
         }
     }
 }

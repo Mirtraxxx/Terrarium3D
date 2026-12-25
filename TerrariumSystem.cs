@@ -830,7 +830,13 @@ namespace Terrarium3D
             _aimed = CurrentTarget = Raycast3D.Cast(eye, dir, reach, out Raycast3D.HitResult hit) ? hit : null;
             (_aimEye, _aimDir) = (eye, dir);
             SmartTools3D.Tunnel.Clear();
-            if (SandboxHooks.SmartCursorActive && !DioramaMode && !Mount3D.IsDrill && local.HeldItem != null && local.HeldItem.pick > 0)
+            float toolLimit = _aimed?.Distance ?? reach;
+            if (!Mount3D.IsDrill && PropTarget3D.TryFind(eye, dir, toolLimit, local.HeldItem, out Raycast3D.HitResult prop))
+            {
+                CurrentTarget = prop;
+                toolLimit = prop.Distance + 0.15f;
+            }
+            else if (SandboxHooks.SmartCursorActive && !DioramaMode && !Mount3D.IsDrill && local.HeldItem != null && local.HeldItem.pick > 0)
                 ApplySmartCursor(eye, dir, reach);
             RangedMagic3D.UpdateChanneling(dt, local, Player, eye, dir, mouse.LeftButton == ButtonState.Pressed && !Mount3D.BlocksItems);
             _enemyInView = FindEnemyInCone(eye, dir);
@@ -936,9 +942,9 @@ namespace Terrarium3D
                     UpdateMiningProgress(local, orbHit, dir);
                 }
                 else if (local.HeldItem != null && local.HeldItem.pick > 0
-                    && (Crafting3D.TryMine(eye, dir, _aimed?.Distance ?? reach, SandboxHooks.InstantMine)
-                        || Chest3D.TryMine(eye, dir, _aimed?.Distance ?? reach, SandboxHooks.InstantMine)
-                        || Door3D.TryMine(eye, dir, _aimed?.Distance ?? reach, SandboxHooks.InstantMine)))
+                    && (Crafting3D.TryMine(eye, dir, toolLimit, SandboxHooks.InstantMine)
+                        || Chest3D.TryMine(eye, dir, toolLimit, SandboxHooks.InstantMine)
+                        || Door3D.TryMine(eye, dir, toolLimit, SandboxHooks.InstantMine)))
                 {
                     _mineCooldown = ToolCooldown(local, local.HeldItem, usePickSpeed: true);
                     PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
@@ -951,6 +957,11 @@ namespace Terrarium3D
                 else if (CurrentTarget.HasValue && local.HeldItem != null && local.HeldItem.pick > 0)
                 {
                     UpdateMiningProgress(local, CurrentTarget.Value, dir);
+                }
+                else if (CurrentTarget is { } aimedProp && !World3D.IsSolid(aimedProp.Tx, aimedProp.Ty, aimedProp.Z)
+                    && local.HeldItem is { } propTool && (propTool.axe > 0 || propTool.hammer > 0))
+                {
+                    UpdateMiningProgress(local, aimedProp, dir);
                 }
                 else if (CurrentTarget.HasValue && local.HeldItem?.hammer > 0 && _poundRelease
                     && TryPoundBlock(local, CurrentTarget.Value, dir))
@@ -1291,7 +1302,7 @@ namespace Terrarium3D
             {
                 Raycast3D.HitResult h = CurrentTarget.Value;
                 string tileName = "Bloco";
-                if (World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out ushort tType) && tType != TileID.Dirt)
+                if (PropTarget3D.TryGetType(h, out ushort tType) && tType != TileID.Dirt)
                 {
                     string raw = TileID.Search.GetName(tType);
                     if (!string.IsNullOrWhiteSpace(raw))
@@ -1710,7 +1721,8 @@ namespace Terrarium3D
 
             int dmg;
             Tile cell = Main.tile[tx, ty];
-            bool useLive = z == World3D.Home(tx, ty) && cell.HasTile && cell.TileType == tileType;
+            bool useLive = cell.HasTile && cell.TileType == tileType
+                && (z == World3D.Home(tx, ty) || PropTarget3D.IsHomeProp(tx, ty) && PropTarget3D.LayerOf(tx, ty) == z);
             if (useLive)
             {
                 int hitBuf = local.hitTile != null ? local.hitTile.HitObject(tx, ty, 1) : 0;
@@ -1963,9 +1975,12 @@ namespace Terrarium3D
         private void UpdateMiningProgress(Player local, Raycast3D.HitResult h, Vector3 aim)
         {
             Item held = local.HeldItem;
-            bool isSpecial = World3D.InBounds(h.Tx, h.Ty, h.Z)
+            bool isCrystal = World3D.InBounds(h.Tx, h.Ty, h.Z)
                 && Main.tile[h.Tx, h.Ty].HasTile
                 && Main.tile[h.Tx, h.Ty].TileType is TileID.Heart or TileID.ShadowOrbs or TileID.DemonAltar;
+            // A prop the player placed has an override, which has to go with it.
+            bool isSpecial = isCrystal || World3D.InBounds(h.Tx, h.Ty, h.Z) && PropTarget3D.IsHomeProp(h.Tx, h.Ty)
+                && PropTarget3D.LayerOf(h.Tx, h.Ty) == h.Z && !World3D.TryGetOverride(h.Tx, h.Ty, h.Z, out _);
             bool isPlatform = World3D.TryGetPlatformType(h.Tx, h.Ty, h.Z, out ushort platType);
             bool isSolid = World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out ushort solidType);
             ushort propType = 0;
@@ -2004,7 +2019,9 @@ namespace Terrarium3D
 
             PlayerBillboard3D.Use(held, aim, _mineCooldown);
             bool hurtAltar = false;
-            int damage = hammerTile
+            bool axeTile = targetType < Main.tileAxe.Length && Main.tileAxe[targetType];
+            int damage = axeTile ? SafeCanKillTile(h.Tx, h.Ty, targetType, isSpecial) ? (int)((held?.axe ?? 0) * 1.2f) : 0
+                : hammerTile
                 ? GetHammerDamageAt(h.Tx, h.Ty, h.Z, held?.hammer ?? 0, targetType, out hurtAltar)
                 : GetPickaxeDamageAt(local, h.Tx, h.Ty, h.Z, held?.pick ?? 0, targetType);
 
@@ -2054,7 +2071,8 @@ namespace Terrarium3D
                 float pz = World3D.GetPropZ(h.Tx, h.Ty, specialType);
                 Item3D.RecordDropHint(h.Tx + 0.5f, -(h.Ty + 0.5f), pz);
                 World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.KillTile(h.Tx, h.Ty, noItem: false));
-                SoundEngine.PlaySound(SoundID.Shatter);
+                if (isCrystal)
+                    SoundEngine.PlaySound(SoundID.Shatter);
             }
             else if (isPlatform)
                 World3D.MinePlatform(h.Tx, h.Ty, h.Z);

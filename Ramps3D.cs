@@ -143,7 +143,8 @@ internal static class Ramps3D
             return state == Ground && !World3D.IsPlaced(tx, ty, z) && !World3D.IsActuated(tx, ty, z) ? Ground : Rigid;
         if (World3D.TryGetPlatformType(tx, ty, z, out _))
             return Rigid;
-        if (WetColumn(tx, ty) || SkyIsland3D.IsInsideIsland(tx, ty) && SkyIsland3D.TryGetWater(tx, ty, z, out _, out _))
+        if (WetColumn(tx, ty) || SkyIsland3D.IsInsideIsland(tx, ty) && SkyIsland3D.TryGetWater(tx, ty, z, out _, out _)
+            || Beehive3D.TryQueryLiquid(tx, ty, z, out bool hasHoney, out _, out _) && hasHoney)
             return Wet;
         return PropLayer(tx, ty) == z || World3D.HasPlacedProp(tx, ty, z) ? Prop : Open;
     }
@@ -301,12 +302,13 @@ internal static class Ramps3D
         return top - feet.Y <= Allowed(beside);
     }
 
-    // How far a thing resting on the cube's top must come down to lie on the slope.
-    internal static float Sink(float x, float bottom, float z)
+    // How far a thing at rest in 2D must move, down or up, to lie on the 3D ground.
+    internal static float Settle(float x, float bottom, float z)
     {
-        if (!On)
-            return 0f;
-        float floor = FloorUnder(new Vector3(x, bottom, z), 0.05f, 1f);
-        return float.IsNaN(floor) ? 0f : MathF.Min(0f, floor - bottom);
+        Vector3 at = new(x, bottom, z);
+        float floor = FloorUnder(at, 0.05f, 2f); // it may hang over a step and its slope
+        if (float.IsNaN(floor))
+            floor = FloorUnder(at, 1f, 0f); // in the block: 2D slopes and half blocks lie lower than the cube
+        return float.IsNaN(floor) ? 0f : floor - bottom;
     }
 }

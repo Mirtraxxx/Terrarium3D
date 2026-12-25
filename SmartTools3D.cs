@@ -72,7 +72,8 @@ namespace Terrarium3D
 
         // The blocks in the way of the tunnel being dug, the next one first. Empty when it is not digging.
         internal static readonly List<Point3> Tunnel = new();
-        // The cell where Smart Cursor will place the held platform. Highlighted and placed verbatim.
+        // The cell the held platform goes to: Smart Cursor's next one, or without it the one against what is aimed at.
+        // Highlighted and placed verbatim.
         internal static Point3? PlaceTarget;
         private static Point3 _next;
 
@@ -140,7 +141,7 @@ namespace Terrarium3D
         // lower step than the level one: looking down at the edge is how a row is laid.
         internal static bool FindPlatformCell(Vector3 eye, Vector3 dir, float reach, Player3D body, out Point3 cell)
         {
-            const float StairUpSin = 0.30f;    // ~17.5 deg up
+            const float StairUpSin = 0.42f;    // 25 deg up: a glance upwards keeps the row level
             const float PlatSnapReach = 2.5f;
             cell = default;
 

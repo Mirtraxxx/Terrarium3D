@@ -839,9 +839,8 @@ namespace Terrarium3D
             }
             else if (SandboxHooks.SmartCursorActive && !DioramaMode && !Mount3D.IsDrill && local.HeldItem != null && local.HeldItem.pick > 0)
                 ApplySmartCursor(eye, dir, reach);
-            else if (SandboxHooks.SmartCursorActive && !DioramaMode && !Mount3D.IsDrill && SmartTools3D.IsPlatformItem(local.HeldItem)
-                && SmartTools3D.FindPlatformCell(eye, dir, reach, Player, out SmartTools3D.Point3 platCell))
-                SmartTools3D.PlaceTarget = platCell;
+            else if (!DioramaMode && !Mount3D.IsDrill && SmartTools3D.IsPlatformItem(local.HeldItem))
+                TryFindPlaceCell(local, eye, dir, out _); // shows where it goes
             RangedMagic3D.UpdateChanneling(dt, local, Player, eye, dir, mouse.LeftButton == ButtonState.Pressed && !Mount3D.BlocksItems);
             _enemyInView = FindEnemyInCone(eye, dir);
             // Refresh vanilla lighting for 3D torches/campfires on outer Z
@@ -2130,20 +2129,19 @@ namespace Terrarium3D
         // Where the held block goes: against the block under the crosshair, or where the Smart Cursor puts it.
         private bool TryFindPlaceCell(Player local, Vector3 eye, Vector3 dir, out SmartTools3D.Point3 cell)
         {
+            bool found = FindPlaceCell(local, eye, dir, out cell);
+            SmartTools3D.PlaceTarget = found && !DioramaMode && SmartTools3D.IsPlatformItem(local.HeldItem) ? cell : null;
+            return found;
+        }
+
+        private bool FindPlaceCell(Player local, Vector3 eye, Vector3 dir, out SmartTools3D.Point3 cell)
+        {
             Item held = local.HeldItem;
             float reach = ToolReach(local, held, 7f, placing: true);
             if (SandboxHooks.SmartCursorActive && !DioramaMode && SmartTools3D.IsTorch(held))
                 return SmartTools3D.FindTorchCell(eye, dir, reach, out cell);
             if (SandboxHooks.SmartCursorActive && !DioramaMode && SmartTools3D.IsPlatformItem(held))
-            {
-                if (SmartTools3D.FindPlatformCell(eye, dir, reach, Player, out cell))
-                {
-                    SmartTools3D.PlaceTarget = cell;
-                    return true;
-                }
-                SmartTools3D.PlaceTarget = null;
-                return false;
-            }
+                return SmartTools3D.FindPlatformCell(eye, dir, reach, Player, out cell);
             if (SmartTools3D.FindPlatformFace(eye, dir, CurrentTarget?.Distance ?? reach, out cell))
                 return SmartTools3D.IsPlatformItem(held) || Player.CanPlaceAt(cell.X, cell.Y, cell.Z); // a platform does not trap the player
             if (CurrentTarget is { } h)

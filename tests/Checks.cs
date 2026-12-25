@@ -91,6 +91,7 @@ public static class Checks
         ("mount-lifecycle", MountChecks.Lifecycle),
         ("mount-by-track", MountChecks.ByTrack),
         ("old-man", TownChecks.OldMan),
+        ("town-defense", TownChecks.Defense),
         ("king-slime", KingSlimeChecks.Run),
         ("skeletron", SkeletronChecks.Run),
         ("eater-of-worlds", EaterOfWorldsChecks.Run),

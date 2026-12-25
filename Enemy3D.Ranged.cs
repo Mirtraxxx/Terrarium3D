@@ -236,6 +236,8 @@ public static partial class Enemy3D
     // velocity, where that plane really is.
     internal static bool PlaceShot(NPC npc, Projectile p, out float z, out float vz)
     {
+        if (PlaceTownShot(npc, out z, out vz))
+            return true;
         z = vz = 0f;
         if (_frame != npc)
             return false;

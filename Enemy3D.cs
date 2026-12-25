@@ -66,6 +66,7 @@ public static partial class Enemy3D
     {
         Array.Clear(States, 0, States.Length);
         _wanderTime = 0f;
+        ResetTown();
     }
 
     public static bool IsBossSupportedIn3D(NPC npc)
@@ -494,7 +495,7 @@ public static partial class Enemy3D
         float dz = player.Position.Z - s.Pos.Z;
         float distH = MathF.Sqrt(dx * dx + dz * dz);
 
-        if (npc.townNPC)
+        if (npc.isLikeATownNPC)
             return SteerTown(ref s, npc, player, dt, dx, dz, distH);
         if (IsPassive(npc))
             return SteerCritter(ref s, npc, player, dt, dx, dz, distH);
@@ -575,7 +576,12 @@ public static partial class Enemy3D
     private static (float, float, float, bool) SteerTown(ref MobState s, NPC npc, Player3D player, float dt, float dx, float dz, float distH)
     {
         if (Main.LocalPlayer?.talkNPC == npc.whoAmI)
+        {
+            CancelTownAttack(npc);
             return (YawFromVector(dx, dz), 0f, 2.5f, false); // listening
+        }
+        if (UpdateTownDefense(ref s, npc))
+            return (s.Look, 0f, 8f, false); // defending or healing in 3D
         if (s.PauseTimer > 0f)
         {
             s.PauseTimer -= dt;

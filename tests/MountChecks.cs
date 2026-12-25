@@ -319,7 +319,7 @@ public static class MountChecks
                     Tick(true);
                     var left = Solids();
                     solid.ExceptWith(left);
-                    Checks.Assert(solid.IsSubsetOf(outline) && solid.Count == Math.Min(2, outline.Count),
+                    Checks.Assert(solid.IsSubsetOf(outline) && solid.Count == Math.Min(7, outline.Count),
                         $"tick {t}: broke {solid.Count} blocks, {solid.Count(c => !outline.Contains(c))} of them not outlined");
                     solid = left;
                 }

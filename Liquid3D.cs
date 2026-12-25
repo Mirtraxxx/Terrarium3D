@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria;
@@ -60,22 +61,32 @@ public static class Liquid3D
 
     private static readonly Mesh Clear = new();
     private static readonly Mesh Molten = new();
-    // The window is meshed in pieces of one row by PieceWidth columns, joined in order, so
-    // flowing water only redoes the pieces it touched.
-    private sealed class Piece
+    // The window is meshed in world-aligned ChunkSize x ChunkSize chunks, joined in order,
+    // so walking, digging, and flowing water only redo the chunks they touched.
+    private sealed class Chunk
     {
         public readonly Mesh Clear = new(), Molten = new();
-        public bool Dirty;
+        public int Gx = int.MinValue, Gy = int.MinValue;
+        public int X0, X1, Y0, Y1, Depth, Pass, MeshEpoch, LightVersion;
+        public bool Underground, Dirty;
+        public Color Water, DayLight;
     }
-    private const int PieceWidth = 16, PiecesWide = (2 * LiquidRadiusX + 1 + PieceWidth - 1) / PieceWidth;
-    private static readonly Piece[] _pieces = new Piece[PiecesWide * (2 * LiquidRadiusY + 1)];
-    private static Mesh _clear, _molten; // the piece being meshed
+    private const int ChunkSize = 16, ChunksWide = 32, ChunksHigh = 32;
+    private static readonly Chunk[] _chunks = new Chunk[ChunksWide * ChunksHigh];
+    private static Mesh _clear, _molten; // the chunk being meshed
+    private static int _meshEpoch = 1;
+    private static int _colX0 = 1, _colX1, _colY0 = 1, _colY1;
+    private static int _fetchMinX, _fetchMaxX, _fetchMinY, _fetchMaxY;
+    private static readonly List<Chunk> _dirtyChunks = new();
+    private static readonly ulong[] _colHashes = new ulong[2 * LiquidRadiusX + 1];
+    private static ulong _seenLiquidHash;
+    private static bool _boxSkyIslands, _boxHives, _boxFlow, _boxOcean;
+    private static int _boxBeach, _boxRockLayer;
     private static readonly bool[] _colSelf = new bool[128];
     private static readonly bool[] _colAbove = new bool[128];
     private static readonly bool[] _colBelow = new bool[128];
     private static readonly bool[] _colLeft = new bool[128];
     private static readonly bool[] _colRight = new bool[128];
-    private static readonly bool[] _colDip = new bool[128];
     private static BasicEffect effect;
     private static Texture2D ripples, magma;
     private static Color[] ripplePixels, magmaPixels;
@@ -106,7 +117,7 @@ public static class Liquid3D
     private static readonly Column[] _columns = new Column[ColumnsWide * ColumnsHigh];
     private static readonly (int Key, int Pass, ulong State)[] _seen = new (int, int, ulong)[SeenWide * SeenHigh];
     private static readonly List<World3D.EditRegion> _edits = new();
-    private static readonly List<(int X, int Y, bool WetOnly)> _changed = new();
+    private static readonly List<(int X, int Y, byte Kind)> _changed = new(); // 0=tile/wall, 1=wetness flip, 2=amount/type only
     private static ushort[] _voxels = Array.Empty<ushort>();
     private static int _pass = 1, _epoch = 1, _cacheVersion, _skyColumns;
     private static (int, int, bool, int, int, int, int, double, int) _worldKey;
@@ -297,11 +308,10 @@ public static class Liquid3D
         _ => water
     };
 
-    private static ulong LiquidHash(int cx, int cy)
+    private static ulong ColumnLiquidHash(int x, int y0, int y1)
     {
         ulong hash = 0;
-        for (int y = Math.Max(0, cy - LiquidRadiusY); y <= Math.Min(Main.maxTilesY - 1, cy + LiquidRadiusY); y++)
-        for (int x = Math.Max(0, cx - LiquidRadiusX); x <= Math.Min(Main.maxTilesX - 1, cx + LiquidRadiusX); x++)
+        for (int y = y0; y <= y1; y++)
         {
             Tile t = Main.tile[x, y];
             if (t.LiquidAmount == 0)
@@ -314,7 +324,78 @@ public static class Liquid3D
         return hash;
     }
 
+    private static ulong FoldColumnHashes(int count)
+    {
+        ulong hash = 0;
+        for (int i = 0; i < count; i++)
+        {
+            ulong h = _colHashes[i];
+            if (h != 0)
+                hash = unchecked((hash * 1099511628211UL) ^ h);
+        }
+        return hash;
+    }
+
+    private static ulong LiquidHash(int cx, int cy)
+    {
+        int x0 = Math.Max(0, cx - LiquidRadiusX), x1 = Math.Min(Main.maxTilesX - 1, cx + LiquidRadiusX);
+        int y0 = Math.Max(0, cy - LiquidRadiusY), y1 = Math.Min(Main.maxTilesY - 1, cy + LiquidRadiusY);
+        int count = x1 - x0 + 1;
+        if (count <= 0 || y0 > y1)
+            return 0;
+        for (int x = x0; x <= x1; x++)
+            _colHashes[x - x0] = ColumnLiquidHash(x, y0, y1);
+        return FoldColumnHashes(count);
+    }
+
     private static bool InWorld(int x, int y) => x >= 0 && x < Main.maxTilesX && y >= 0 && y < Main.maxTilesY;
+
+    private static void UpdateBoxFlags(int minX, int minY, int maxX, int maxY, int depth)
+    {
+        int x0 = Math.Max(0, minX - 1), y0 = Math.Max(0, minY - 1);
+        int x1 = Math.Min(Main.maxTilesX, maxX + 2), y1 = Math.Min(Main.maxTilesY, maxY + 2);
+        _boxSkyIslands = depth >= 60 && x0 < x1 && y0 < y1 && SkyIsland3D.OverlapsBox(x0, y0, x1, y1);
+        _boxHives = depth >= 60 && x0 < x1 && y0 < y1 && Beehive3D.OverlapsBox(x0, y0, x1, y1, depth);
+        _boxFlow = LiquidFlow3D.OverrideCount > 0;
+        _boxBeach = Math.Min(380, Main.maxTilesX / 6);
+        int surface = (int)Main.worldSurface, rock = (int)Main.rockLayer;
+        _boxRockLayer = rock > surface ? rock : surface + 40;
+        _boxOcean = y0 < _boxRockLayer && y1 > 40 && (x0 < _boxBeach || x1 > Main.maxTilesX - _boxBeach);
+    }
+
+    private static bool InOceanBandFast(int x, int y)
+        => _boxOcean && (x < _boxBeach || x >= Main.maxTilesX - _boxBeach) && y >= 40 && y < _boxRockLayer;
+
+    private static bool HasOceanWaterAbove(int x, int y, out int waterDy)
+    {
+        for (int dy = 1; dy <= 3 && y - dy >= 0; dy++)
+        {
+            Tile above = Main.tile[x, y - dy];
+            if (above.LiquidAmount > 0 && above.LiquidType == LiquidID.Water)
+            {
+                waterDy = dy;
+                return true;
+            }
+        }
+        waterDy = 0;
+        return false;
+    }
+
+    private static void DirtyTiles(int x0, int y0, int x1, int y1)
+    {
+        int gx0 = Math.Max(0, x0) >> 4, gx1 = Math.Min(Main.maxTilesX - 1, x1) >> 4;
+        int gy0 = Math.Max(0, y0) >> 4, gy1 = Math.Min(Main.maxTilesY - 1, y1) >> 4;
+        for (int gy = gy0; gy <= gy1; gy++)
+        {
+            int row = (gy & (ChunksHigh - 1)) * ChunksWide;
+            for (int gx = gx0; gx <= gx1; gx++)
+            {
+                Chunk ch = _chunks[row + (gx & (ChunksWide - 1))];
+                if (ch != null && ch.Gx == gx && ch.Gy == gy)
+                    ch.Dirty = true;
+            }
+        }
+    }
 
     private static ref Column Slot(int x, int y)
         => ref _columns[(y & (ColumnsHigh - 1)) * ColumnsWide + (x & (ColumnsWide - 1))];
@@ -333,16 +414,14 @@ public static class Liquid3D
             open[z] = (((z < 64 ? lo >> z : hi >> (z - 64))) & 1) != 0;
     }
 
-    // Marks a column as needed by this rebuild. It stays usable only if the
-    // previous rebuild needed it too, because only then were its surroundings
-    // watched for changes.
+    // Marks a column as needed by this pass; leaving columns are evicted on window shift.
     private static void Want(int x, int y)
     {
         if (!InWorld(x, y))
             return;
         int key = y * Main.maxTilesX + x;
         ref Column c = ref Slot(x, y);
-        if (c.Key != key || c.Pass < _pass - 1)
+        if (c.Key != key)
         {
             if (c.Sky)
                 _skyColumns--;
@@ -350,6 +429,27 @@ public static class Liquid3D
             c.Key = key;
         }
         c.Pass = _pass;
+        if (c.Epoch != _epoch)
+        {
+            if (x < _fetchMinX) _fetchMinX = x;
+            if (x > _fetchMaxX) _fetchMaxX = x;
+            if (y < _fetchMinY) _fetchMinY = y;
+            if (y > _fetchMaxY) _fetchMaxY = y;
+        }
+    }
+
+    private static void EvictRect(int x0, int y0, int x1, int y1)
+    {
+        for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++)
+        {
+            ref Column c = ref Slot(x, y);
+            if (c.Key == y * Main.maxTilesX + x)
+            {
+                if (c.Sky) { _skyColumns--; c.Sky = false; }
+                c.Epoch = 0;
+            }
+        }
     }
 
     private static bool NeedsFetch(int x, int y)
@@ -372,9 +472,15 @@ public static class Liquid3D
     // Drops the cached columns an edit of these tiles can have changed.
     private static void InvalidateAround(int cx, int cy, int minTx, int minTy, int maxTx, int maxTy)
     {
-        for (int y = Math.Max(minTy - EditMargin, cy - (LiquidRadiusY + 1)); y <= Math.Min(maxTy + EditMargin, cy + (LiquidRadiusY + 1)); y++)
-        for (int x = Math.Max(minTx - EditMargin, cx - (LiquidRadiusX + 1)); x <= Math.Min(maxTx + EditMargin, cx + (LiquidRadiusX + 1)); x++)
+        int x0 = Math.Max(minTx - World3D.InfluenceX, cx - (LiquidRadiusX + 1));
+        int x1 = Math.Min(maxTx + World3D.InfluenceX, cx + (LiquidRadiusX + 1));
+        int y0 = Math.Max(minTy - World3D.InfluenceUp, cy - (LiquidRadiusY + 3));
+        int y1 = Math.Min(maxTy + World3D.InfluenceDown, cy + (LiquidRadiusY + 3));
+        for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++)
             Invalidate(x, y, false);
+        if (x0 <= x1 && y0 <= y1)
+            DirtyTiles(x0 - 1, y0 - 1, x1 + 1, y1 + 3);
         InvalidateSky(minTx, minTy, maxTx, maxTy);
     }
 
@@ -382,9 +488,12 @@ public static class Liquid3D
     {
         if (_skyColumns == 0)
             return;
-        for (int y = minTy - EditMargin; y <= maxTy + EditMargin; y++)
-        for (int x = minTx - SkyReach; x <= maxTx + SkyReach; x++)
+        int x0 = minTx - SkyReach, x1 = maxTx + SkyReach;
+        int y0 = minTy - EditMargin, y1 = maxTy + EditMargin;
+        for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++)
             Invalidate(x, y, true);
+        DirtyTiles(x0 - 1, y0 - 1, x1 + 1, y1 + 1);
     }
 
     private static void RefreshColumns(int cx, int cy, int depth)
@@ -396,67 +505,134 @@ public static class Liquid3D
         {
             _worldKey = worldKey;
             _epoch++;
+            _meshEpoch++;
         }
+
+        // Evict only the columns leaving the watched window instead of re-stamping every column.
+        int maxW = Main.maxTilesX, maxH = Main.maxTilesY;
+        int newX0 = Math.Max(0, cx - (LiquidRadiusX + 1)), newX1 = Math.Min(maxW - 1, cx + LiquidRadiusX + 1);
+        int newY0 = Math.Max(0, cy - (LiquidRadiusY + 3)), newY1 = Math.Min(maxH - 1, cy + LiquidRadiusY + 3);
+        if (_colX0 <= _colX1)
+        {
+            if (newX0 > _colX1 || newX1 < _colX0 || newY0 > _colY1 || newY1 < _colY0)
+            {
+                _epoch++;
+                _meshEpoch++;
+                _skyColumns = 0;
+            }
+            else if (newX0 != _colX0 || newX1 != _colX1 || newY0 != _colY0 || newY1 != _colY1)
+            {
+                if (_colX0 < newX0) EvictRect(_colX0, _colY0, newX0 - 1, _colY1);
+                if (newX1 < _colX1) EvictRect(newX1 + 1, _colY0, _colX1, _colY1);
+                int ix0 = Math.Max(_colX0, newX0), ix1 = Math.Min(_colX1, newX1);
+                if (ix0 <= ix1)
+                {
+                    if (_colY0 < newY0) EvictRect(ix0, _colY0, ix1, newY0 - 1);
+                    if (newY1 < _colY1) EvictRect(ix0, newY1 + 1, ix1, _colY1);
+                }
+            }
+        }
+        (_colX0, _colX1, _colY0, _colY1) = (newX0, newX1, newY0, newY1);
 
         // Logged edits, which include voxel overrides that leave Main.tile alone.
         _edits.Clear();
         if (!World3D.TryGetEditsSince(_cacheVersion, _edits))
+        {
             _epoch++;
+            _meshEpoch++;
+        }
         _cacheVersion = World3D.Version;
         foreach (World3D.EditRegion r in _edits)
             if (!r.Background) // a conversion moves no liquid and no ground
                 InvalidateAround(cx, cy, r.MinTx, r.MinTy, r.MaxTx, r.MaxTy);
 
         // Terraria changes tiles without logging them (liquid, grass, doors), so
-        // compare everything a cached column can depend on with the last rebuild.
+        // compare everything a cached column can depend on with the last rebuild,
+        // and compute each column's LiquidHash in the same column-major pass.
         _changed.Clear();
-        int spanX = LiquidRadiusX + 1 + SkyReach, spanY = LiquidRadiusY + 1 + EditMargin;
-        for (int y = Math.Max(0, cy - spanY); y <= Math.Min(Main.maxTilesY - 1, cy + spanY); y++)
-        for (int x = Math.Max(0, cx - spanX); x <= Math.Min(Main.maxTilesX - 1, cx + spanX); x++)
+        int skyRows = Math.Max(Math.Max(40, Main.spawnTileY - 55), (int)Main.worldSurface - 25);
+        bool watchSky = _skyColumns > 0 || cy - (LiquidRadiusY + 1 + EditMargin) < skyRows;
+        int spanX = LiquidRadiusX + 1 + (watchSky ? SkyReach : EditMargin), spanY = LiquidRadiusY + 1 + EditMargin;
+        int sx0 = Math.Max(0, cx - spanX), sx1 = Math.Min(maxW - 1, cx + spanX);
+        int sy0 = Math.Max(0, cy - spanY), sy1 = Math.Min(maxH - 1, cy + spanY);
+        int minX = Math.Max(0, cx - LiquidRadiusX), maxX = Math.Min(maxW - 1, cx + LiquidRadiusX);
+        int minY = Math.Max(0, cy - LiquidRadiusY), maxY = Math.Min(maxH - 1, cy + LiquidRadiusY);
+        int pass = _pass;
+        int totalCols = sx1 - sx0 + 1;
+        int workers = Math.Clamp(Environment.ProcessorCount, 1, 8);
+        if (totalCols < 64) workers = 1;
+        void ScanStripe(int wx0, int wx1)
         {
-            Tile t = Main.tile[x, y];
-            ulong state = (t.HasTile ? 1UL | (ulong)t.TileType << 8 : 0) |
-                (t.LiquidAmount > 0 ? 2UL : 0) | (ulong)t.WallType << 24;
-            int key = y * Main.maxTilesX + x;
-            ref var seen = ref _seen[(y & (SeenHigh - 1)) * SeenWide + (x & (SeenWide - 1))];
-            if (seen.Key == key && seen.Pass == _pass - 1 && seen.State != state)
-                _changed.Add((x, y, (seen.State ^ state) == 2));
-            seen = (key, _pass, state);
+            for (int x = wx0; x <= wx1; x++)
+            {
+                int xSlot = x & (SeenWide - 1);
+                bool hashCol = x >= minX && x <= maxX;
+                ulong colHash = 0;
+                for (int y = sy0; y <= sy1; y++)
+                {
+                    Tile t = Main.tile[x, y];
+                    byte amt = t.LiquidAmount;
+                    ulong state = (t.HasTile ? 1UL | (ulong)t.TileType << 8 : 0) |
+                        (amt > 0 ? 2UL : 0) | (ulong)t.WallType << 24 |
+                        (ulong)amt << 40 | (ulong)t.LiquidType << 48;
+                    int key = y * maxW + x;
+                    ref var seen = ref _seen[(y & (SeenHigh - 1)) * SeenWide + xSlot];
+                    if (seen.Key == key && seen.Pass == pass - 1 && seen.State != state)
+                    {
+                        ulong diff = seen.State ^ state;
+                        byte kind = (diff & 0x0000_00FF_FFFF_FFFFUL) == 0 ? (byte)2
+                            : (diff & 0x0000_00FF_FFFF_FFFDUL) == 0 ? (byte)1 : (byte)0;
+                        lock (_changed)
+                            _changed.Add((x, y, kind));
+                    }
+                    seen = (key, pass, state);
+                    if (hashCol && amt > 0 && y >= minY && y <= maxY)
+                        colHash = unchecked((colHash * 1099511628211UL) ^ (ulong)((uint)(x * 7349 + y * 9173 + t.LiquidType * 256 + amt + 1)));
+                }
+                if (hashCol)
+                    _colHashes[x - minX] = colHash;
+            }
         }
-        foreach (var (x, y, wetOnly) in _changed)
+        if (workers <= 1)
+            ScanStripe(sx0, sx1);
+        else
+            Parallel.For(0, workers, w =>
+            {
+                int wx0 = sx0 + w * totalCols / workers;
+                int wx1 = sx0 + (w + 1) * totalCols / workers - 1;
+                if (wx0 <= wx1) ScanStripe(wx0, wx1);
+            });
+        _seenLiquidHash = minX <= maxX && minY <= maxY ? FoldColumnHashes(maxX - minX + 1) : 0;
+
+        foreach (var (x, y, kind) in _changed)
         {
-            if (!wetOnly)
+            if (kind == 2)
+            {
+                DirtyTiles(x - 1, y - 1, x + 1, y + 3);
+                continue;
+            }
+            if (kind == 0)
             {
                 InvalidateAround(cx, cy, x, y, x, y);
                 continue;
             }
             // Liquid appearing or leaving only reaches its neighbours, except on
             // a sky island, whose shape depends on holding any liquid at all.
-            // Rim hills bank against water, so it shapes voxels up to InfluenceX
-            // tiles aside and InfluenceUp rows above. Ocean columns see water 4 rows below (evidence)
-            // and dip water up to 3 rows above (a poured tile just above y=40
-            // still feeds dip columns below it).
             for (int dy = -World3D.InfluenceUp; dy <= 4; dy++)
             for (int dx = -World3D.InfluenceX; dx <= World3D.InfluenceX; dx++)
                 Invalidate(x + dx, y + dy, false);
+            DirtyTiles(x - World3D.InfluenceX - 1, y - World3D.InfluenceUp - 1, x + World3D.InfluenceX + 1, y + 7);
             InvalidateSky(x, y, x, y);
         }
 
-        int minX = Math.Max(0, cx - LiquidRadiusX), maxX = Math.Min(Main.maxTilesX - 1, cx + LiquidRadiusX);
-        int minY = Math.Max(0, cy - LiquidRadiusY), maxY = Math.Min(Main.maxTilesY - 1, cy + LiquidRadiusY);
-        for (int y = minY; y <= maxY; y++)
-        for (int x = minX; x <= maxX; x++)
-        {
-            WantFor(x, y);
-        }
-        FetchWanted(minX, minY, maxX, maxY, depth);
+        UpdateBoxFlags(minX, minY, maxX, maxY, depth);
     }
 
     // The columns meshing this one reads.
     private static void WantFor(int x, int y)
     {
         Tile t = Main.tile[x, y];
-        if (LiquidFlow3D.ColumnHasOverride(x, y))
+        if (_boxFlow && LiquidFlow3D.ColumnHasOverride(x, y))
         {
             // Newly wet (dry in 2D) or drained columns and their face neighbours.
             Want(x, y);
@@ -465,49 +641,58 @@ public static class Liquid3D
             Want(x, y - 1);
             Want(x, y + 1);
         }
-        bool skyWater = SkyIsland3D.ColumnHasWater(x, y) || Beehive3D.ColumnHasHoney(x, y);
+        bool skyWater = (_boxSkyIslands && SkyIsland3D.ColumnHasWater(x, y))
+            || (_boxHives && Beehive3D.ColumnHasHoney(x, y));
         if (t.LiquidAmount == 0 && !skyWater)
         {
-            // Ocean dip columns are dry in 2D but carved open in 3D.
-            // Their face masks read the four neighbours too.
-            if (World3D.IsOceanBand(x, y))
+            // Ocean dip columns are dry in 2D but carved open in 3D, with water 1..3 rows above.
+            // Their face masks read the neighbours and the open columns up to that water.
+            if (InOceanBandFast(x, y) && HasOceanWaterAbove(x, y, out int waterDy))
             {
                 Want(x, y);
                 Want(x - 1, y);
                 Want(x + 1, y);
-                Want(x, y - 1);
                 Want(x, y + 1);
+                for (int dy = 1; dy <= waterDy; dy++)
+                    Want(x, y - dy);
             }
             return;
         }
         Want(x, y);
         if (t.LiquidAmount / 255f >= 0.98f && y > 0 && Main.tile[x, y - 1].LiquidAmount / 255f >= 0.98f)
             Want(x, y - 1);
-        if (y + 1 < Main.maxTilesY && Main.tile[x, y + 1].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x, y + 1) && !Beehive3D.ColumnHasHoney(x, y + 1))
+        if (y + 1 < Main.maxTilesY && Main.tile[x, y + 1].LiquidAmount == 0
+            && (!_boxSkyIslands || !SkyIsland3D.ColumnHasWater(x, y + 1))
+            && (!_boxHives || !Beehive3D.ColumnHasHoney(x, y + 1)))
             Want(x, y + 1);
-        if (x > 0 && Main.tile[x - 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x - 1, y) && !Beehive3D.ColumnHasHoney(x - 1, y))
+        if (x > 0 && Main.tile[x - 1, y].LiquidAmount == 0
+            && (!_boxSkyIslands || !SkyIsland3D.ColumnHasWater(x - 1, y))
+            && (!_boxHives || !Beehive3D.ColumnHasHoney(x - 1, y)))
             Want(x - 1, y);
-        if (x + 1 < Main.maxTilesX && Main.tile[x + 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x + 1, y) && !Beehive3D.ColumnHasHoney(x + 1, y))
+        if (x + 1 < Main.maxTilesX && Main.tile[x + 1, y].LiquidAmount == 0
+            && (!_boxSkyIslands || !SkyIsland3D.ColumnHasWater(x + 1, y))
+            && (!_boxHives || !Beehive3D.ColumnHasHoney(x + 1, y)))
             Want(x + 1, y);
         // Carved dips sit 1..3 rows below ocean water.
-        if (t.LiquidType == LiquidID.Water && World3D.IsOceanBand(x, y))
+        if (t.LiquidType == LiquidID.Water && InOceanBandFast(x, y))
             for (int dy = 1; dy <= 3; dy++)
                 Want(x, y + dy);
     }
 
     private static void FetchWanted(int minX, int minY, int maxX, int maxY, int depth)
     {
-
         // Fetch the stale columns as rectangles.
-        for (int y = minY - 1; y <= maxY + 1; y++)
-        for (int x = minX - 1; x <= maxX + 1; x++)
+        int x0 = Math.Max(0, minX), x1 = Math.Min(Main.maxTilesX - 1, maxX);
+        int y0 = Math.Max(0, minY), y1 = Math.Min(Main.maxTilesY - 1, maxY);
+        for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++)
         {
             if (!NeedsFetch(x, y))
                 continue;
             int width = 1, height = 1;
-            while (NeedsFetch(x + width, y))
+            while (x + width <= x1 && NeedsFetch(x + width, y))
                 width++;
-            for (bool whole = true; whole && y + height <= maxY + 1;)
+            for (bool whole = true; whole && y + height <= y1;)
             {
                 for (int i = 0; i < width && whole; i++)
                     whole = NeedsFetch(x + i, y + height);
@@ -523,7 +708,7 @@ public static class Liquid3D
         int size = width * height * depth;
         if (_voxels.Length < size)
             _voxels = new ushort[Math.Max(size, _voxels.Length * 2)];
-        World3D.FillVoxels(minX, minY, width, height, _voxels);
+        World3D.FillSolidityVoxels(minX, minY, width, height, _voxels);
         int i = 0;
         for (int y = minY; y < minY + height; y++)
         for (int x = minX; x < minX + width; x++)
@@ -587,18 +772,21 @@ public static class Liquid3D
                 for (int x = x0; x <= x1; x++)
                     Invalidate(x, y, false);
             int px0 = Math.Max(left, x0 - 1), px1 = Math.Min(maxX, x1 + 1);
-            int py0 = Math.Max(top, y0 - 1), py1 = Math.Min(maxY, y1 + 1);
+            int py0 = Math.Max(top, y0 - 1), py1 = Math.Min(maxY, y1 + 3);
             for (int y = py0; y <= py1; y++)
                 for (int x = px0; x <= px1; x++)
                 {
-                    int idx = (y - top) * PiecesWide + (x - left) / PieceWidth;
-                    Piece p = _pieces[idx];
-                    if (p != null && p.Dirty)
+                    int gx = x >> 4, gy = y >> 4;
+                    int idx = (gy & (ChunksHigh - 1)) * ChunksWide + (gx & (ChunksWide - 1));
+                    Chunk ch = _chunks[idx];
+                    if (ch != null && ch.Gx == gx && ch.Gy == gy && ch.Dirty)
                         continue;
-                    bool occupied = p != null && (p.Clear.Count > 0 || p.Molten.Count > 0);
+                    bool occupied = ch != null && ch.Gx == gx && ch.Gy == gy && (ch.Clear.Count > 0 || ch.Molten.Count > 0);
                     if (occupied || ColumnMayHaveLiquid(x, y))
                     {
-                        (_pieces[idx] ??= new Piece()).Dirty = anyDirty = true;
+                        if (ch == null || ch.Gx != gx || ch.Gy != gy)
+                            _chunks[idx] = ch = new Chunk { Gx = gx, Gy = gy };
+                        ch.Dirty = anyDirty = true;
                     }
                 }
         }
@@ -774,6 +962,7 @@ public static class Liquid3D
 
     private static void Rebuild(int cx, int cy, int depth, bool underground)
     {
+        bool wasValid = valid;
         RefreshColumns(cx, cy, depth);
         centerX = cx;
         centerY = cy;
@@ -781,83 +970,114 @@ public static class Liquid3D
         cachedUnderground = underground;
         version = World3D.Version;
         lastScan = Main.GameUpdateCount;
-        lastLiquidHash = LiquidHash(cx, cy);
+        lastLiquidHash = _seenLiquidHash;
         valid = true;
-        MeshPieces(all: true, fetched: true);
+        MeshPieces(all: !wasValid, fetched: false);
     }
 
-    // Meshes the pieces that water flowed in, or all of them, on the columns the last Rebuild knows.
+    // Meshes only chunks that are new, clipped by the window edge, or touched by edits/flow,
+    // batching column fetches once across all dirty chunks, then joins chunks in (gy, gx) order.
     private static void MeshPieces(bool all, bool fetched = false)
     {
-        int left = centerX - LiquidRadiusX, top = centerY - LiquidRadiusY;
+        int left = Math.Max(0, centerX - LiquidRadiusX), top = Math.Max(0, centerY - LiquidRadiusY);
         int maxX = Math.Min(Main.maxTilesX - 1, centerX + LiquidRadiusX), maxY = Math.Min(Main.maxTilesY - 1, centerY + LiquidRadiusY);
         all |= LiquidFlow3D.AllChanged;
-        bool any = all;
         if (!all)
             foreach (var (x, y) in LiquidFlow3D.Changed)
-            {
-                Mark(x, y);
-                Mark(x - 1, y);
-                Mark(x + 1, y);
-                Mark(x, y - 1);
-                Mark(x, y + 1);
-            }
+                DirtyTiles(x - 1, y - 1, x + 1, y + 1);
         LiquidFlow3D.ClearChanged();
         _flowVersion = LiquidFlow3D.Version;
-        cachedLightVersion = CaveLight3D.LiveVersion;
+        int lightVer = CaveLight3D.LiveVersion;
+        cachedLightVersion = lightVer;
         _flowMeshed = Main.GameUpdateCount;
-        if (!any)
-            return;
-
-        Color water = WaterColor(Main.LocalPlayer);
-        int zLimit = Math.Min(cachedDepth, 128);
-        Clear.Clear();
-        Molten.Clear();
-        for (int i = 0; i < _pieces.Length; i++)
+        if (left > maxX || top > maxY)
         {
-            Piece piece = _pieces[i] ??= new Piece();
-            if (all || piece.Dirty)
-            {
-                piece.Dirty = false;
-                piece.Clear.Count = piece.Molten.Count = 0;
-                (_clear, _molten) = (piece.Clear, piece.Molten);
-                int y = top + i / PiecesWide, x0 = left + i % PiecesWide * PieceWidth;
-                int x1 = Math.Min(maxX, x0 + PieceWidth - 1);
-                x0 = Math.Max(0, x0);
-                if (y >= 0 && y <= maxY && x0 <= x1)
-                {
-                    for (int x = x0; x <= x1 && !fetched; x++)
-                        WantFor(x, y);
-                    if (!fetched)
-                        FetchWanted(x0, y, x1, y, cachedDepth);
-                    for (int x = x0; x <= x1; x++)
-                        MeshColumn(x, y, cachedDepth, zLimit, cachedUnderground, water);
-                }
-            }
-            Clear.Append(piece.Clear);
-            Molten.Append(piece.Molten);
+            Clear.Clear();
+            Molten.Clear();
+            return;
         }
 
-        void Mark(int x, int y)
+        if (!fetched)
+            UpdateBoxFlags(left, top, maxX, maxY, cachedDepth);
+        Color water = WaterColor(Main.LocalPlayer);
+        Color dayLight = Main.tileColor;
+        int zLimit = Math.Min(cachedDepth, 128);
+        int gx0 = left >> 4, gx1 = maxX >> 4, gy0 = top >> 4, gy1 = maxY >> 4;
+
+        // Pass 1: find all stale chunks and batch-fetch their stale solidity columns once.
+        _dirtyChunks.Clear();
+        _fetchMinX = _fetchMinY = int.MaxValue;
+        _fetchMaxX = _fetchMaxY = int.MinValue;
+        for (int gy = gy0; gy <= gy1; gy++)
         {
-            int px = x - left, py = y - top;
-            if (px < 0 || px > 2 * LiquidRadiusX || py < 0 || py > 2 * LiquidRadiusY)
-                return;
-            (_pieces[py * PiecesWide + px / PieceWidth] ??= new Piece()).Dirty = any = true;
+            int row = (gy & (ChunksHigh - 1)) * ChunksWide;
+            int cy0 = Math.Max(top, gy * ChunkSize);
+            int cy1 = Math.Min(maxY, gy * ChunkSize + ChunkSize - 1);
+            for (int gx = gx0; gx <= gx1; gx++)
+            {
+                int slot = row + (gx & (ChunksWide - 1));
+                Chunk ch = _chunks[slot] ??= new Chunk();
+                int cx0 = Math.Max(left, gx * ChunkSize);
+                int cx1 = Math.Min(maxX, gx * ChunkSize + ChunkSize - 1);
+                bool stale = all || ch.Dirty || ch.MeshEpoch != _meshEpoch || ch.Pass < _pass - 1
+                    || ch.Gx != gx || ch.Gy != gy || ch.X0 != cx0 || ch.X1 != cx1 || ch.Y0 != cy0 || ch.Y1 != cy1
+                    || ch.Depth != cachedDepth || ch.Underground != cachedUnderground || ch.Water != water
+                    || (cachedUnderground ? ch.LightVersion != lightVer : ch.DayLight != dayLight);
+                if (stale)
+                {
+                    ch.Gx = gx; ch.Gy = gy; ch.X0 = cx0; ch.X1 = cx1; ch.Y0 = cy0; ch.Y1 = cy1;
+                    ch.Depth = cachedDepth; ch.Underground = cachedUnderground; ch.Water = water;
+                    ch.LightVersion = lightVer; ch.DayLight = dayLight; ch.MeshEpoch = _meshEpoch;
+                    ch.Dirty = false;
+                    _dirtyChunks.Add(ch);
+                    for (int x = cx0; x <= cx1; x++)
+                    for (int y = cy0; y <= cy1; y++)
+                        WantFor(x, y);
+                }
+                ch.Pass = _pass;
+            }
+        }
+        if (_fetchMinX <= _fetchMaxX)
+            FetchWanted(_fetchMinX, _fetchMinY, _fetchMaxX, _fetchMaxY, cachedDepth);
+
+        // Pass 2: mesh only the dirty chunks, then compose the window in deterministic (gy, gx) order.
+        for (int i = 0; i < _dirtyChunks.Count; i++)
+        {
+            Chunk ch = _dirtyChunks[i];
+            ch.Clear.Count = ch.Molten.Count = 0;
+            (_clear, _molten) = (ch.Clear, ch.Molten);
+            for (int y = ch.Y0; y <= ch.Y1; y++)
+            for (int x = ch.X0; x <= ch.X1; x++)
+                MeshColumn(x, y, cachedDepth, zLimit, cachedUnderground, water);
+        }
+
+        Clear.Clear();
+        Molten.Clear();
+        for (int gy = gy0; gy <= gy1; gy++)
+        {
+            int row = (gy & (ChunksHigh - 1)) * ChunksWide;
+            for (int gx = gx0; gx <= gx1; gx++)
+            {
+                Chunk ch = _chunks[row + (gx & (ChunksWide - 1))];
+                Clear.Append(ch.Clear);
+                Molten.Append(ch.Molten);
+            }
         }
     }
 
     private static void MeshColumn(int x, int y, int depth, int zLimit, bool underground, Color water)
     {
         Tile t = Main.tile[x, y];
-        bool island = SkyIsland3D.IsInsideIsland(x, y);
+        if (t.LiquidAmount == 0 && !_boxFlow && !_boxSkyIslands && !_boxHives && !_boxOcean)
+            return;
+        bool island = _boxSkyIslands && SkyIsland3D.IsInsideIsland(x, y);
         bool skyWater = island && SkyIsland3D.ColumnHasWater(x, y);
-        if (LiquidFlow3D.ColumnHasOverride(x, y))
+        if (_boxFlow && LiquidFlow3D.ColumnHasOverride(x, y))
         {
             RebuildFlowColumn(x, y, zLimit, underground, water);
             return;
         }
-        if (Beehive3D.ColumnHasHoney(x, y) || (t.LiquidAmount > 0 && Beehive3D.IsInsideHive(x, y)))
+        if (_boxHives && (Beehive3D.ColumnHasHoney(x, y) || (t.LiquidAmount > 0 && Beehive3D.IsInsideHive(x, y))))
         {
             RebuildHiveColumn(x, y, zLimit, underground, water);
             return;
@@ -866,26 +1086,45 @@ public static class Liquid3D
         {
             // Carved ocean dip: dry sand in 2D, open water in 3D at
             // the z bits unblocked from water 1..3 rows above.
-            if (!World3D.IsOceanBand(x, y))
+            if (!InOceanBandFast(x, y) || !HasOceanWaterAbove(x, y, out int waterDy))
                 return;
-            bool hasWaterAbove = false;
-            for (int dy = 1; dy <= 3 && y - dy >= 0; dy++)
-                if (Main.tile[x, y - dy].LiquidAmount > 0
-                    && Main.tile[x, y - dy].LiquidType == LiquidID.Water)
+            ref Column selfCol = ref Slot(x, y);
+            ulong innerLo = zLimit >= 64 ? ~1UL : ((1UL << Math.Max(1, zLimit - 1)) - 1UL) & ~1UL;
+            ulong innerHi = zLimit <= 64 ? 0UL : zLimit >= 128 ? (~0UL >> 1) : ((1UL << (zLimit - 65)) - 1UL);
+            ulong passLo = selfCol.Lo & innerLo, passHi = selfCol.Hi & innerHi;
+            if ((passLo | passHi) == 0)
+                return;
+            ulong dipLo = 0, dipHi = 0;
+            if (Relief3D.Shape == LandShape.Stretched || depth < 60)
+            {
+                for (int dy = 1; dy <= waterDy; dy++)
                 {
-                    hasWaterAbove = true;
-                    break;
+                    ref Column ab = ref Slot(x, y - dy);
+                    passLo &= ab.Lo;
+                    passHi &= ab.Hi;
                 }
-            if (!hasWaterAbove)
+                dipLo = passLo;
+                dipHi = passHi;
+            }
+            else
+            {
+                for (int z = 1; z < zLimit - 1; z++)
+                {
+                    bool openZ = (((z < 64 ? passLo >> z : passHi >> (z - 64))) & 1UL) != 0;
+                    if (openZ && TryGetOceanDipWater(x, y, z, out _))
+                    {
+                        if (z < 64) dipLo |= 1UL << z;
+                        else dipHi |= 1UL << (z - 64);
+                    }
+                }
+            }
+            if ((dipLo | dipHi) == 0)
                 return;
             int dipType = LiquidID.Water;
             float dipFill = 1f;
             Color dipTint = Tint(dipType, water);
-            if (dipType != LiquidID.Lava)
-            {
-                Color light = World3D.GetTileLight(x, y, underground ? CaveLight3D.OldBlockFloor : 0.5f, underground);
-                dipTint = new Color(dipTint.ToVector3() * light.ToVector3());
-            }
+            Color light = World3D.GetTileLight(x, y, underground ? CaveLight3D.OldBlockFloor : 0.5f, underground);
+            dipTint = new Color(dipTint.ToVector3() * light.ToVector3());
             dipTint.A = 107;
             Color dipSide = dipTint;
             dipSide.A = 64;
@@ -898,8 +1137,6 @@ public static class Liquid3D
             bool dipRightDry = x + 1 >= Main.maxTilesX || Main.tile[x + 1, y].LiquidAmount == 0;
             Span<bool> dipAbove = _colAbove;
             ReadColumn(x, y - 1, dipAbove, zLimit);
-            Span<bool> dipSelf = _colSelf;
-            ReadColumn(x, y, dipSelf, zLimit);
             Span<bool> dipBelow = _colBelow;
             if (dipBelowDry)
                 ReadColumn(x, y + 1, dipBelow, zLimit);
@@ -909,13 +1146,11 @@ public static class Liquid3D
             Span<bool> dipRight = _colRight;
             if (dipRightDry)
                 ReadColumn(x + 1, y, dipRight, zLimit);
-            for (int z = 0; z < zLimit; z++)
-                _colDip[z] = dipSelf[z] && TryGetOceanDipWater(x, y, z, out _);
             int dipStart = 0, dipPrevious = 0;
             for (int z = 0; z <= zLimit; z++)
             {
                 int mask = 0;
-                if (z < zLimit && _colDip[z])
+                if (z < zLimit && (((z < 64 ? dipLo >> z : dipHi >> (z - 64))) & 1UL) != 0)
                 {
                     if (!dipAbove[z]) mask |= 1;
                     if (dipBelowDry && dipBelow[z]) mask |= 2;
@@ -979,34 +1214,43 @@ public static class Liquid3D
             top = true;
         else if (!top && Main.tile[x, y - 1].LiquidAmount / 255f < 0.98f)
             top = true;
-        bool belowDry = y + 1 >= Main.maxTilesY || (Main.tile[x, y + 1].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x, y + 1) && !Beehive3D.ColumnHasHoney(x, y + 1));
-        bool leftDry = x <= 0 || (Main.tile[x - 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x - 1, y) && !Beehive3D.ColumnHasHoney(x - 1, y));
-        bool rightDry = x + 1 >= Main.maxTilesX || (Main.tile[x + 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x + 1, y) && !Beehive3D.ColumnHasHoney(x + 1, y));
+        bool belowDry = y + 1 >= Main.maxTilesY || (Main.tile[x, y + 1].LiquidAmount == 0
+            && (!_boxSkyIslands || !SkyIsland3D.ColumnHasWater(x, y + 1))
+            && (!_boxHives || !Beehive3D.ColumnHasHoney(x, y + 1)));
+        bool leftDry = x <= 0 || (Main.tile[x - 1, y].LiquidAmount == 0
+            && (!_boxSkyIslands || !SkyIsland3D.ColumnHasWater(x - 1, y))
+            && (!_boxHives || !Beehive3D.ColumnHasHoney(x - 1, y)));
+        bool rightDry = x + 1 >= Main.maxTilesX || (Main.tile[x + 1, y].LiquidAmount == 0
+            && (!_boxSkyIslands || !SkyIsland3D.ColumnHasWater(x + 1, y))
+            && (!_boxHives || !Beehive3D.ColumnHasHoney(x + 1, y)));
 
         // Above column only matters when !top: the top face then appears
         // exactly where the tile above is solid. When top, mask bit 1 is
         // set unconditionally, so no above scan is needed at all.
         // World3D.Depth is clamped to 18..120, so 128 column slots suffice.
         Span<bool> aboveOpen = _colAbove;
-        bool aboveAllOpen = true;
         if (!top)
         {
-            ReadColumn(x, y - 1, aboveOpen, zLimit);
-            for (int z = 0; z < zLimit; z++)
-                if (!aboveOpen[z])
-                    aboveAllOpen = false;
+            ulong allLo = zLimit >= 64 ? ~0UL : (1UL << zLimit) - 1UL;
+            ulong allHi = zLimit <= 64 ? 0UL : zLimit >= 128 ? ~0UL : (1UL << (zLimit - 64)) - 1UL;
+            bool aboveAllOpen = false;
+            if (InWorld(x, y - 1))
+            {
+                ref Column ab = ref Slot(x, y - 1);
+                aboveAllOpen = (ab.Lo & allLo) == allLo && (ab.Hi & allHi) == allHi;
+            }
             if (!island && !belowDry && !leftDry && !rightDry && aboveAllOpen)
             {
                 // Interior pool tile: mask is always 0, so only the
                 // front/back edge quads at z=0 / z=depth-1 can appear.
-                // Skips the whole self-column scan for most pool tiles.
-                ReadColumn(x, y, _colSelf, zLimit);
-                if (_colSelf[0])
+                ref Column self = ref Slot(x, y);
+                if ((self.Lo & 1UL) != 0)
                     mesh.Quad(new Vector3(x, bottom, 0), Vector3.UnitX, rise, edge);
-                if (depth > 1 && _colSelf[depth - 1])
+                if (depth > 1 && (((depth - 1 < 64 ? self.Lo >> (depth - 1) : self.Hi >> (depth - 65))) & 1UL) != 0)
                     mesh.Quad(new Vector3(x, bottom, depth), Vector3.UnitX, rise, edge);
                 return;
             }
+            ReadColumn(x, y - 1, aboveOpen, zLimit);
         }
 
         Span<bool> open = _colSelf;
@@ -1286,6 +1530,8 @@ public static class Liquid3D
         _flowVersion = -1;
         lastLiquidHash = 0;
         _pass += 2; // forget cached columns and the tile snapshot
+        _meshEpoch++;
+        _colX0 = 1; _colX1 = 0; _colY0 = 1; _colY1 = 0;
         _skyColumns = 0;
         Array.Clear(_columns);
         Clear.Clear();

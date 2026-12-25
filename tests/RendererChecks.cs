@@ -247,8 +247,8 @@ public static class RendererChecks
     public static void BiomeBackground()
     {
         var cfg = new TerrariumConfig();
-        Checks.Assert(cfg.BackgroundMode == BackgroundStyle.CurvedHorizonMist, "surface default changed");
-        Checks.Assert(cfg.UndergroundBackgroundMode == UndergroundBackgroundStyle.Today, "underground default changed");
+        Checks.Assert(cfg.BackgroundMode == BackgroundStyle.TerracedBiomeRidges, $"surface default was {cfg.BackgroundMode}, expected TerracedBiomeRidges");
+        Checks.Assert(cfg.UndergroundBackgroundMode == UndergroundBackgroundStyle.ReliefRock, $"underground default was {cfg.UndergroundBackgroundMode}, expected ReliefRock");
 
         Fresh();
         Main.worldID = 881122;
@@ -300,18 +300,38 @@ public static class RendererChecks
         Checks.Assert(ugRamp.SecondaryWeight > 0.1f && ugBorder.SecondaryWeight > 0.35f,
             $"underground border did not blend smoothly: ramp={ugRamp.SecondaryWeight:F2}, mid={ugBorder.SecondaryWeight:F2}");
 
-        float fs = 38f, fe = 74f;
-        Vector3 fc = Vector3.Zero;
-        bg.GetUndergroundFog(UndergroundBackgroundStyle.Today, new(150, -198, 48), Vector3.UnitX, false, ref fs, ref fe, ref fc);
-        Checks.Assert(fs == 38f && fe == 74f && fc == Vector3.Zero, "Today fog was altered");
-        bg.GetUndergroundFog(UndergroundBackgroundStyle.BiomeHaze, new(150, -198, 48), Vector3.UnitX, false, ref fs, ref fe, ref fc);
-        Checks.Assert(fc.Y > fc.X && fc.Y > 0.15f, $"Jungle haze fog not green-tinted: {fc}");
+        // Fog: CaveLight3D.UndergroundFog decides distance and brightness; biome only tints.
+        // Old settings (torch 1, brightness 0) with Today stay exact.
+        try
+        {
+            CaveLight3D.SetOverride(CaveLight3D.OldTorchStrength, CaveLight3D.OldCaveBrightness);
+            CaveLight3D.UndergroundFog(out float fsOld, out float feOld, out Vector3 fcOld);
+            float fs = fsOld, fe = feOld;
+            Vector3 fc = fcOld;
+            bg.GetUndergroundFog(UndergroundBackgroundStyle.Today, new(150, -198, 48), Vector3.UnitX, false, ref fs, ref fe, ref fc);
+            Checks.Assert(fs == 38f && fe == 74f && fc == Vector3.Zero, $"Today+old fog altered: {fs}..{fe} {fc}");
+            bg.GetUndergroundFog(UndergroundBackgroundStyle.ReliefRock, new(150, -198, 48), Vector3.UnitX, false, ref fs, ref fe, ref fc);
+            Checks.Assert(fs == fsOld && fe == feOld && fc.Length() <= 0.001f,
+                $"old cave brightness fog must stay black at CaveLight3D distance: {fs}..{fe} {fc}");
 
-        // ReliefRock emits sculpted (non-flat) vertices strictly outside HomeZ +/- 12.
+            CaveLight3D.SetOverride(CaveLight3D.DefaultTorchStrength, CaveLight3D.DefaultCaveBrightness);
+            CaveLight3D.UndergroundFog(out float fsDef, out float feDef, out Vector3 fcDef);
+            float baseLum = MathF.Max(fcDef.X, MathF.Max(fcDef.Y, fcDef.Z));
+            fs = fsDef; fe = feDef; fc = fcDef;
+            bg.GetUndergroundFog(UndergroundBackgroundStyle.ReliefRock, new(150, -198, 48), Vector3.UnitX, false, ref fs, ref fe, ref fc);
+            float tintedLum = MathF.Max(fc.X, MathF.Max(fc.Y, fc.Z));
+            Checks.Assert(fs == fsDef && fe == feDef, $"biome fog changed CaveLight3D distance: {fs}..{fe} vs {fsDef}..{feDef}");
+            Checks.Assert(MathF.Abs(tintedLum - baseLum) <= baseLum * 0.25f + 0.005f,
+                $"biome fog changed brightness: {tintedLum:F4} vs base {baseLum:F4}");
+            Checks.Assert(fc.Y > fc.X && fc.Y > fc.Z, $"Jungle fog not green-tinted: {fc}");
+        }
+        finally { CaveLight3D.ClearOverride(); }
+
+        // ReliefRock checks (1: real cave & 3D torch lighting, no artificial glow;
+        // 2: sculpted strictly outside [0, Depth] so nothing reachable can enter or be hidden).
         var fakeTex = FakeTexture(160, 96);
         var renderer = NewRenderer();
         renderer.WantedUndergroundBackground = () => UndergroundBackgroundStyle.ReliefRock;
-        // Inject loaded background texture so ReliefRock can emit in headless mode without a GraphicsDevice.
         int jungleId = BiomeBackground3D.UndergroundTextureId(BiomeBackground3D.BiomeKind.Jungle);
         var prevAsset = Terraria.GameContent.TextureAssets.Background[jungleId];
         var asset = (ReLogic.Content.Asset<Texture2D>)Activator.CreateInstance(
@@ -320,28 +340,91 @@ public static class RendererChecks
         typeof(ReLogic.Content.Asset<Texture2D>).GetField("ownValue", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(asset, fakeTex);
         typeof(ReLogic.Content.Asset<Texture2D>).GetProperty("State").GetSetMethod(true).Invoke(asset, new object[] { ReLogic.Content.AssetState.Loaded });
         Terraria.GameContent.TextureAssets.Background[jungleId] = asset;
+        using var depthHook = new MonoMod.RuntimeDetour.Hook(
+            typeof(World3D).GetProperty("Depth", BindingFlags.Public | BindingFlags.Static).GetGetMethod(),
+            new Func<Func<int>, int>(_ => 40));
+        using var lightHook = new MonoMod.RuntimeDetour.Hook(
+            typeof(Lighting).GetMethod("GetColor", new[] { typeof(int), typeof(int) }),
+            new Func<Func<int, int, Color>, int, int, Color>((_, _, _) => Color.Black));
+        World3D.Reset();
         try
         {
-            Settle(renderer, View(140, 125, true) with { BiomeBg = fakeTex });
+            // (a) Unlit cave at old brightness (0): relief must stay dark like adjacent blocks, never glow.
+            CaveLight3D.SetOverride(CaveLight3D.OldTorchStrength, CaveLight3D.OldCaveBrightness);
+            Settle(renderer, View(140, 198, true) with { BiomeBg = fakeTex, HoldingLight = false });
             int count = 0;
             float minZ = float.MaxValue, maxZ = float.MinValue;
+            byte maxDarkChannel = 0;
+            foreach (var chunk in renderer.Chunks)
+                foreach (var range in chunk.Ranges)
+                {
+                    if (range.Layer is not (Layer.BiomeBack or Layer.BiomeBlendBack or Layer.BiomeFront or Layer.BiomeBlendFront)) continue;
+                    bool isBack = range.Layer is Layer.BiomeBack or Layer.BiomeBlendBack;
+                    for (int i = range.Start; i < range.Start + range.Count; i++)
+                    {
+                        var v = chunk.CpuVertices[i];
+                        // Check 2: strictly outside playable [0, Depth] so nobody walks into it or gets hidden.
+                        if (isBack)
+                            Checks.Assert(v.Position.Z >= World3D.Depth,
+                                $"back relief vertex protrudes into playable volume: z={v.Position.Z:F2} < Depth={World3D.Depth}");
+                        else
+                            Checks.Assert(v.Position.Z <= 0f,
+                                $"front relief vertex protrudes into playable volume: z={v.Position.Z:F2} > 0");
+                        if (range.Layer == Layer.BiomeBack)
+                        {
+                            minZ = MathF.Min(minZ, v.Position.Z);
+                            maxZ = MathF.Max(maxZ, v.Position.Z);
+                            maxDarkChannel = Math.Max(maxDarkChannel, Math.Max(v.Color.R, Math.Max(v.Color.G, v.Color.B)));
+                            count++;
+                        }
+                    }
+                }
+            Checks.Assert(count > 0 && maxZ - minZ > 1.5f, $"relief rock was empty or flat (count={count}, span={maxZ - minZ:F2})");
+            Checks.Assert(maxDarkChannel <= 28, $"ReliefRock glows in pitch-black unlit cave (max channel {maxDarkChannel}/255)");
+
+            // (b) Default cave ambient (0.5): brighter than old dark, and a nearby 3D torch warms & brightens nearby relief.
+            CaveLight3D.SetOverride(CaveLight3D.DefaultTorchStrength, CaveLight3D.DefaultCaveBrightness);
+            Settle(renderer, View(140, 198, true) with { BiomeBg = fakeTex, HoldingLight = false });
+            int sumAmbient = 0, nAmbient = 0;
             foreach (var chunk in renderer.Chunks)
                 foreach (var range in chunk.Ranges)
                 {
                     if (range.Layer != Layer.BiomeBack) continue;
                     for (int i = range.Start; i < range.Start + range.Count; i++)
                     {
-                        float z = chunk.CpuVertices[i].Position.Z;
-                        Checks.Assert(z >= World3D.HomeZ + 12f && z <= World3D.Depth, $"relief vertex intrudes into cave: z={z}");
-                        minZ = MathF.Min(minZ, z);
-                        maxZ = MathF.Max(maxZ, z);
-                        count++;
+                        Color c = chunk.CpuVertices[i].Color;
+                        sumAmbient += Math.Max(c.R, Math.Max(c.G, c.B));
+                        nAmbient++;
                     }
                 }
-            Checks.Assert(count > 0 && maxZ - minZ > 0.5f, $"relief rock was empty or flat (count={count}, span={maxZ - minZ:F2})");
+            float avgAmbient = sumAmbient / (float)Math.Max(1, nAmbient);
+            Checks.Assert(avgAmbient > maxDarkChannel + 15f && avgAmbient < 110f,
+                $"ReliefRock cave ambient out of range: {avgAmbient:F1}/255 (dark was {maxDarkChannel})");
+
+            // Hold a 3D torch right beside the back relief rock at (140.5, -198.5, Depth - 2).
+            Vector3 torchPos = new(140.5f, -198.5f, World3D.Depth - 2f);
+            Settle(renderer, View(140, 198, true) with { BiomeBg = fakeTex, HoldingLight = true, LightOrigin = torchPos });
+            byte nearTorchR = 0, nearTorchB = 0;
+            foreach (var chunk in renderer.Chunks)
+                foreach (var range in chunk.Ranges)
+                {
+                    if (range.Layer != Layer.BiomeBack) continue;
+                    for (int i = range.Start; i < range.Start + range.Count; i++)
+                    {
+                        var v = chunk.CpuVertices[i];
+                        if (Vector3.Distance(v.Position, torchPos) < 10f && v.Color.R > nearTorchR)
+                        {
+                            nearTorchR = v.Color.R;
+                            nearTorchB = v.Color.B;
+                        }
+                    }
+                }
+            Checks.Assert(nearTorchR > avgAmbient + 45f && nearTorchR > nearTorchB + 15,
+                $"ReliefRock did not take warm 3D torch light: near R={nearTorchR}, B={nearTorchB}, ambient={avgAmbient:F1}");
         }
         finally
         {
+            CaveLight3D.ClearOverride();
             Terraria.GameContent.TextureAssets.Background[jungleId] = prevAsset;
             renderer.Dispose();
         }

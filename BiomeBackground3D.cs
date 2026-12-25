@@ -147,16 +147,16 @@ internal sealed class BiomeBackground3D : IDisposable
 
     internal static Color ReliefRockTint(BiomeKind kind) => kind switch
     {
-        BiomeKind.Jungle => new Color(185, 225, 170),
-        BiomeKind.Snow => new Color(195, 232, 255),
-        BiomeKind.Corrupt => new Color(195, 165, 235),
-        BiomeKind.Crimson => new Color(235, 150, 155),
-        BiomeKind.Hallow => new Color(220, 185, 245),
-        BiomeKind.Desert => new Color(240, 212, 165),
-        BiomeKind.Mushroom => new Color(155, 195, 255),
-        BiomeKind.Underworld => new Color(235, 160, 140),
-        BiomeKind.UndergroundDirt => new Color(222, 198, 178),
-        _ => new Color(192, 200, 214),
+        BiomeKind.Jungle => new Color(218, 255, 206),
+        BiomeKind.Snow => new Color(224, 245, 255),
+        BiomeKind.Corrupt => new Color(230, 205, 255),
+        BiomeKind.Crimson => new Color(255, 202, 202),
+        BiomeKind.Hallow => new Color(242, 218, 255),
+        BiomeKind.Desert => new Color(255, 236, 202),
+        BiomeKind.Mushroom => new Color(196, 224, 255),
+        BiomeKind.Underworld => new Color(255, 204, 188),
+        BiomeKind.UndergroundDirt => new Color(244, 230, 216),
+        _ => new Color(230, 236, 248),
     };
 
     internal static int UndergroundTextureId(BiomeKind kind) => kind switch
@@ -212,7 +212,7 @@ internal sealed class BiomeBackground3D : IDisposable
             BiomeKind.Hallow => Set(Main.hallowBG, WorldGen.hallowBG == 3 ? 246 : -1, -1, 243, 244, 245),
             BiomeKind.Desert => Set(Main.desertBG, WorldGen.desertBG == 4 ? -1 : 23, -1, 23, 108, 109),
             BiomeKind.Ocean => (Pick(Main.oceanBG, 28), -1, -1),
-            BiomeKind.Mushroom => (24, 12, 14),
+            BiomeKind.Mushroom => (24, 235, -1),
             _ => Set(Main.treeBGSet1,
                 Main.treeMntBGSet1 is { Length: > 0 } ? Main.treeMntBGSet1[0] : -1,
                 Main.treeMntBGSet1 is { Length: > 1 } ? Main.treeMntBGSet1[1] : -1,
@@ -594,18 +594,29 @@ internal sealed class BiomeBackground3D : IDisposable
         if (slice == null)
             return;
         int depth = mesh.Depth;
-        // Smooth sculptural protrusion: 1.2..6.2 tiles off the outer boundary so facets catch
-        // light cleanly without needle spikes or encroaching on walkable cave space.
-        float maxProtrude = Math.Clamp(Math.Min(6.2f, depth * 0.22f), 2.5f, 6.2f);
+        // Relief sculpts strictly OUTWARD behind the outer glass (z <= -0.06 and z >= depth + 0.06),
+        // pinned to the glass face at every solid border cell. Zero protrusion into playable [0, depth],
+        // so nobody can walk into it and nothing reachable can ever be hidden or clipped by it.
+        const float glassOffset = 0.06f;
+        const float maxProtrude = 5.4f;
         ushort[] grid = mesh.Grid;
         var cells = mesh.Cells;
         int gridW = Renderer3D.GridWidth;
+        bool hasLights = mesh.HoldingLight || mesh.PlacedLights.Count > 0;
 
         bool IsSolidCell(int tx, int ty, int z)
         {
+            if (tx < mesh.Padded.Left || tx >= mesh.Padded.Right || ty < mesh.Padded.Top || ty >= mesh.Padded.Bottom)
+                return false;
             int tile = (ty - mesh.Padded.Y) * gridW + tx - mesh.Padded.X;
             return (cells[grid[tile * depth + z]].Flags & Renderer3D.CellFlags.Solid) != 0;
         }
+
+        // Pin vertices touching any solid boundary cell so the sculpted alcove seals seamlessly
+        // against the outer voxel faces and matches identically across adjacent chunk borders.
+        bool PinsToGlass(int vx, int vy, int edgeZ)
+            => IsSolidCell(vx - 1, vy - 1, edgeZ) || IsSolidCell(vx, vy - 1, edgeZ)
+            || IsSolidCell(vx - 1, vy, edgeZ) || IsSolidCell(vx, vy, edgeZ);
 
         // Step 2x2 tiles: sculpted rocky facets at ~1/4 the grid resolution of per-tile quads.
         const int step = 2;
@@ -642,64 +653,77 @@ internal sealed class BiomeBackground3D : IDisposable
                         continue;
                     Texture2D texB = secW > 0.04f ? slice.Textures[(int)secondary] : null;
 
-                    float SampleZ(int vx, int vy)
+                    float SampleZ(int vx, int vy, out float recede)
                     {
+                        if (PinsToGlass(vx, vy, edgeZ))
+                        {
+                            recede = 0f;
+                            return back ? (depth + glassOffset) : -glassOffset;
+                        }
                         slice.Sample(vx, vy, out BiomeKind vp, out BiomeKind vs, out float vw, out _);
                         float h = ReliefDepth(vp, vx, vy, side);
                         if (vw > 0.02f)
                             h = MathHelper.Lerp(h, ReliefDepth(vs, vx, vy, side), vw);
-                        float surfFade = Math.Clamp((vy - surfaceY) / 4f, 0.30f, 1f);
-                        float protrude = (1.2f + h * (maxProtrude - 1.2f)) * surfFade;
-                        return back ? (depth - protrude) : protrude;
+                        float surfFade = Math.Clamp((vy - surfaceY) / 4f, 0.25f, 1f);
+                        recede = (0.4f + h * (maxProtrude - 0.4f)) * surfFade;
+                        return back ? (depth + glassOffset + recede) : (-glassOffset - recede);
                     }
 
-                    // Four corners of the sculpted 2x2 rock patch.
-                    float z00 = SampleZ(tx, y0);
-                    float z10 = SampleZ(x1, y0);
-                    float z11 = SampleZ(x1, y1);
-                    float z01 = SampleZ(tx, y1);
+                    // Four corners of the sculpted 2x2 rock alcove behind the glass.
+                    float z00 = SampleZ(tx, y0, out float r00);
+                    float z10 = SampleZ(x1, y0, out float r10);
+                    float z11 = SampleZ(x1, y1, out float r11);
+                    float z01 = SampleZ(tx, y1, out float r01);
                     Vector3 p00 = new(tx, -y0, z00);
                     Vector3 p10 = new(x1, -y0, z10);
                     Vector3 p11 = new(x1, -y1, z11);
                     Vector3 p01 = new(tx, -y1, z01);
 
-                    // Match nearby cave wall brightness so dark vanilla cavern art stays readable as 3D rock.
-                    int tileIdx = (y0 - mesh.Padded.Y) * gridW + tx - mesh.Padded.X;
+                    // Exact cave light from the tile beside the relief (no artificial glow floor or multiplier).
+                    int lightTx = Math.Clamp((tx + x1) / 2, mesh.Core.Left, mesh.Core.Right - 1);
+                    int lightTy = Math.Clamp((y0 + y1) / 2, mesh.Core.Top, mesh.Core.Bottom - 1);
+                    int tileIdx = (lightTy - mesh.Padded.Y) * gridW + lightTx - mesh.Padded.X;
                     Color rawLight = mesh.TileLight[tileIdx];
-                    Vector3 baseLight = Vector3.Max(rawLight.ToVector3(), new Vector3(0.55f, 0.54f, 0.56f)) * 1.45f;
+                    Vector3 baseLight = rawLight.ToVector3();
 
                     Vector3 tintA = ReliefRockTint(primary).ToVector3();
                     Vector3 tintB = ReliefRockTint(secondary).ToVector3();
                     Vector3 rockTint = secW > 0.02f ? Vector3.Lerp(tintA, tintB, secW) : tintA;
 
-                    // 3D facet normal shading: upper-front ledges catch warm light, recessed undersides darken.
+                    // Subtle facet shading bounded strictly to <= 1.0 so unlit rock never glows.
                     Vector3 lightDir = Vector3.Normalize(new Vector3(0.28f, 0.62f, back ? -0.73f : 0.73f));
-                    Color ShadeTri(Vector3 a, Vector3 b, Vector3 c, float avgZ)
+                    Color ShadeTri(Vector3 a, Vector3 b, Vector3 c, float avgRecede)
                     {
                         Vector3 n = Vector3.Cross(b - a, c - a);
                         float len = n.Length();
                         if (len > 1e-5f) n /= len;
                         else n = back ? -Vector3.UnitZ : Vector3.UnitZ;
                         if (back && n.Z > 0f || !back && n.Z < 0f) n = -n;
-                        // Half-Lambert directional shading keeps shadowed rock facets sculpted instead of crushed black.
                         float ndl = Vector3.Dot(n, lightDir) * 0.5f + 0.5f;
-                        float protrudeFrac = back ? (depth - avgZ) / maxProtrude : avgZ / maxProtrude;
-                        float ao = 0.62f + 0.48f * Math.Clamp(protrudeFrac, 0f, 1f);
-                        float shade = (0.58f + 0.72f * ndl) * ao;
+                        // Deeper alcoves sit slightly darker in shadow; rim facets catch cave light.
+                        float recedeFrac = Math.Clamp(avgRecede / maxProtrude, 0f, 1f);
+                        float ao = 1f - 0.22f * recedeFrac;
+                        float shade = (0.78f + 0.22f * ndl) * ao;
                         Vector3 col = baseLight * rockTint * shade;
-                        return new Color(Math.Clamp(col.X, 0f, 1f), Math.Clamp(col.Y, 0f, 1f), Math.Clamp(col.Z, 0f, 1f));
+                        Color baseCol = new(Math.Clamp(col.X, 0f, 1f), Math.Clamp(col.Y, 0f, 1f), Math.Clamp(col.Z, 0f, 1f));
+                        if (!hasLights)
+                            return baseCol;
+                        // Apply the exact same 3D held/placed torch lighting as adjacent blocks.
+                        Vector3 mid = (a + b + c) * (1f / 3f);
+                        return CaveLight3D.Warm(baseCol, mid.X, mid.Y, mid.Z,
+                            mesh.HoldingLight, mesh.LightOrigin, mesh.PlacedLights, in mesh.WarmParams);
                     }
 
                     // World-locked UVs shifted gently by relief depth so facets avoid stretching.
                     float invW = 16f / Math.Max(1, texA.Width);
                     float invH = 16f / Math.Max(1, texA.Height);
-                    Vector2 Uv(float vx, float vy, float vz) => new((vx + vz * 0.25f) * invW, (vy + vz * 0.15f) * invH);
+                    Vector2 Uv(float vx, float vy, float vz) => new((vx + vz * 0.20f) * invW, (vy + vz * 0.12f) * invH);
 
-                    Vector2 uv00 = Uv(tx, y0, z00), uv10 = Uv(x1, y0, z10);
-                    Vector2 uv11 = Uv(x1, y1, z11), uv01 = Uv(tx, y1, z01);
+                    Vector2 uv00 = Uv(tx, y0, r00), uv10 = Uv(x1, y0, r10);
+                    Vector2 uv11 = Uv(x1, y1, r11), uv01 = Uv(tx, y1, r01);
 
-                    Color c1 = ShadeTri(p00, p10, p11, (z00 + z10 + z11) / 3f);
-                    Color c2 = ShadeTri(p00, p11, p01, (z00 + z11 + z01) / 3f);
+                    Color c1 = ShadeTri(p00, p10, p11, (r00 + r10 + r11) / 3f);
+                    Color c2 = ShadeTri(p00, p11, p01, (r00 + r11 + r01) / 3f);
 
                     static void AddTri(List<VertexPositionColorTexture> dst, Vector3 a, Vector3 b, Vector3 c,
                         Vector2 ua, Vector2 ub, Vector2 uc, Color col)
@@ -723,22 +747,23 @@ internal sealed class BiomeBackground3D : IDisposable
 
                     if (texB != null && texB != texA)
                     {
-                        Vector3 nudge = new(0f, 0f, back ? -0.025f : 0.025f);
+                        // Nudge blend layer 0.02 toward player — still strictly outside [0, depth] (>= depth+0.04 or <= -0.04).
+                        Vector3 nudge = new(0f, 0f, back ? -0.02f : 0.02f);
                         float invWb = 16f / Math.Max(1, texB.Width);
                         float invHb = 16f / Math.Max(1, texB.Height);
-                        Vector2 UvB(float vx, float vy, float vz) => new((vx + vz * 0.25f) * invWb, (vy + vz * 0.15f) * invHb);
+                        Vector2 UvB(float vx, float vy, float vz) => new((vx + vz * 0.20f) * invWb, (vy + vz * 0.12f) * invHb);
                         var bucketB = mesh.Bucket(blendLayer, (ushort)secondary, texB);
                         Color b1 = c1 * secW;
                         Color b2 = c2 * secW;
                         if (back)
                         {
-                            AddTri(bucketB, p00 + nudge, p10 + nudge, p11 + nudge, UvB(tx, y0, z00), UvB(x1, y0, z10), UvB(x1, y1, z11), b1);
-                            AddTri(bucketB, p00 + nudge, p11 + nudge, p01 + nudge, UvB(tx, y0, z00), UvB(x1, y1, z11), UvB(tx, y1, z01), b2);
+                            AddTri(bucketB, p00 + nudge, p10 + nudge, p11 + nudge, UvB(tx, y0, r00), UvB(x1, y0, r10), UvB(x1, y1, r11), b1);
+                            AddTri(bucketB, p00 + nudge, p11 + nudge, p01 + nudge, UvB(tx, y0, r00), UvB(x1, y1, r11), UvB(tx, y1, r01), b2);
                         }
                         else
                         {
-                            AddTri(bucketB, p10 + nudge, p00 + nudge, p01 + nudge, UvB(x1, y0, z10), UvB(tx, y0, z00), UvB(tx, y1, z01), b1);
-                            AddTri(bucketB, p10 + nudge, p01 + nudge, p11 + nudge, UvB(x1, y0, z10), UvB(tx, y1, z01), UvB(x1, y1, z11), b2);
+                            AddTri(bucketB, p10 + nudge, p00 + nudge, p01 + nudge, UvB(x1, y0, r10), UvB(tx, y0, r00), UvB(tx, y1, r01), b1);
+                            AddTri(bucketB, p10 + nudge, p01 + nudge, p11 + nudge, UvB(x1, y0, r10), UvB(tx, y1, r01), UvB(x1, y1, r11), b2);
                         }
                     }
                 }
@@ -778,35 +803,34 @@ internal sealed class BiomeBackground3D : IDisposable
         _mistTexture.SetData(px);
     }
 
+    // CaveLight3D.UndergroundFog owns fog distance (fogStart/fogEnd) and brightness.
+    // The biome may only tint the color while preserving its peak luminance.
     internal void GetUndergroundFog(UndergroundBackgroundStyle mode, Vector3 eye, Vector3 forward, bool inHell,
         ref float fogStart, ref float fogEnd, ref Vector3 fogColor)
     {
         if (inHell || mode == UndergroundBackgroundStyle.Today)
             return;
+        float baseLum = MathF.Max(fogColor.X, MathF.Max(fogColor.Y, fogColor.Z));
+        if (baseLum <= 1e-4f)
+            return;
         var here = SampleUnderground(eye.X, -eye.Y);
         var ahead = SampleUnderground(eye.X + forward.X * 26f, -(eye.Y + forward.Y * 18f));
-        if (mode == UndergroundBackgroundStyle.BiomeHaze)
-        {
-            fogStart = 16f;
-            fogEnd = 56f;
-            fogColor = Vector3.Lerp(here.HazeColor.ToVector3(), ahead.HazeColor.ToVector3(), 0.42f);
-        }
-        else if (mode == UndergroundBackgroundStyle.ReliefRock)
-        {
-            fogStart = 38f;
-            fogEnd = 88f;
-            fogColor = Vector3.Lerp(here.DeepShadow.ToVector3(), ahead.DeepShadow.ToVector3(), 0.35f);
-        }
-        else if (mode == UndergroundBackgroundStyle.ParallaxLayers)
-        {
-            fogStart = 36f;
-            fogEnd = 84f;
-            fogColor = Vector3.Lerp(here.DeepShadow.ToVector3(), ahead.DeepShadow.ToVector3(), 0.35f);
-        }
+        Vector3 rawBiome = Vector3.Lerp(here.HazeColor.ToVector3(), ahead.HazeColor.ToVector3(), 0.38f);
+        float biomePeak = MathF.Max(rawBiome.X, MathF.Max(rawBiome.Y, rawBiome.Z));
+        if (biomePeak <= 1e-4f)
+            return;
+        Vector3 hue = rawBiome / biomePeak;
+        Vector3 tinted = Vector3.Lerp(fogColor, hue * baseLum, 0.72f);
+        float tintedPeak = MathF.Max(tinted.X, MathF.Max(tinted.Y, tinted.Z));
+        if (tintedPeak > 1e-4f)
+            fogColor = tinted * (baseLum / tintedPeak);
     }
 
     internal void DrawUndergroundHaze(GraphicsDevice gd, BasicEffect effect, Vector3 eye, int depth)
     {
+        float mistScale = Math.Clamp(CaveLight3D.CaveBrightness * 1.4f, 0f, 1f);
+        if (mistScale <= 0.01f)
+            return;
         EnsureMistTexture(gd);
         int count = 0;
         void AddQuad(Vector3 center, Vector3 right, Vector3 up, Color color)
@@ -838,7 +862,7 @@ internal sealed class BiomeBackground3D : IDisposable
             if (zDist < 9f) continue;
             float distFade = Math.Clamp((zDist - 9f) / 14f, 0f, 1f);
             float baseAlpha = p is 0 or 5 ? 0.62f : p is 1 or 4 ? 0.36f : 0.22f;
-            float alpha = baseAlpha * distFade;
+            float alpha = baseAlpha * distFade * mistScale;
             for (int wx = minX; wx <= maxX; wx += 14)
             {
                 for (int wy = minY; wy <= maxY; wy += 14)
@@ -861,7 +885,7 @@ internal sealed class BiomeBackground3D : IDisposable
             for (int wy = minY; wy <= maxY; wy += 16)
             {
                 var sample = SampleUnderground(wx, wy);
-                Color col = sample.HazeColor * (0.28f * fade);
+                Color col = sample.HazeColor * (0.28f * fade * mistScale);
                 AddQuad(new(wx, -wy, homeZ), Vector3.UnitZ * (depth * 0.42f), Vector3.Up * 14f, col);
             }
         }
@@ -960,7 +984,7 @@ internal sealed class BiomeBackground3D : IDisposable
     private readonly Dictionary<(Texture2D Tex, bool Cutout, bool Blend), List<VertexPositionColorTexture>> _u3Batches = new();
 
     internal void DrawUndergroundParallax(GraphicsDevice gd, BasicEffect effect, AlphaTestEffect alphaEffect,
-        Vector3 eye, int depth, bool diorama)
+        Vector3 eye, int depth, bool diorama, float fogStart, float fogEnd, Vector3 fogColor)
     {
         foreach (var list in _u3Batches.Values)
             list.Clear();
@@ -1057,8 +1081,6 @@ internal sealed class BiomeBackground3D : IDisposable
             }
         }
 
-        // Relaxed biome-tinted backdrop fog so all 3 parallax layers read clearly from HomeZ.
-        var centerBiome = SampleUnderground(eye.X, -eye.Y);
         var prevBlend = gd.BlendState;
         var prevDepth = gd.DepthStencilState;
         var prevRast = gd.RasterizerState;
@@ -1072,9 +1094,9 @@ internal sealed class BiomeBackground3D : IDisposable
             gd.RasterizerState = RasterizerState.CullNone;
             gd.SamplerStates[0] = SamplerState.PointWrap;
             effect.FogEnabled = true;
-            effect.FogStart = 42f;
-            effect.FogEnd = 118f;
-            effect.FogColor = centerBiome.HazeColor.ToVector3() * 0.62f;
+            effect.FogStart = fogStart;
+            effect.FogEnd = fogEnd;
+            effect.FogColor = fogColor;
 
             // Pass 1: Opaque far & mid layers (back-to-front depth tested against cave geometry).
             gd.BlendState = BlendState.Opaque;
@@ -1115,9 +1137,9 @@ internal sealed class BiomeBackground3D : IDisposable
                 alphaEffect.View = effect.View;
                 alphaEffect.Projection = effect.Projection;
                 alphaEffect.FogEnabled = true;
-                alphaEffect.FogStart = 38f;
-                alphaEffect.FogEnd = 104f;
-                alphaEffect.FogColor = effect.FogColor;
+                alphaEffect.FogStart = fogStart;
+                alphaEffect.FogEnd = fogEnd;
+                alphaEffect.FogColor = fogColor;
                 foreach (var ((tex, cutout, blend), list) in _u3Batches)
                 {
                     if (!cutout || list.Count == 0) continue;
@@ -1156,29 +1178,81 @@ internal sealed class BiomeBackground3D : IDisposable
     // SURFACE DIRECTIONS S1 & S2: Spatially Blended Horizon-Anchored Vanilla Art
     // =========================================================================
 
-    private readonly Dictionary<Texture2D, List<VertexPositionColorTexture>> _surfBatches = new();
+    private readonly List<VertexPositionColorTexture>[] _surfKindBatches = InitKindBatches();
+    private const int RingPanels = 96;
+    private readonly Vector3[] _ringPos = new Vector3[RingPanels];
+    private readonly float[] _ringX = new float[RingPanels];
+    private readonly float[] _ringWeights = new float[RingPanels * (int)BiomeKind.Count];
+    private readonly Color[] _ringRidge = new Color[RingPanels];
 
-    // Shared stadium-ring panorama builder: hugs the 96-tile valley rim on +/-Z
-    // and curves around +/-X, anchored to real SurfaceField GroundY (never eye.Y)
-    // and smoothly crossfading adjacent biomes along world X.
+    private static List<VertexPositionColorTexture>[] InitKindBatches()
+    {
+        var arr = new List<VertexPositionColorTexture>[(int)BiomeKind.Count];
+        for (int i = 0; i < arr.Length; i++)
+            arr[i] = new List<VertexPositionColorTexture>(128);
+        return arr;
+    }
+
+    private void SampleSurfaceWeights(float worldX, Span<float> dest, out float groundY, out Color ridge)
+    {
+        dest.Clear();
+        float fc = worldX / SurfaceStride;
+        int c0 = (int)MathF.Floor(fc);
+        float frac = fc - c0;
+        float groundSum = 0f, weightSum = 0f;
+        Vector3 ridgeAcc = Vector3.Zero;
+        // +/- 48 tiles smooth tent kernel: continuous across every biome boundary.
+        for (int dc = -6; dc <= 6; dc++)
+        {
+            float dist = MathF.Abs(dc - frac);
+            float wt = MathF.Max(0f, 1f - dist / 6.5f);
+            if (wt <= 0f) continue;
+            int c = c0 + dc;
+            int slot = ((c % SurfaceSlots) + SurfaceSlots) % SurfaceSlots;
+            BiomeKind k = _surfKey[slot] == c ? _surfKind[slot] : BiomeKind.Forest;
+            int g = _surfKey[slot] == c ? _surfGround[slot] : (int)Main.worldSurface;
+            dest[(int)k] += wt;
+            groundSum += g * wt;
+            weightSum += wt;
+            PaletteOf(k, out _, out _, out Color r);
+            ridgeAcc += r.ToVector3() * wt;
+        }
+        if (weightSum > 1e-5f)
+        {
+            float inv = 1f / weightSum;
+            for (int i = 0; i < dest.Length; i++)
+                dest[i] *= inv;
+            groundY = groundSum * inv;
+            ridge = new Color(ridgeAcc * inv);
+        }
+        else
+        {
+            dest[(int)BiomeKind.Forest] = 1f;
+            groundY = (float)Main.worldSurface;
+            PaletteOf(BiomeKind.Forest, out _, out _, out ridge);
+        }
+    }
+
+    // Shared smooth-ellipse panorama builder anchored to real SurfaceField GroundY (never eye.Y).
+    // Transitions biomes by sinking outgoing trees/mountains behind the hills while keeping them
+    // solid opaque — zero ghost transparency and zero vertical sky cutoff edges.
     internal void DrawSurfaceAnchoredLayers(GraphicsDevice gd, BasicEffect effect, Texture2D white,
         Vector3 eye, float playerX, int depth, Color skyTint, Color haze, bool withRidges)
     {
-        Color mountainTint = Main.dayTime
-            ? Color.Lerp(skyTint, Color.White, 0.72f * Weather3D.Clearness)
-            : skyTint;
+        // Keep warm sunset orange, Blood Moon crimson, rain overcast, and night indigo intact
+        // instead of washing colored skies back to pure white.
+        float warmth = Math.Clamp((skyTint.R - skyTint.B) / 140f, 0f, 1f);
+        float whiteMix = Main.dayTime ? 0.44f * Weather3D.Clearness * (1f - 0.85f * warmth) : 0f;
+        Color mountainTint = Color.Lerp(skyTint, Color.White, whiteMix);
 
         if (withRidges)
         {
-            // S2: 3 crisp vanilla layers rising right behind the stitched 3D foothill ridges
-            // so iconic silhouettes (forest pines, jungle giant trees, crimson eyeball hills) stay prominent.
             DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 0, 270f, 520f, 205f, 0.30f, 0.05f, mountainTint, haze, true, 0f);
             DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 1, 195f, 440f, 145f, 0.16f, 0.10f, mountainTint, haze, false, 2f);
             DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 2, 132f, 365f, 96f, 0.06f, 0.16f, mountainTint, haze, false, 6f);
         }
         else
         {
-            // S1: 3 closer depth-graded vanilla layers on a smooth ellipse anchored to the 3D horizon.
             DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 0, 248f, 500f, 196f, 0.30f, 0.05f, mountainTint, haze, true, 0f);
             DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 1, 162f, 415f, 130f, 0.16f, 0.11f, mountainTint, haze, false, 0f);
             DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 2, 92f, 330f, 84f, 0.06f, 0.17f, mountainTint, haze, false, 0f);
@@ -1190,48 +1264,47 @@ internal sealed class BiomeBackground3D : IDisposable
         float zOut, float xHalf, float height, float mist, float scroll,
         Color mountainTint, Color haze, bool drawSkirt, float ridgeLift)
     {
-        foreach (var list in _surfBatches.Values)
-            list.Clear();
+        const int count = (int)BiomeKind.Count;
+        for (int k = 0; k < count; k++)
+            _surfKindBatches[k].Clear();
 
-        // Smooth valley-hugging ellipse around the 96-tile terrain strip: avoids sharp
-        // straight-wall V-pinching while staying close to the rim on +/-Z and curving smoothly on +/-X.
-        const int panels = 48;
         float zCenter = depth * 0.5f;
         float zRad = depth * 0.5f + zOut;
         float xRad = MathF.Max(zRad + 60f, xHalf);
+        float sinkBase = layerSlot == 2 ? 12f : layerSlot == 1 ? 18f : 26f;
 
-        Vector3 RingPoint(int idx, out float worldX)
+        for (int i = 0; i < RingPanels; i++)
         {
-            float angle = (idx % panels) * MathF.Tau / panels;
-            float rx = MathF.Cos(angle) * xRad;
-            float rz = MathF.Sin(angle) * zRad;
-            worldX = eye.X + rx;
-            var sample = SampleSurface(worldX);
-            // Anchor bottom to the real HorizonLod3D elevation so foothills never float or bob on jump.
-            float sink = layerSlot == 2 ? 12f : layerSlot == 1 ? 18f : 26f;
-            float baseY = -sample.GroundY - sink + ridgeLift;
-            return new Vector3(worldX, baseY, zCenter + rz);
+            float angle = i * MathF.Tau / RingPanels;
+            float wx = eye.X + MathF.Cos(angle) * xRad;
+            float wz = zCenter + MathF.Sin(angle) * zRad;
+            _ringX[i] = wx;
+            Span<float> w = _ringWeights.AsSpan(i * count, count);
+            SampleSurfaceWeights(wx, w, out float gy, out Color ridge);
+            _ringRidge[i] = ridge;
+            _ringPos[i] = new Vector3(wx, -gy - sinkBase + ridgeLift, wz);
         }
 
-        // First draw grounded biome-colored skirt under far layer so no sky peeks under terrain rims.
+        // Grounded biome-colored skirt extends deep below the horizon so looking down from a
+        // sky island or tall tower never exposes an open sky gap beneath the foothills.
         if (drawSkirt)
         {
             int sc = 0;
-            for (int i = 0; i < panels; i++)
+            Vector3 lightTint = Weather3D.LightTint();
+            float dayScale = Main.dayTime ? 1f : 0.45f;
+            Vector3 down = Vector3.Down * 420f;
+            for (int i = 0; i < RingPanels; i++)
             {
-                Vector3 a = RingPoint(i, out float ax);
-                Vector3 b = RingPoint(i + 1, out float bx);
-                var sa = SampleSurface(ax);
-                var sb = SampleSurface(bx);
-                Color ca = Color.Lerp(sa.RidgeColor, haze, 0.35f) * (Main.dayTime ? 1f : 0.45f);
-                Color cb = Color.Lerp(sb.RidgeColor, haze, 0.35f) * (Main.dayTime ? 1f : 0.45f);
+                int j = (i + 1) % RingPanels;
+                Vector3 a = _ringPos[i], b = _ringPos[j];
+                Color ca = Color.Lerp(new Color(_ringRidge[i].ToVector3() * lightTint * dayScale), haze, 0.32f);
+                Color cb = Color.Lerp(new Color(_ringRidge[j].ToVector3() * lightTint * dayScale), haze, 0.32f);
                 ca.A = cb.A = 255;
                 if (sc + 6 > _scratch.Length) Array.Resize(ref _scratch, _scratch.Length * 2);
-                Vector3 down = Vector3.Down * 120f;
-                _scratch[sc++] = new(a + Vector3.Up * 14f, ca, Vector2.Zero);
-                _scratch[sc++] = new(b + Vector3.Up * 14f, cb, Vector2.Zero);
+                _scratch[sc++] = new(a + Vector3.Up * 18f, ca, Vector2.Zero);
+                _scratch[sc++] = new(b + Vector3.Up * 18f, cb, Vector2.Zero);
                 _scratch[sc++] = new(b + down, cb, Vector2.Zero);
-                _scratch[sc++] = new(a + Vector3.Up * 14f, ca, Vector2.Zero);
+                _scratch[sc++] = new(a + Vector3.Up * 18f, ca, Vector2.Zero);
                 _scratch[sc++] = new(b + down, cb, Vector2.Zero);
                 _scratch[sc++] = new(a + down, ca, Vector2.Zero);
             }
@@ -1250,91 +1323,78 @@ internal sealed class BiomeBackground3D : IDisposable
             return layerSlot switch
             {
                 0 => far,
-                1 => mid > 0 ? mid : far,
-                _ => near > 0 ? near : mid
+                1 => mid,
+                _ => near
             };
         }
 
-        void EmitPanel(Texture2D tex, int id, Vector3 a, Vector3 b, float arcStart, float arcEnd, float alphaA, float alphaB)
-        {
-            if (tex == null || (alphaA <= 0.01f && alphaB <= 0.01f))
-                return;
-            int ticks = id switch { 235 => 20, 219 or 220 or 221 or 271 or 272 or 273 => 15, 281 => 5, _ => 0 };
-            int frame = ticks == 0 ? 0 : (int)(Main.GameUpdateCount / ticks % 4);
-            float span = ticks == 0 ? 1f : 0.5f;
-            float uBase = (frame % 2) * span, vBase = (frame / 2) * span;
-            float texWidth = height * (tex.Width / (float)tex.Height);
-            float offset = (playerX * scroll / texWidth) % 1f;
-            if (offset < 0f) offset += 1f;
-            float s0 = offset + arcStart / texWidth;
-            float s1 = offset + arcEnd / texWidth;
-            if (!_surfBatches.TryGetValue(tex, out var list))
-                _surfBatches[tex] = list = new List<VertexPositionColorTexture>(256);
-
-            // Split across atlas cell wraps so even 2x2 animated textures wrap cleanly.
-            for (float x = s0; x < s1;)
-            {
-                float cell = MathF.Floor(x);
-                float next = Math.Min(s1, cell + 1f);
-                float t0 = (x - s0) / MathF.Max(1e-5f, s1 - s0);
-                float t1 = (next - s0) / MathF.Max(1e-5f, s1 - s0);
-                Vector3 p = Vector3.Lerp(a, b, t0);
-                Vector3 q = Vector3.Lerp(a, b, t1);
-                float aa = MathHelper.Lerp(alphaA, alphaB, t0);
-                float ab = MathHelper.Lerp(alphaA, alphaB, t1);
-                float su = uBase + span * (x - cell);
-                float tu = uBase + span * (next - cell);
-                float vTop = vBase + span * 0.005f;
-                float vBot = vBase + span * 0.995f;
-                Color cL = mountainTint * aa;
-                Color cR = mountainTint * ab;
-                list.Add(new(p, cL, new(su, vBot)));
-                list.Add(new(q, cR, new(tu, vBot)));
-                list.Add(new(q + Vector3.Up * height, cR, new(tu, vTop)));
-                list.Add(new(p, cL, new(su, vBot)));
-                list.Add(new(q + Vector3.Up * height, cR, new(tu, vTop)));
-                list.Add(new(p + Vector3.Up * height, cL, new(su, vTop)));
-                x = next;
-            }
-        }
+        // Biome silhouettes remain 100% solid opaque while visible; they transition by sinking
+        // smoothly into the foothills/valley as weight drops, avoiding ghost trees and vertical seams.
+        float sinkDrop = height * (layerSlot == 0 ? 0.85f : 0.92f);
 
         float arc = 0f;
-        for (int i = 0; i < panels; i++)
+        for (int i = 0; i < RingPanels; i++)
         {
-            Vector3 a = RingPoint(i, out float ax);
-            Vector3 b = RingPoint(i + 1, out float bx);
+            int j = (i + 1) % RingPanels;
+            Vector3 a = _ringPos[i], b = _ringPos[j];
             float segLen = Vector2.Distance(new(a.X, a.Z), new(b.X, b.Z));
-            var sa = SampleSurface(ax);
-            var sb = SampleSurface(bx);
+            int offA = i * count, offB = j * count;
 
-            // Collect up to 2 unique biomes present on this segment for seamless crossfade.
-            BiomeKind k0 = sa.Primary;
-            BiomeKind k1 = sa.SecondaryWeight > 0.02f ? sa.Secondary : (sb.Primary != k0 ? sb.Primary : k0);
-
-            float WeightFor(in BiomeSample s, BiomeKind k)
-                => s.Primary == k ? (1f - s.SecondaryWeight) : s.Secondary == k ? s.SecondaryWeight : 0f;
-
-            int id0 = PickId(k0);
-            Texture2D tex0 = LoadBg(id0);
-            float w0a = WeightFor(sa, k0), w0b = WeightFor(sb, k0);
-            if (k1 == k0)
+            for (int k = 0; k < count; k++)
             {
-                EmitPanel(tex0, id0, a, b, arc, arc + segLen, 1f, 1f);
-            }
-            else
-            {
-                int id1 = PickId(k1);
-                Texture2D tex1 = LoadBg(id1);
-                float w1a = WeightFor(sa, k1), w1b = WeightFor(sb, k1);
-                float sumA = w0a + w1a, sumB = w0b + w1b;
-                if (sumA > 1e-4f) { w0a /= sumA; w1a /= sumA; } else { w0a = 1f; w1a = 0f; }
-                if (sumB > 1e-4f) { w0b /= sumB; w1b /= sumB; } else { w0b = 1f; w1b = 0f; }
-                if (tex0 == tex1)
-                    EmitPanel(tex0, id0, a, b, arc, arc + segLen, 1f, 1f);
-                else
+                float wa = _ringWeights[offA + k];
+                float wb = _ringWeights[offB + k];
+                if (wa <= 0.005f && wb <= 0.005f)
+                    continue;
+                int id = PickId((BiomeKind)k);
+                if (id <= 0)
+                    continue;
+                Texture2D tex = LoadBg(id);
+                if (tex == null)
+                    continue;
+
+                int ticks = id switch { 235 => 20, 219 or 220 or 221 or 271 or 272 or 273 => 15, 281 => 5, _ => 0 };
+                int frame = ticks == 0 ? 0 : (int)(Main.GameUpdateCount / ticks % 4);
+                float span = ticks == 0 ? 1f : 0.5f;
+                float uBase = (frame % 2) * span, vBase = (frame / 2) * span;
+                float texWidth = height * (tex.Width / (float)tex.Height);
+                float offset = (playerX * scroll / texWidth) % 1f;
+                if (offset < 0f) offset += 1f;
+                float s0 = offset + arc / texWidth;
+                float s1 = offset + (arc + segLen) / texWidth;
+
+                float riseA = MathF.Pow(Math.Clamp((wa - 0.02f) / 0.58f, 0f, 1f), 0.72f);
+                float riseB = MathF.Pow(Math.Clamp((wb - 0.02f) / 0.58f, 0f, 1f), 0.72f);
+                // Keep trees/peaks fully opaque while risen; taper alpha only when sunk behind the skirt.
+                float alphaA = Math.Clamp((wa - 0.005f) / 0.11f, 0f, 1f);
+                float alphaB = Math.Clamp((wb - 0.005f) / 0.11f, 0f, 1f);
+                Vector3 paBase = a + Vector3.Down * ((1f - riseA) * sinkDrop);
+                Vector3 pbBase = b + Vector3.Down * ((1f - riseB) * sinkDrop);
+
+                var list = _surfKindBatches[k];
+                for (float x = s0; x < s1;)
                 {
-                    EmitPanel(tex0, id0, a, b, arc, arc + segLen, w0a, w0b);
-                    EmitPanel(tex1, id1, a, b, arc, arc + segLen, w1a, w1b);
+                    float cell = MathF.Floor(x);
+                    float next = Math.Min(s1, cell + 1f);
+                    float t0 = (x - s0) / MathF.Max(1e-5f, s1 - s0);
+                    float t1 = (next - s0) / MathF.Max(1e-5f, s1 - s0);
+                    Vector3 p = Vector3.Lerp(paBase, pbBase, t0);
+                    Vector3 q = Vector3.Lerp(paBase, pbBase, t1);
+                    float aa = MathHelper.Lerp(alphaA, alphaB, t0);
+                    float ab = MathHelper.Lerp(alphaA, alphaB, t1);
+                    float su = uBase + span * (x - cell);
+                    float tu = uBase + span * (next - cell);
+                    float vTop = vBase + span * 0.005f;
+                    float vBot = vBase + span * 0.995f;
+                    Color cL = mountainTint * aa;
+                    Color cR = mountainTint * ab;
+                    list.Add(new(p, cL, new(su, vBot)));
+                    list.Add(new(q, cR, new(tu, vBot)));
+                    list.Add(new(q + Vector3.Up * height, cR, new(tu, vTop)));
+                    list.Add(new(p, cL, new(su, vBot)));
+                    list.Add(new(q + Vector3.Up * height, cR, new(tu, vTop)));
+                    list.Add(new(p + Vector3.Up * height, cL, new(su, vTop)));
+                    x = next;
                 }
             }
             arc += segLen;
@@ -1345,9 +1405,14 @@ internal sealed class BiomeBackground3D : IDisposable
         effect.FogStart = -mist * fogRange;
         effect.FogEnd = effect.FogStart + fogRange;
         effect.FogEnabled = true;
-        foreach (var (tex, list) in _surfBatches)
+        // Deterministic draw order by BiomeKind (no Dictionary hash order flickering).
+        for (int k = 0; k < count; k++)
         {
+            var list = _surfKindBatches[k];
             if (list.Count == 0) continue;
+            int id = PickId((BiomeKind)k);
+            Texture2D tex = LoadBg(id);
+            if (tex == null) continue;
             CopyToScratch(list);
             effect.Texture = tex;
             foreach (var pass in effect.CurrentTechnique.Passes)
@@ -1430,12 +1495,13 @@ internal sealed class BiomeBackground3D : IDisposable
         const int xStep = 16;
         const int halfSpan = 576;
         int cols = (halfSpan * 2) / xStep + 1;
-        int needed = 2 * (cols - 1) * (rings.Length - 1) * 6;
+        int needed = 2 * (cols - 1) * (rings.Length - 1) * 6 + 2 * (cols - 1) * 6;
         if (_ridgeVerts.Length < needed)
             _ridgeVerts = new VertexPositionColorTexture[needed];
 
         int minX = Math.Max(0, centerX - halfSpan);
         int maxX = Math.Min(Main.maxTilesX - 1, centerX + halfSpan);
+        LandShape shape = Relief3D.Shape;
 
         for (int side = 0; side < 2; side++)
         {
@@ -1449,8 +1515,14 @@ internal sealed class BiomeBackground3D : IDisposable
                 float dz = rings[rIdx];
                 var sample = SampleSurface(wx);
                 float groundY = sample.GroundY;
-                float rimRaise = World3D.ValleyRimRaise(depth, wx, edgeZ);
                 float t = rIdx == 0 ? 0f : MathF.Pow(dz / rings[^1], 0.82f);
+                bool ocean = sample.Primary == BiomeKind.Ocean && sample.SecondaryWeight < 0.5f;
+                // Match HorizonGeometry3D.Height at the valley rim (including Relief3D round hills).
+                int reliefRow = !ocean && shape != LandShape.Stretched ? Relief3D.GroundRow(wx, edgeZ, depth) : -1;
+                float rimGround = reliefRow >= 0
+                    ? reliefRow
+                    : groundY - (ocean ? World3D.OceanDeltaValue(wx, edgeZ, depth / 2) : World3D.ValleyRimRaise(depth, wx, edgeZ));
+                float anchorGround = MathHelper.Lerp(rimGround, groundY, Math.Min(1f, rIdx * 0.5f));
                 float rise = 0f;
                 if (rIdx > 0)
                 {
@@ -1459,11 +1531,9 @@ internal sealed class BiomeBackground3D : IDisposable
                         ? MathHelper.Lerp(rA, BiomeRidgeProfile(sample.Secondary, wx, dz * dir + baseZ, t), sample.SecondaryWeight)
                         : rA;
                 }
-                float y = -(groundY - rimRaise) + rise;
-                // Subtle darkening into deeper foothill ridges + biome color fidelity.
+                float y = -anchorGround + rise;
                 float bandShade = 0.94f - 0.14f * t;
                 Vector3 rgb = sample.RidgeColor.ToVector3() * bandShade;
-                // Snow caps on tall alpine peaks in snow biome.
                 if (sample.Primary == BiomeKind.Snow && rise > 20f)
                     rgb = Vector3.Lerp(rgb, new Vector3(0.92f, 0.96f, 1f), Math.Clamp((rise - 20f) / 18f, 0f, 0.55f));
                 col = new Color(Math.Clamp(rgb.X, 0f, 1f), Math.Clamp(rgb.Y, 0f, 1f), Math.Clamp(rgb.Z, 0f, 1f));
@@ -1495,6 +1565,18 @@ internal sealed class BiomeBackground3D : IDisposable
                     _ridgeVerts[_ridgeVertCount++] = new(p00, t00, Vector2.Zero);
                     _ridgeVerts[_ridgeVertCount++] = new(p11, t11, Vector2.Zero);
                     _ridgeVerts[_ridgeVertCount++] = new(p01, t01, Vector2.Zero);
+                    // Deep outer drop wall so looking down from a sky island or tower never shows a floating edge.
+                    if (r == rings.Length - 2)
+                    {
+                        Vector3 drop = Vector3.Down * 280f;
+                        Color d0 = new(t01.ToVector3() * 0.68f), d1 = new(t11.ToVector3() * 0.68f);
+                        _ridgeVerts[_ridgeVertCount++] = new(p01, t01, Vector2.Zero);
+                        _ridgeVerts[_ridgeVertCount++] = new(p11, t11, Vector2.Zero);
+                        _ridgeVerts[_ridgeVertCount++] = new(p11 + drop, d1, Vector2.Zero);
+                        _ridgeVerts[_ridgeVertCount++] = new(p01, t01, Vector2.Zero);
+                        _ridgeVerts[_ridgeVertCount++] = new(p11 + drop, d1, Vector2.Zero);
+                        _ridgeVerts[_ridgeVertCount++] = new(p01 + drop, d0, Vector2.Zero);
+                    }
                 }
             }
         }

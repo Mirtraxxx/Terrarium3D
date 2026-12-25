@@ -247,7 +247,7 @@ Configs: {
 		}
 
 		TerracedBiomeRidges: {
-			Label: S2: 3D Biome Ridges + Vanilla Canopy
+			Label: 3D Biome Ridges + Vanilla Canopy (default)
 			Tooltip: 3D terraced foothills extending from the valley rim, backed by spatially blended vanilla biome art.
 		}
 	}
@@ -261,8 +261,8 @@ Configs: {
 		}
 
 		ReliefRock: {
-			Label: U1: Sculpted Biome Relief Rock
-			Tooltip: Caves end in sculpted 3D faceted biome rock strata instead of a flat wallpaper.
+			Label: Sculpted Biome Relief Rock (default)
+			Tooltip: Caves end in sculpted 3D biome rock strata pushed behind the outer glass.
 		}
 
 		BiomeHaze: {

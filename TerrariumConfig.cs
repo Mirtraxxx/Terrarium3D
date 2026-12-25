@@ -51,11 +51,11 @@ public class TerrariumConfig : ModConfig
     [DefaultValue(true)]
     public bool AllowSprint { get; set; } = true;
 
-    [DefaultValue(BackgroundStyle.CurvedHorizonMist)]
-    public BackgroundStyle BackgroundMode { get; set; } = BackgroundStyle.CurvedHorizonMist;
+    [DefaultValue(BackgroundStyle.TerracedBiomeRidges)]
+    public BackgroundStyle BackgroundMode { get; set; } = BackgroundStyle.TerracedBiomeRidges;
 
-    [DefaultValue(UndergroundBackgroundStyle.Today)]
-    public UndergroundBackgroundStyle UndergroundBackgroundMode { get; set; } = UndergroundBackgroundStyle.Today;
+    [DefaultValue(UndergroundBackgroundStyle.ReliefRock)]
+    public UndergroundBackgroundStyle UndergroundBackgroundMode { get; set; } = UndergroundBackgroundStyle.ReliefRock;
 
     [DefaultValue(GrassStyle.Skin)]
     public GrassStyle GrassStyle { get; set; } = GrassStyle.Skin;

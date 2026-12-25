@@ -314,10 +314,10 @@ namespace Terrarium3D
         private Texture2D _glassTexture;
         internal readonly GrassTop3D GrassTops = new();
         internal Func<GrassStyle> WantedGrass = () => TerrariumConfig.Instance?.GrassStyle ?? GrassStyle.Skin;
-        internal Func<BackgroundStyle> WantedSurfaceBackground = () => TerrariumConfig.Instance?.BackgroundMode ?? BackgroundStyle.CurvedHorizonMist;
-        internal Func<UndergroundBackgroundStyle> WantedUndergroundBackground = () => TerrariumConfig.Instance?.UndergroundBackgroundMode ?? UndergroundBackgroundStyle.Today;
+        internal Func<BackgroundStyle> WantedSurfaceBackground = () => TerrariumConfig.Instance?.BackgroundMode ?? BackgroundStyle.TerracedBiomeRidges;
+        internal Func<UndergroundBackgroundStyle> WantedUndergroundBackground = () => TerrariumConfig.Instance?.UndergroundBackgroundMode ?? UndergroundBackgroundStyle.ReliefRock;
         internal readonly BiomeBackground3D BiomeBackground = new();
-        private UndergroundBackgroundStyle _lastUndergroundBg = UndergroundBackgroundStyle.Today;
+        private UndergroundBackgroundStyle _lastUndergroundBg = UndergroundBackgroundStyle.ReliefRock;
         private readonly HashSet<(Chunk Chunk, ushort Type, byte Paint)> _awaitingPaint = new();
         private Texture2D _biomeBg;
         private VertexPositionColorTexture[] _skyDomeVerts;
@@ -484,7 +484,7 @@ namespace Terrarium3D
                 }
                 else
                 {
-                    BiomeBackground.DrawUndergroundParallax(gd, _effect, _propEffect, eye, depth, diorama);
+                    BiomeBackground.DrawUndergroundParallax(gd, _effect, _propEffect, eye, depth, diorama, fogStart, fogEnd, fogVec);
                 }
                 gd.SamplerStates[0] = SamplerState.PointClamp;
                 gd.RasterizerState = RasterizerState.CullCounterClockwise;
@@ -1284,7 +1284,7 @@ namespace Terrarium3D
                 if (chunk.ChunkX < minChunkX - 1 || chunk.ChunkX > maxChunkX + 1
                     || chunk.YBand < minBand || chunk.YBand > maxBand)
                     _work.Add(chunk);
-                else if (relit || reshaped || sunChanged && !chunk.Core.IsEmpty && chunk.Core.Top <= Main.worldSurface + SunReach)
+                else if (!chunk.Core.IsEmpty && (relit || reshaped || sunChanged && chunk.Core.Top <= Main.worldSurface + SunReach))
                 {
                     chunk.NeedsMesh = true;
                     if (reshaped)
@@ -1985,11 +1985,12 @@ namespace Terrarium3D
             bool overridden = _overrideColumns.Contains((tx, ty));
             bool flatBiome = chunk.UndergroundBg is UndergroundBackgroundStyle.Today or UndergroundBackgroundStyle.BiomeHaze;
             bool biome = flatBiome && biomeBg is { IsDisposed: false, Width: > 0, Height: > 0 } && ty >= (int)Main.worldSurface;
+            bool reliefLit = chunk.UndergroundBg == UndergroundBackgroundStyle.ReliefRock && ty >= chunk.SurfaceY;
             chunk.HomeCell[tile] = t.HasTile ? t.TileType + 1 : 0;
             chunk.HomeFrameY[tile] = t.TileFrameY;
             chunk.Paint[tile] = t.HasTile && t.TileColor != 0 && GrassTop3D.IsGrass(t.TileType)
                 ? PaintedGrass(chunk.Owner, t.TileType, t.TileColor) : default;
-            if (!t.HasTile && t.WallType == WallID.None && !overridden && !biome
+            if (!t.HasTile && t.WallType == WallID.None && !overridden && !biome && !reliefLit
                 && grid.AsSpan(tile * depth, depth).IndexOfAnyExcept((ushort)0) < 0)
                 return; // open sky
 

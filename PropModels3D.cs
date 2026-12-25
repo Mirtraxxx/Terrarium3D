@@ -22,6 +22,7 @@ namespace Terrarium3D
             public readonly Color[] Pixels;
             public readonly Dictionary<int, PotFrame> Pots = new();
             public readonly Dictionary<int, ChestFrame> Chests = new();
+            public readonly Dictionary<int, DoorFrame> Doors = new();
 
             public SheetData(int width, int height, Color[] pixels)
             {
@@ -100,6 +101,17 @@ namespace Terrarium3D
             public int LockY0, LockY1;
             public int BackSampleX1; // outer plank+strap sample [BaseX0..BackSampleX1] without center lock
             public bool HasLock;
+        }
+
+        private sealed class DoorFrame
+        {
+            public int Fx, Fy;
+            public int MinX, MaxX, MinY, MaxY;
+            public bool HingeAtMaxX;
+            public Vector2 EdgeUv;
+            public Vector2 DarkUv;
+            public Vector2 KnobUv;
+            public Vector2 TrimUv;
         }
 
         // Convert logical sprite pixel coordinates inside a 32x32 (2x2 tile) frame
@@ -1025,6 +1037,361 @@ namespace Terrarium3D
                 root + new Vector3(x0, y1, z1), root + new Vector3(x0, y0, z1), sideUv, light, cell, 0.70f);
             EmitSolidQuad(bucket, root + new Vector3(x1, y0, z0), root + new Vector3(x1, y0, z1),
                 root + new Vector3(x1, y1, z1), root + new Vector3(x1, y1, z0), sideUv, light, cell, 0.74f);
+        }
+
+        // ---- Doors (ClosedDoor / OpenDoor rendered from Tiles_11 face-on art) ----
+
+        // Logical coordinates inside a 2x3 tile OpenDoor frame (32x48 px, 2px padding at rx=16, ry=16, ry=32).
+        private static (int Sx, int Sy) DoorPx(int fx, int fy, int rx, int ry)
+            => (fx + (rx >= 16 ? 2 : 0) + rx, fy + (ry / 16) * 2 + ry);
+
+        private static DoorFrame AnalyzeDoor(SheetData sheet, int fx, int fy)
+        {
+            if (fx < 0 || fy < 0 || fx + 34 > sheet.Width || fy + 52 > sheet.Height)
+                return null;
+
+            int minX = 32, maxX = -1, minY = 48, maxY = -1;
+            int darkestSum = int.MaxValue;
+            int darkSx = fx, darkSy = fy;
+            int edgeCountL = 0, edgeCountR = 0;
+
+            for (int ry = 0; ry < 48; ry++)
+            {
+                for (int rx = 0; rx < 32; rx++)
+                {
+                    var (sx, sy) = DoorPx(fx, fy, rx, ry);
+                    Color c = sheet.At(sx, sy);
+                    if (c.A > 128)
+                    {
+                        if (rx < minX) minX = rx;
+                        if (rx > maxX) maxX = rx;
+                        if (ry < minY) minY = ry;
+                        if (ry > maxY) maxY = ry;
+                        int sum = c.R + c.G + c.B;
+                        if (sum < darkestSum)
+                        {
+                            darkestSum = sum;
+                            darkSx = sx;
+                            darkSy = sy;
+                        }
+                    }
+                }
+            }
+
+            if (maxX <= minX || maxY <= minY)
+                return null;
+
+            // In Tiles_11 facing-right columns (0..1), the solid edge touching the frame has more opaque pixels.
+            for (int ry = minY; ry <= maxY; ry++)
+            {
+                var (lsx, lsy) = DoorPx(fx, fy, minX, ry);
+                var (rsx, rsy) = DoorPx(fx, fy, maxX, ry);
+                if (sheet.Solid(lsx, lsy)) edgeCountL++;
+                if (sheet.Solid(rsx, rsy)) edgeCountR++;
+            }
+            bool hingeAtMaxX = edgeCountR >= edgeCountL;
+
+            // Sample edge color from an interior border pixel (skip 1px dark outline when possible).
+            int edgeRx = hingeAtMaxX ? Math.Max(minX, maxX - 1) : Math.Min(maxX, minX + 1);
+            int edgeSx = fx + (edgeRx >= 16 ? 2 : 0) + edgeRx;
+            int edgeSy = fy + (20 / 16) * 2 + 20;
+            int bestEdgeSum = -1;
+            for (int ry = minY + 4; ry <= maxY - 4; ry += 2)
+            {
+                var (sx, sy) = DoorPx(fx, fy, edgeRx, ry);
+                Color c = sheet.At(sx, sy);
+                if (c.A > 128)
+                {
+                    int sum = c.R + c.G + c.B;
+                    if (sum > bestEdgeSum && sum < 660) { bestEdgeSum = sum; edgeSx = sx; edgeSy = sy; }
+                }
+            }
+
+            // Sample brightest pixel near the latch middle height for the 3D knob.
+            int knobX0 = hingeAtMaxX ? minX : Math.Max(minX, maxX - 6);
+            int knobX1 = hingeAtMaxX ? Math.Min(maxX, minX + 6) : maxX;
+            int knobSx = edgeSx, knobSy = edgeSy;
+            int bestKnobSum = -1;
+            for (int ry = Math.Max(minY + 14, 18); ry <= Math.Min(maxY - 14, 30); ry++)
+                for (int rx = knobX0; rx <= knobX1; rx++)
+                {
+                    var (sx, sy) = DoorPx(fx, fy, rx, ry);
+                    Color c = sheet.At(sx, sy);
+                    if (c.A > 128)
+                    {
+                        int sum = c.R + c.G + c.B;
+                        if (sum > bestKnobSum) { bestKnobSum = sum; knobSx = sx; knobSy = sy; }
+                    }
+                }
+
+            // Sample a trim/frame pixel from the top rail (row minY+1..minY+3).
+            int trimSx = edgeSx, trimSy = edgeSy;
+            int bestTrimSum = -1;
+            for (int rx = minX + 2; rx <= maxX - 2; rx++)
+                for (int ry = minY + 1; ry <= Math.Min(maxY, minY + 3); ry++)
+                {
+                    var (sx, sy) = DoorPx(fx, fy, rx, ry);
+                    Color c = sheet.At(sx, sy);
+                    if (c.A > 128)
+                    {
+                        int sum = c.R + c.G + c.B;
+                        if (sum > bestTrimSum && sum < 600) { bestTrimSum = sum; trimSx = sx; trimSy = sy; }
+                    }
+                }
+
+            float invW = 1f / sheet.Width, invH = 1f / sheet.Height;
+            return new DoorFrame
+            {
+                Fx = fx,
+                Fy = fy,
+                MinX = minX,
+                MaxX = maxX,
+                MinY = minY,
+                MaxY = maxY,
+                HingeAtMaxX = hingeAtMaxX,
+                EdgeUv = new Vector2((edgeSx + 0.5f) * invW, (edgeSy + 0.5f) * invH),
+                DarkUv = new Vector2((darkSx + 0.5f) * invW, (darkSy + 0.5f) * invH),
+                KnobUv = new Vector2((knobSx + 0.5f) * invW, (knobSy + 0.5f) * invH),
+                TrimUv = new Vector2((trimSx + 0.5f) * invW, (trimSy + 0.5f) * invH)
+            };
+        }
+
+        // Emits a closed or open door using Tiles_11 face-on sprite art on both faces.
+        // Emitted to Layer.Prop so doors with transparent windows/bars cut out cleanly.
+        public bool EmitDoor(Renderer3D.ChunkMesh.BucketData bucket, Texture2D openDoorTex,
+            Vector3 root, bool open, int frameX, int style, Vector3 light,
+            uint centerCell, uint leftCell, uint rightCell, float widthZ)
+        {
+            SheetData sheet = GetSheet(openDoorTex);
+            if (sheet == null)
+                return false;
+
+            // Vanilla wraps styles >= 36 into columns +72 px on Tiles_11.
+            int colGroup = style / 36;
+            int rowStyle = style % 36;
+            int fx = colGroup * 72;
+            int fy = rowStyle * 54;
+            int key = (fx << 16) | fy;
+            if (!sheet.Doors.TryGetValue(key, out DoorFrame frame))
+            {
+                frame = AnalyzeDoor(sheet, fx, fy);
+                sheet.Doors[key] = frame;
+            }
+            if (frame == null)
+                return false;
+
+            float invW = 1f / sheet.Width;
+            float invH = 1f / sheet.Height;
+
+            float jamb = widthZ > 1.5f ? 0.22f : 0.12f;
+            float span = widthZ <= 1.5f ? (open ? 0.85f : 0.8f) : (open ? widthZ - 0.6f : widthZ - 0.4f);
+            float thickness = open ? 0.22f : 0.24f;
+            float swing = frameX >= 36 ? -1f : 1f;
+            float doorH = 2.78f;
+
+            // Transform local door coords (along hinge->latch, y up, normal perpendicular to face) to world.
+            Vector3 ToWorld(float along, float y, float normal) => open
+                ? root + new Vector3(swing * along, y, jamb + normal)
+                : root + new Vector3(normal, y, jamb + along);
+
+            void SolidBox(float alongC, float y0, float normalC, float wAlong, float h, float wNormal,
+                Vector2 uv, float baseShade, uint cell)
+            {
+                float a0 = alongC - wAlong * 0.5f, a1 = alongC + wAlong * 0.5f;
+                float n0 = normalC - wNormal * 0.5f, n1 = normalC + wNormal * 0.5f;
+                float y1 = y0 + h;
+                Vector3 p000 = ToWorld(a0, y0, n0), p100 = ToWorld(a1, y0, n0);
+                Vector3 p010 = ToWorld(a0, y1, n0), p110 = ToWorld(a1, y1, n0);
+                Vector3 p001 = ToWorld(a0, y0, n1), p101 = ToWorld(a1, y0, n1);
+                Vector3 p011 = ToWorld(a0, y1, n1), p111 = ToWorld(a1, y1, n1);
+                EmitSolidQuad(bucket, p010, p110, p111, p011, uv, light, cell, baseShade * 1.0f);
+                EmitSolidQuad(bucket, p001, p101, p100, p000, uv, light, cell, baseShade * 0.50f);
+                EmitSolidQuad(bucket, p000, p100, p110, p010, uv, light, cell, baseShade * 0.72f);
+                EmitSolidQuad(bucket, p001, p011, p111, p101, uv, light, cell, baseShade * 0.84f);
+                EmitSolidQuad(bucket, p000, p010, p011, p001, uv, light, cell, baseShade * 0.68f);
+                EmitSolidQuad(bucket, p100, p101, p111, p110, uv, light, cell, baseShade * 0.76f);
+            }
+
+            void RawBox(float x, float y0, float dz, float w, float h, float d, Vector2 uv, float baseShade, uint cell)
+            {
+                float x0 = root.X + x - w * 0.5f, x1 = root.X + x + w * 0.5f;
+                float z0 = root.Z + dz - d * 0.5f, z1 = root.Z + dz + d * 0.5f;
+                float wy0 = root.Y + y0, wy1 = wy0 + h;
+                Vector3 a = new(x0, wy0, z0), b = new(x1, wy0, z0), c = new(x1, wy0, z1), dd = new(x0, wy0, z1);
+                Vector3 up = new(0f, h, 0f);
+                EmitSolidQuad(bucket, a + up, b + up, c + up, dd + up, uv, light, cell, baseShade * 1.0f);
+                EmitSolidQuad(bucket, dd, c, b, a, uv, light, cell, baseShade * 0.48f);
+                EmitSolidQuad(bucket, a, b, b + up, a + up, uv, light, cell, baseShade * 0.88f);
+                EmitSolidQuad(bucket, dd, dd + up, c + up, c, uv, light, cell, baseShade * 0.81f);
+                EmitSolidQuad(bucket, a, a + up, dd + up, dd, uv, light, cell, baseShade * 0.68f);
+                EmitSolidQuad(bucket, b, c, c + up, b + up, uv, light, cell, baseShade * 0.74f);
+            }
+
+            // Frame jamb posts and header lintel textured from the door's own darkened trim.
+            RawBox(0f, 0f, jamb * 0.5f, 0.48f, doorH, jamb, frame.TrimUv, 0.64f, centerCell);
+            RawBox(0f, 0f, widthZ - jamb * 0.5f, 0.48f, doorH, jamb, frame.TrimUv, 0.64f, centerCell);
+            RawBox(0f, doorH, widthZ * 0.5f, 0.48f, 0.22f, widthZ, frame.TrimUv, 0.64f, centerCell);
+
+            // Leaf front & back faces carrying the full Tiles_11 sprite art, split cleanly at 16px seams.
+            float rW = frame.MaxX - frame.MinX + 1f;
+            float rH = frame.MaxY - frame.MinY + 1f;
+            float halfT = thickness * 0.5f;
+
+            for (int side = -1; side <= 1; side += 2)
+            {
+                uint sideCell = side < 0 ? leftCell : rightCell;
+                float shade = open
+                    ? (side < 0 ? 0.88f : 0.81f)
+                    : (side < 0 ? 0.70f : 0.76f);
+                Color vc = new(light * shade);
+                Color sc = new(shade, shade, shade);
+                float normal = side * halfT;
+
+                for (int sy0 = frame.MinY; sy0 <= frame.MaxY;)
+                {
+                    int rowEnd = (sy0 / 16) * 16 + 15;
+                    int sy1 = Math.Min(frame.MaxY, rowEnd);
+                    float yTop = doorH * (1f - (sy0 - frame.MinY) / rH);
+                    float yBot = doorH * (1f - (sy1 + 1 - frame.MinY) / rH);
+                    int yPad = (sy0 / 16) * 2;
+                    float vTop = (frame.Fy + yPad + sy0 + 0.1f) * invH;
+                    float vBot = (frame.Fy + yPad + sy1 + 0.9f) * invH;
+
+                    for (int sx0 = frame.MinX; sx0 <= frame.MaxX;)
+                    {
+                        int colEnd = (sx0 / 16) * 16 + 15;
+                        int sx1 = Math.Min(frame.MaxX, colEnd);
+                        int xPad = sx0 >= 16 ? 2 : 0;
+                        float uLeft = (frame.Fx + xPad + sx0 + 0.1f) * invW;
+                        float uRight = (frame.Fx + xPad + sx1 + 0.9f) * invW;
+
+                        // Keep hinge pixel edge pinned at along=0 and latch/knob edge at along=span.
+                        float a0, a1, uA, uB;
+                        if (frame.HingeAtMaxX)
+                        {
+                            a0 = span * ((frame.MaxX - sx1) / rW);
+                            a1 = span * ((frame.MaxX + 1 - sx0) / rW);
+                            uA = uRight;
+                            uB = uLeft;
+                        }
+                        else
+                        {
+                            a0 = span * ((sx0 - frame.MinX) / rW);
+                            a1 = span * ((sx1 + 1 - frame.MinX) / rW);
+                            uA = uLeft;
+                            uB = uRight;
+                        }
+
+                        Vector3 p0 = ToWorld(a0, yBot, normal);
+                        Vector3 p1 = ToWorld(a1, yBot, normal);
+                        Vector3 p2 = ToWorld(a1, yTop, normal);
+                        Vector3 p3 = ToWorld(a0, yTop, normal);
+                        bucket.Faces.Add(new(p0, vc, new(uA, vBot)));
+                        bucket.Faces.Add(new(p1, vc, new(uB, vBot)));
+                        bucket.Faces.Add(new(p2, vc, new(uB, vTop)));
+                        bucket.Faces.Add(new(p0, vc, new(uA, vBot)));
+                        bucket.Faces.Add(new(p2, vc, new(uB, vTop)));
+                        bucket.Faces.Add(new(p3, vc, new(uA, vTop)));
+                        bucket.AddQuadMeta(sc, sc, sc, sc, sideCell);
+
+                        sx0 = sx1 + 1;
+                    }
+                    sy0 = sy1 + 1;
+                }
+
+                // 3D metal hinges along hinge edge (along near 0).
+                float hingeNormal = normal + side * 0.025f;
+                for (int hi = 0; hi < 3; hi++)
+                {
+                    float hy = hi == 0 ? 0.38f : hi == 1 ? 1.28f : 2.18f;
+                    SolidBox(0.10f, hy, hingeNormal, 0.16f, 0.18f, 0.05f, frame.DarkUv, 0.72f, sideCell);
+                }
+
+                // 3D knob near latch edge (kept compact inside the cell).
+                float knobAlong = MathF.Max(0.25f, span - 0.30f);
+                SolidBox(knobAlong, 1.25f, normal + side * 0.04f, 0.12f, 0.12f, 0.08f, frame.DarkUv, 0.78f, sideCell);
+                SolidBox(knobAlong, 1.22f, normal + side * 0.11f, 0.16f, 0.16f, 0.09f, frame.KnobUv, 1.0f, sideCell);
+            }
+
+            // Narrow leaf edges (top, bottom, hinge, latch) giving real slab thickness.
+            EmitSolidQuad(bucket, ToWorld(0f, 0f, -halfT), ToWorld(0f, doorH, -halfT),
+                ToWorld(0f, doorH, halfT), ToWorld(0f, 0f, halfT), frame.EdgeUv, light, centerCell, 0.66f);
+            EmitSolidQuad(bucket, ToWorld(span, 0f, -halfT), ToWorld(span, 0f, halfT),
+                ToWorld(span, doorH, halfT), ToWorld(span, doorH, -halfT), frame.EdgeUv, light, centerCell, 0.72f);
+            EmitSolidQuad(bucket, ToWorld(0f, doorH, -halfT), ToWorld(span, doorH, -halfT),
+                ToWorld(span, doorH, halfT), ToWorld(0f, doorH, halfT), frame.EdgeUv, light, centerCell, 0.94f);
+            EmitSolidQuad(bucket, ToWorld(0f, 0f, halfT), ToWorld(span, 0f, halfT),
+                ToWorld(span, 0f, -halfT), ToWorld(0f, 0f, -halfT), frame.EdgeUv, light, centerCell, 0.48f);
+
+            return true;
+        }
+
+        // Tall gates (1x5 tiles, Tiles_388 closed / Tiles_389 open).
+        public bool EmitTallGate(Renderer3D.ChunkMesh.BucketData bucket, Texture2D gateTex,
+            Vector3 root, bool open, Vector3 light, uint centerCell, float widthZ)
+        {
+            SheetData sheet = GetSheet(gateTex);
+            if (sheet == null || sheet.Width < 16 || sheet.Height < 88)
+                return false;
+
+            float invW = 1f / sheet.Width;
+            float invH = 1f / sheet.Height;
+            float jamb = widthZ > 1.5f ? 0.22f : 0.12f;
+            float span = widthZ - jamb * 2f;
+            float gateH = 5.0f;
+            float halfT = 0.10f;
+            Vector2 trimUv = new(3.5f * invW, 6.5f * invH);
+
+            // Side rails spanning the 5-tile doorway height.
+            for (int end = 0; end < 2; end++)
+            {
+                float z0 = end == 0 ? 0f : widthZ - jamb;
+                float z1 = z0 + jamb;
+                EmitSolidQuad(bucket, root + new Vector3(-0.20f, 0f, z0), root + new Vector3(0.20f, 0f, z0),
+                    root + new Vector3(0.20f, gateH, z0), root + new Vector3(-0.20f, gateH, z0), trimUv, light, centerCell, 0.72f);
+                EmitSolidQuad(bucket, root + new Vector3(-0.20f, 0f, z1), root + new Vector3(-0.20f, gateH, z1),
+                    root + new Vector3(0.20f, gateH, z1), root + new Vector3(0.20f, 0f, z1), trimUv, light, centerCell, 0.72f);
+                EmitSolidQuad(bucket, root + new Vector3(-0.20f, 0f, z0), root + new Vector3(-0.20f, 0f, z1),
+                    root + new Vector3(-0.20f, gateH, z1), root + new Vector3(-0.20f, gateH, z0), trimUv, light, centerCell, 0.64f);
+                EmitSolidQuad(bucket, root + new Vector3(0.20f, 0f, z0), root + new Vector3(0.20f, gateH, z0),
+                    root + new Vector3(0.20f, gateH, z1), root + new Vector3(0.20f, 0f, z1), trimUv, light, centerCell, 0.68f);
+            }
+
+            // Open tall gate retracts to the top tile; closed spans the full doorway.
+            float yLow = open ? gateH - 1.1f : 0f;
+            float yHigh = gateH;
+            int rows = open ? 1 : 5;
+            float rowH = (yHigh - yLow) / rows;
+            float u0 = 2.1f * invW, u1 = 13.9f * invW;
+            if (open) { u0 = 0.1f * invW; u1 = 15.9f * invW; }
+
+            for (int r = 0; r < rows; r++)
+            {
+                int sy0 = r * 18;
+                int sy1 = sy0 + 15;
+                if (sy1 >= sheet.Height) break;
+                float ryTop = yHigh - r * rowH;
+                float ryBot = ryTop - rowH;
+                float vTop = (sy0 + 0.1f) * invH;
+                float vBot = (sy1 + 0.9f) * invH;
+
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    float nx = side * halfT;
+                    float shade = side < 0 ? 0.70f : 0.78f;
+                    Color vc = new(light * shade);
+                    Color sc = new(shade, shade, shade);
+                    bucket.Faces.Add(new(root + new Vector3(nx, ryBot, jamb), vc, new(u0, vBot)));
+                    bucket.Faces.Add(new(root + new Vector3(nx, ryBot, jamb + span), vc, new(u1, vBot)));
+                    bucket.Faces.Add(new(root + new Vector3(nx, ryTop, jamb + span), vc, new(u1, vTop)));
+                    bucket.Faces.Add(new(root + new Vector3(nx, ryBot, jamb), vc, new(u0, vBot)));
+                    bucket.Faces.Add(new(root + new Vector3(nx, ryTop, jamb + span), vc, new(u1, vTop)));
+                    bucket.Faces.Add(new(root + new Vector3(nx, ryTop, jamb), vc, new(u0, vTop)));
+                    bucket.AddQuadMeta(sc, sc, sc, sc, centerCell);
+                }
+            }
+
+            return true;
         }
     }
 }

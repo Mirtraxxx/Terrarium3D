@@ -143,7 +143,8 @@ internal static class Ramps3D
             return state == Ground && !World3D.IsPlaced(tx, ty, z) && !World3D.IsActuated(tx, ty, z) ? Ground : Rigid;
         if (World3D.TryGetPlatformType(tx, ty, z, out _))
             return Rigid;
-        if (WetColumn(tx, ty) || SkyIsland3D.IsInsideIsland(tx, ty) && SkyIsland3D.TryGetWater(tx, ty, z, out _, out _))
+        if (WetColumn(tx, ty) || SkyIsland3D.IsInsideIsland(tx, ty) && SkyIsland3D.TryGetWater(tx, ty, z, out _, out _)
+            || Beehive3D.TryQueryLiquid(tx, ty, z, out bool hasHoney, out _, out _) && hasHoney)
             return Wet;
         return PropLayer(tx, ty) == z || World3D.HasPlacedProp(tx, ty, z) ? Prop : Open;
     }

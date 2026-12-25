@@ -199,6 +199,7 @@ namespace Terrarium3D
             public readonly HashSet<long> ActuatedOffHome = new();
             public Color Daylight;
             public GrassStyle GrassLook;
+            public PlatformStyle PlatformLook;
             public float RampDrop;            // 0: square ground
             public byte[] Ramps = Array.Empty<byte>(); // Ramps3D states, laid out like Occluders
             public readonly byte[] Air = new byte[GridWidth * GridHeight]; // the state of a tile's empty cells
@@ -502,6 +503,8 @@ namespace Terrarium3D
         private WebStyle _webStyle;
         internal Func<GroundShape> WantedGround = () => Ramps3D.Wanted();
         private GroundShape _groundShape;
+        internal Func<PlatformStyle> WantedPlatforms = () => PlatformStyle.Today;
+        private PlatformStyle _platformStyle;
         private Texture2D _webTexture;
         private readonly HashSet<(Chunk Chunk, ushort Type, byte Paint)> _awaitingPaint = new();
         private Texture2D _biomeBg;
@@ -1443,6 +1446,11 @@ namespace Terrarium3D
                 ClearChunks();
                 _groundShape = WantedGround();
             }
+            if (_platformStyle != WantedPlatforms())
+            {
+                ClearChunks();
+                _platformStyle = WantedPlatforms();
+            }
             int px = view.Px, py = view.Py;
             UndergroundBackgroundStyle ugBg = WantedUndergroundBackground();
             bool ugBgChanged = ugBg != _lastUndergroundBg;
@@ -2217,6 +2225,7 @@ namespace Terrarium3D
             mesh.SealedTy = depth > 40 ? (int)Main.worldSurface + 4 : int.MaxValue;
             mesh.Daylight = SurfaceDaylight();
             mesh.GrassLook = GrassTops.Style;
+            mesh.PlatformLook = _platformStyle;
             mesh.UndergroundBg = _lastUndergroundBg;
             mesh.SurfaceY = (int)Main.worldSurface;
             if (mesh.UndergroundBg == UndergroundBackgroundStyle.ReliefRock && chunk.Core.Bottom > mesh.SurfaceY)
@@ -2855,7 +2864,8 @@ namespace Terrarium3D
                                 float w = placedField != null ? placedField.SampleWeight(tx, ty, z) : 0f;
                                 Color lit = w > 0f ? placedField.ApplyTo(own, w) : own;
                                 uint packed = VoxelLight3D.PackCell(tx - mesh.Core.Left, ty - mesh.Core.Top, z);
-                                EmitPlatformSlab(bucket, tx, ty, z, FrameUv(info.Width, info.Height, new Rectangle(0, row, 16, 8)), lit, packed);
+                                EmitPlatformSlab(bucket, tx, ty, z, row, info.Width, info.Height, lit, packed,
+                                    mesh.PlatformLook, grid, cells, tile, depth);
                             }
                             continue;
                         }
@@ -4245,10 +4255,203 @@ namespace Terrarium3D
         // open gap (z+0.38..z+0.62) and thin seam gaps at both ends, so looking
         // straight down a shaft shows through. Top stays at -ty (feet on planks).
         private static void EmitPlatformSlab(
-            ChunkMesh.BucketData bucket, int tx, int ty, int z, UVRect rect, Color tileLight, uint cell)
+            ChunkMesh.BucketData bucket, int tx, int ty, int z, int row, int texW, int texH,
+            Color tileLight, uint cell, PlatformStyle style, ushort[] grid, CellInfo[] cells, int tile, int depth)
         {
-            EmitPlatformSlat(bucket, tx, ty, z, z + 0.08f, z + 0.38f, rect, tileLight, cell);
-            EmitPlatformSlat(bucket, tx, ty, z, z + 0.62f, z + 0.92f, rect, tileLight, cell);
+            if (style == PlatformStyle.Today)
+            {
+                UVRect rect = FrameUv(texW, texH, new Rectangle(0, row, 16, 8));
+                EmitPlatformSlat(bucket, tx, ty, z, z + 0.08f, z + 0.38f, rect, tileLight, cell);
+                EmitPlatformSlat(bucket, tx, ty, z, z + 0.62f, z + 0.92f, rect, tileLight, cell);
+                return;
+            }
+            byte FlagsAt(int t, int lz)
+            {
+                if ((uint)lz >= (uint)depth || (uint)t >= GridWidth * GridHeight) return 0;
+                ushort nc = grid[t * depth + lz];
+                return nc == 0 ? (byte)0 : (byte)cells[nc].Flags;
+            }
+            byte fNegX = FlagsAt(tile - 1, z);
+            byte fPosX = FlagsAt(tile + 1, z);
+            byte fNegZ = FlagsAt(tile, z - 1);
+            byte fPosZ = FlagsAt(tile, z + 1);
+            bool pNX = (fNegX & (byte)CellFlags.Platform) != 0, sNX = (fNegX & (byte)CellFlags.Solid) != 0;
+            bool pPX = (fPosX & (byte)CellFlags.Platform) != 0, sPX = (fPosX & (byte)CellFlags.Solid) != 0;
+            bool pNZ = (fNegZ & (byte)CellFlags.Platform) != 0, sNZ = (fNegZ & (byte)CellFlags.Solid) != 0;
+            bool pPZ = (fPosZ & (byte)CellFlags.Platform) != 0, sPZ = (fPosZ & (byte)CellFlags.Solid) != 0;
+
+            bool cNX = pNX || sNX, cPX = pPX || sPX, cNZ = pNZ || sNZ, cPZ = pPZ || sPZ;
+            Color top = tileLight, bottom = tileLight * 0.57f, side = tileLight * 0.72f;
+            Color botScale = new(0.57f, 0.57f, 0.57f), sideScale = new(0.72f, 0.72f, 0.72f);
+
+            int PickCol(bool lPlat, bool lWall, bool rPlat, bool rWall)
+            {
+                if (texW < 108) return 0;
+                if (lPlat && rPlat) return 0;
+                if (!lPlat && rPlat) return lWall ? 3 : 2;
+                if (lPlat && !rPlat) return rWall ? 4 : 1;
+                if (lWall) return 3;
+                if (rWall) return 4;
+                return 5;
+            }
+            UVRect SpriteUv(int col, int px, int py, int pw, int ph)
+                => FrameUv(texW, texH, new Rectangle(col * 18 + px, row + py, pw, ph));
+
+            void EmitSideFace(float x0, float x1, float z0, float z1, float yTop, int heightPx,
+                int face, bool lPlat, bool lWall, bool rPlat, bool rWall, bool allowBracket)
+            {
+                int col = PickCol(lPlat, lWall, rPlat, rWall);
+                bool bracket = allowBracket && (col == 3 || col == 4) && row + 16 <= texH;
+                int hPx = bracket ? 16 : heightPx;
+                float yBot = yTop - hPx / 16f;
+                UVRect uv = SpriteUv(col, 0, 0, 16, hPx);
+                switch (face)
+                {
+                    case 0: // -Z
+                        EmitLitQuad(bucket, new(x0, yBot, z0), new(x1, yBot, z0), new(x1, yTop, z0), new(x0, yTop, z0),
+                            new(1f, 1f), new(0f, 1f), new(0f, 0f), new(1f, 0f), side, sideScale, cell, uv);
+                        break;
+                    case 1: // +Z
+                        EmitLitQuad(bucket, new(x0, yBot, z1), new(x0, yTop, z1), new(x1, yTop, z1), new(x1, yBot, z1),
+                            new(0f, 1f), new(0f, 0f), new(1f, 0f), new(1f, 1f), side, sideScale, cell, uv);
+                        break;
+                    case 2: // -X
+                        EmitLitQuad(bucket, new(x0, yBot, z0), new(x0, yTop, z0), new(x0, yTop, z1), new(x0, yBot, z1),
+                            new(0f, 1f), new(0f, 0f), new(1f, 0f), new(1f, 1f), side, sideScale, cell, uv);
+                        break;
+                    case 3: // +X
+                        EmitLitQuad(bucket, new(x1, yBot, z0), new(x1, yBot, z1), new(x1, yTop, z1), new(x1, yTop, z0),
+                            new(1f, 1f), new(0f, 1f), new(0f, 0f), new(1f, 0f), side, sideScale, cell, uv);
+                        break;
+                }
+            }
+
+            void EmitBox(float x0, float x1, float z0, float z1, float yBot, float yTop,
+                bool drawNX, bool drawPX, bool drawNZ, bool drawPZ, int grainRow,
+                int sideH, int endColZ, int endColX, bool topTrimNX, bool topTrimPX, bool topTrimNZ, bool topTrimPZ)
+            {
+                float tx0 = topTrimNX ? x0 + 2f / 16f : x0;
+                float tx1 = topTrimPX ? x1 - 2f / 16f : x1;
+                float tz0 = topTrimNZ ? z0 + 2f / 16f : z0;
+                float tz1 = topTrimPZ ? z1 - 2f / 16f : z1;
+                int pwX = Math.Max(1, (int)MathF.Round((tx1 - tx0) * 16f));
+                int pwZ = Math.Max(1, (int)MathF.Round((tz1 - tz0) * 16f));
+                int u0 = topTrimNX ? 2 : 0;
+                // Top/bottom: exact 1:1 pixel scale (tile in bands of <= 8 rows so nothing stretches).
+                float curZ = tz0;
+                int remZ = pwZ;
+                while (remZ > 0)
+                {
+                    int band = Math.Min(8, remZ);
+                    float nextZ = curZ + band / 16f;
+                    int sy = Math.Clamp(grainRow, 0, Math.Max(0, 8 - band));
+                    UVRect uv = SpriteUv(0, Math.Min(u0, 16 - pwX), sy, pwX, band);
+                    EmitLitQuad(bucket, new(tx0, yTop, curZ), new(tx1, yTop, curZ), new(tx1, yTop, nextZ), new(tx0, yTop, nextZ),
+                        new(0f, 0f), new(1f, 0f), new(1f, 1f), new(0f, 1f), top, Color.White, cell, uv);
+                    EmitLitQuad(bucket, new(tx0, yBot, nextZ), new(tx1, yBot, nextZ), new(tx1, yBot, curZ), new(tx0, yBot, curZ),
+                        new(0f, 0f), new(1f, 0f), new(1f, 1f), new(0f, 1f), bottom, botScale, cell, uv);
+                    curZ = nextZ;
+                    remZ -= band;
+                }
+                int fxPx = Math.Max(1, (int)MathF.Round((x1 - x0) * 16f));
+                int fzPx = Math.Max(1, (int)MathF.Round((z1 - z0) * 16f));
+                if (drawNZ)
+                {
+                    UVRect uv = SpriteUv(endColZ, 0, 0, fxPx, sideH);
+                    EmitLitQuad(bucket, new(x0, yBot, z0), new(x1, yBot, z0), new(x1, yTop, z0), new(x0, yTop, z0),
+                        new(1f, 1f), new(0f, 1f), new(0f, 0f), new(1f, 0f), side, sideScale, cell, uv);
+                }
+                if (drawPZ)
+                {
+                    UVRect uv = SpriteUv(endColZ, 0, 0, fxPx, sideH);
+                    EmitLitQuad(bucket, new(x0, yBot, z1), new(x0, yTop, z1), new(x1, yTop, z1), new(x1, yBot, z1),
+                        new(0f, 1f), new(0f, 0f), new(1f, 0f), new(1f, 1f), side, sideScale, cell, uv);
+                }
+                if (drawNX)
+                {
+                    UVRect uv = SpriteUv(endColX, 0, 0, fzPx, sideH);
+                    EmitLitQuad(bucket, new(x0, yBot, z0), new(x0, yTop, z0), new(x0, yTop, z1), new(x0, yBot, z1),
+                        new(0f, 1f), new(0f, 0f), new(1f, 0f), new(1f, 1f), side, sideScale, cell, uv);
+                }
+                if (drawPX)
+                {
+                    UVRect uv = SpriteUv(endColX, 0, 0, fzPx, sideH);
+                    EmitLitQuad(bucket, new(x1, yBot, z0), new(x1, yBot, z1), new(x1, yTop, z1), new(x1, yTop, z0),
+                        new(1f, 1f), new(0f, 1f), new(0f, 0f), new(1f, 0f), side, sideScale, cell, uv);
+                }
+            }
+
+            float yt = -ty;
+            if (style == PlatformStyle.Deck)
+            {
+                float yb = yt - 0.50f;
+                // Trim top/bottom 2px at completely open outer ends to match the sprite's bevel.
+                bool trimNX = !cNX && !pNZ && !pPZ;
+                bool trimPX = !cPX && !pNZ && !pPZ;
+                bool trimNZ = !cNZ && !pNX && !pPX;
+                bool trimPZ = !cPZ && !pNX && !pPX;
+                float tx0 = tx + (trimNX ? 0.125f : 0f), tx1 = tx + 1f - (trimPX ? 0.125f : 0f);
+                float tz0 = z + (trimNZ ? 0.125f : 0f), tz1 = z + 1f - (trimPZ ? 0.125f : 0f);
+                int pwX = Math.Max(1, (int)MathF.Round((tx1 - tx0) * 16f));
+                int u0 = trimNX ? 2 : 0;
+                // Top & bottom: exact 1:1 pixel scale (tile in bands of <= 8 rows so nothing stretches).
+                float zMid = z + 0.5f;
+                int pz0 = Math.Max(1, (int)MathF.Round((zMid - tz0) * 16f));
+                int pz1 = Math.Max(1, (int)MathF.Round((tz1 - zMid) * 16f));
+                UVRect uvTop0 = SpriteUv(0, Math.Min(u0, 16 - pwX), 8 - pz0, pwX, pz0);
+                UVRect uvTop1 = SpriteUv(0, Math.Min(u0, 16 - pwX), 8 - pz1, pwX, pz1);
+                EmitLitQuad(bucket, new(tx0, yt, tz0), new(tx1, yt, tz0), new(tx1, yt, zMid), new(tx0, yt, zMid),
+                    new(0f, 0f), new(1f, 0f), new(1f, 1f), new(0f, 1f), top, Color.White, cell, uvTop0);
+                EmitLitQuad(bucket, new(tx0, yt, zMid), new(tx1, yt, zMid), new(tx1, yt, tz1), new(tx0, yt, tz1),
+                    new(0f, 1f), new(1f, 1f), new(1f, 0f), new(0f, 0f), top, Color.White, cell, uvTop1);
+                EmitLitQuad(bucket, new(tx0, yb, zMid), new(tx1, yb, zMid), new(tx1, yb, tz0), new(tx0, yb, tz0),
+                    new(0f, 0f), new(1f, 0f), new(1f, 1f), new(0f, 1f), bottom, botScale, cell, uvTop0);
+                EmitLitQuad(bucket, new(tx0, yb, tz1), new(tx1, yb, tz1), new(tx1, yb, zMid), new(tx0, yb, zMid),
+                    new(0f, 1f), new(1f, 1f), new(1f, 0f), new(0f, 0f), bottom, botScale, cell, uvTop1);
+                // Side faces: real neighbor-aware 2D frames including rounded ends and wall brackets.
+                if (!cNZ) EmitSideFace(tx, tx + 1f, z, z + 1f, yt, 8, 0, pPX, sPX, pNX, sNX, allowBracket: true);
+                if (!cPZ) EmitSideFace(tx, tx + 1f, z, z + 1f, yt, 8, 1, pNX, sNX, pPX, sPX, allowBracket: true);
+                if (!cNX) EmitSideFace(tx, tx + 1f, z, z + 1f, yt, 8, 2, pNZ, sNZ, pPZ, sPZ, allowBracket: true);
+                if (!cPX) EmitSideFace(tx, tx + 1f, z, z + 1f, yt, 8, 3, pPZ, sPZ, pNZ, sNZ, allowBracket: true);
+                return;
+            }
+            if (style == PlatformStyle.Twin)
+            {
+                // Two continuous 5px-wide, 4px-tall rails along X with a 6px (37.5%) open center slot.
+                // Adjacent Z neighbors fuse seamlessly into 10px planks with zero seam gaps.
+                float yb = yt - 0.25f;
+                int colNZ = PickCol(pPX, sPX, pNX, sNX);
+                int colPZ = PickCol(pNX, sNX, pPX, sPX);
+                // North rail: z .. z + 5/16 (use solid center grain on the narrow 5px end caps).
+                EmitBox(tx, tx + 1f, z, z + 5f / 16f, yb, yt,
+                    !cNX, !cPX, !cNZ, true, 1, 4, colNZ, 0, false, false, false, false);
+                // South rail: z + 11/16 .. z + 1
+                EmitBox(tx, tx + 1f, z + 11f / 16f, z + 1f, yb, yt,
+                    !cNX, !cPX, true, !cPZ, 2, 4, colPZ, 0, false, false, false, false);
+                return;
+            }
+            if (style == PlatformStyle.Grate)
+            {
+                // Continuous open-window deck: 2px rim on all sides (fuses to 4px shared joists between neighbors)
+                // leaving a crisp 12x12px (56.25%) open window straight through every tile.
+                const float r = 2f / 16f;
+                float yb = yt - 0.375f;
+                float x0 = tx, x1 = tx + 1f, z0 = z, z1 = z + 1f;
+                int colNZ = PickCol(pPX, sPX, pNX, sNX);
+                int colPZ = PickCol(pNX, sNX, pPX, sPX);
+                int colNX = PickCol(pNZ, sNZ, pPZ, sPZ);
+                int colPX = PickCol(pPZ, sPZ, pNZ, sNZ);
+                // Outer 8px height on the exposed outer perimeter for real end-cap framing? Keep uniform crisp 6px body
+                // with real end-cap pixels (rows 0..5).
+                // North bar (full X): z0 .. z0+r (narrow 2px end uses solid grain col 0)
+                EmitBox(x0, x1, z0, z0 + r, yb, yt, !cNX, !cPX, !cNZ, true, 1, 6, colNZ, 0, false, false, false, false);
+                // South bar (full X): z1-r .. z1
+                EmitBox(x0, x1, z1 - r, z1, yb, yt, !cNX, !cPX, true, !cPZ, 1, 6, colPZ, 0, false, false, false, false);
+                // West inner bar: x0 .. x0+r, z0+r .. z1-r
+                EmitBox(x0, x0 + r, z0 + r, z1 - r, yb, yt, !cNX, true, false, false, 2, 6, 0, colNX, false, false, false, false);
+                // East inner bar: x1-r .. x1, z0+r .. z1-r
+                EmitBox(x1 - r, x1, z0 + r, z1 - r, yb, yt, true, !cPX, false, false, 2, 6, 0, colPX, false, false, false, false);
+            }
         }
 
         private static void EmitPlatformSlat(

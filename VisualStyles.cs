@@ -48,3 +48,15 @@ public enum GrassStyle : byte
     Stripes = 2,
     Wild = 3
 }
+
+// Today: two thin slatted planks per block with gaps (default).
+// Deck: continuous solid plank deck, full 8px (0.5) 2D sprite profile with end caps and brackets.
+// Twin: continuous slim twin rails (5px wide, 4px tall, 37.5% open center slot).
+// Grate: continuous open-window frame (2px rim / 4px shared joists, 12x12 open window = 56% see-through).
+public enum PlatformStyle : byte
+{
+    Today = 0,
+    Deck = 1,
+    Twin = 2,
+    Grate = 3
+}

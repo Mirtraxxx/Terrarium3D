@@ -379,6 +379,9 @@ internal static class HorizonGeometry3D
             }
             m.EndCells(start,a,b,Layer.Ground);
         }
+        // Grain for the land; what comes after it (water, islands) stays plain.
+        for (int i = 0; i < m.V; i++)
+            m.Vertices[i].TextureCoordinate = new(m.Vertices[i].Position.X / 4f, m.Vertices[i].Position.Z / 4f);
         for (int x = s.Left; x <= s.Right; x += 16)
         {
             int stride = x == s.Left || x == s.Right ? 4 : s.Step;

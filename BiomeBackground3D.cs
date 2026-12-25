@@ -11,7 +11,7 @@ namespace Terrarium3D;
 // Backgrounds that follow the land: sculpted rock behind the glass of caves (ReliefRock) and
 // ridges with vanilla's art on the horizon (TerracedBiomeRidges). Biomes blend across the
 // world instead of switching on the player's zone.
-internal sealed class BiomeBackground3D : IDisposable
+internal sealed class BiomeBackground3D
 {
     internal enum BiomeKind : byte
     {
@@ -318,7 +318,6 @@ internal sealed class BiomeBackground3D : IDisposable
             _surfWorld = Main.worldID;
             _surfDepth = depth;
             Array.Fill(_surfKey, int.MinValue);
-            _ridgeValid = false;
         }
         int cMin = (px - 960) / SurfaceStride;
         int cMax = (px + 960) / SurfaceStride;
@@ -553,7 +552,7 @@ internal sealed class BiomeBackground3D : IDisposable
         return (h ^ (h >> 16)) * (1f / 4294967296f);
     }
 
-    private static float SmoothNoise(float x, float y, int seed)
+    internal static float SmoothNoise(float x, float y, int seed)
     {
         int x0 = (int)MathF.Floor(x), y0 = (int)MathF.Floor(y);
         float tx = x - x0, ty = y - y0;
@@ -1035,17 +1034,11 @@ internal sealed class BiomeBackground3D : IDisposable
     }
 
     // =========================================================================
-    // SURFACE: cached 3D foothills and ridges
+    // SURFACE: foothills, built by Ridge3D
     // =========================================================================
 
-    private VertexPositionColorTexture[] _ridgeVerts = Array.Empty<VertexPositionColorTexture>();
-    private int _ridgeVertCount;
-    private int _ridgeCenterX = int.MinValue;
-    private int _ridgeDepth = -1;
-    private LandShape _ridgeShape = (LandShape)(-1);
-    private bool _ridgeValid;
-
-    private static float BiomeRidgeProfile(BiomeKind kind, float x, float dz, float t)
+    // How far the foothills rise, t = 0 at the glass to 1 at the far end.
+    internal static float RidgeProfile(BiomeKind kind, float x, float dz, float t)
     {
         float n1 = SmoothNoise(x * 0.015f, dz * 0.022f, 301);
         float n2 = SmoothNoise(x * 0.038f, dz * 0.045f, 307);
@@ -1059,144 +1052,5 @@ internal sealed class BiomeBackground3D : IDisposable
             BiomeKind.Hallow => (4f + n1 * 16f + n2 * 6f) * t,
             _ => (3f + n1 * 14f + n2 * 5f) * t // rolling Forest foothills that leave vanilla trees & peaks visible
         };
-    }
-
-    internal void DrawSurfaceRidges(GraphicsDevice gd, BasicEffect effect, Texture2D white,
-        int px, int depth, Color daylight, Color haze)
-    {
-        int snappedX = px / 32 * 32;
-        LandShape shape = Relief3D.Shape;
-        if (!_ridgeValid || _ridgeCenterX != snappedX || _ridgeDepth != depth || _ridgeShape != shape)
-            RebuildRidges(snappedX, depth);
-        if (_ridgeVertCount == 0)
-            return;
-
-        var prevRast = gd.RasterizerState;
-        var prevTex = effect.Texture;
-        var prevDiffuse = effect.DiffuseColor;
-        try
-        {
-            gd.RasterizerState = RasterizerState.CullNone;
-            effect.Texture = white;
-            effect.DiffuseColor = daylight.ToVector3();
-            foreach (var pass in effect.CurrentTechnique.Passes)
-            {
-                pass.Apply();
-                gd.DrawUserPrimitives(PrimitiveType.TriangleList, _ridgeVerts, 0, _ridgeVertCount / 3);
-            }
-        }
-        finally
-        {
-            gd.RasterizerState = prevRast;
-            effect.Texture = prevTex;
-            effect.DiffuseColor = prevDiffuse;
-        }
-    }
-
-    private static readonly float[] RidgeRings = { 0f, 16f, 44f, 88f, 142f };
-
-    private void RebuildRidges(int centerX, int depth)
-    {
-        _ridgeCenterX = centerX;
-        _ridgeDepth = depth;
-        _ridgeShape = Relief3D.Shape;
-        _ridgeValid = true;
-        _ridgeVertCount = 0;
-
-        // Five progressively coarser rings stitched directly onto z = 0 and z = depth.
-        float[] rings = RidgeRings;
-        const int xStep = 16;
-        const int halfSpan = 576;
-        int cols = (halfSpan * 2) / xStep + 1;
-        int needed = 2 * (cols - 1) * (rings.Length - 1) * 6 + 2 * (cols - 1) * 6;
-        if (_ridgeVerts.Length < needed)
-            _ridgeVerts = new VertexPositionColorTexture[needed];
-
-        int minX = Math.Max(0, centerX - halfSpan);
-        int maxX = Math.Min(Main.maxTilesX - 1, centerX + halfSpan);
-        LandShape shape = Relief3D.Shape;
-
-        for (int side = 0; side < 2; side++)
-        {
-            bool back = side == 1;
-            int edgeZ = back ? depth - 1 : 0;
-            float baseZ = back ? depth : 0f;
-            float dir = back ? 1f : -1f;
-
-            Vector3 EvalPoint(int wx, int rIdx, out Color col)
-            {
-                float dz = rings[rIdx];
-                var sample = SampleSurface(wx);
-                float groundY = sample.GroundY;
-                float t = rIdx == 0 ? 0f : MathF.Pow(dz / rings[^1], 0.82f);
-                bool ocean = sample.Primary == BiomeKind.Ocean && sample.SecondaryWeight < 0.5f;
-                // Match HorizonGeometry3D.Height at the valley rim (including Relief3D round hills).
-                int reliefRow = !ocean && shape != LandShape.Stretched ? Relief3D.GroundRow(wx, edgeZ, depth) : -1;
-                float rimGround = reliefRow >= 0
-                    ? reliefRow
-                    : groundY - (ocean ? World3D.OceanDeltaValue(wx, edgeZ, depth / 2) : World3D.ValleyRimRaise(depth, wx, edgeZ));
-                float anchorGround = MathHelper.Lerp(rimGround, groundY, Math.Min(1f, rIdx * 0.5f));
-                float rise = 0f;
-                if (rIdx > 0)
-                {
-                    float rA = BiomeRidgeProfile(sample.Primary, wx, dz * dir + baseZ, t);
-                    rise = sample.SecondaryWeight > 0.02f
-                        ? MathHelper.Lerp(rA, BiomeRidgeProfile(sample.Secondary, wx, dz * dir + baseZ, t), sample.SecondaryWeight)
-                        : rA;
-                }
-                float y = -anchorGround + rise;
-                float bandShade = 0.94f - 0.14f * t;
-                Vector3 rgb = sample.RidgeColor.ToVector3() * bandShade;
-                if (sample.Primary == BiomeKind.Snow && rise > 20f)
-                    rgb = Vector3.Lerp(rgb, new Vector3(0.92f, 0.96f, 1f), Math.Clamp((rise - 20f) / 18f, 0f, 0.55f));
-                col = new Color(Math.Clamp(rgb.X, 0f, 1f), Math.Clamp(rgb.Y, 0f, 1f), Math.Clamp(rgb.Z, 0f, 1f));
-                return new Vector3(wx, y, baseZ + dz * dir);
-            }
-
-            for (int wx = minX; wx < maxX; wx += xStep)
-            {
-                int wx1 = Math.Min(wx + xStep, maxX);
-                for (int r = 0; r < rings.Length - 1; r++)
-                {
-                    Vector3 p00 = EvalPoint(wx, r, out Color c00);
-                    Vector3 p10 = EvalPoint(wx1, r, out Color c10);
-                    Vector3 p11 = EvalPoint(wx1, r + 1, out Color c11);
-                    Vector3 p01 = EvalPoint(wx, r + 1, out Color c01);
-
-                    // Slope-based shading matching HorizonGeometry3D.cs so the seam is invisible.
-                    float dx = (p10.Y - p00.Y) / Math.Max(1, wx1 - wx);
-                    float dz = (p01.Y - p00.Y) / MathF.Max(1f, rings[r + 1] - rings[r]);
-                    float up = 1f / MathF.Sqrt(1f + dx * dx + dz * dz);
-                    float grain = ((wx * 73 ^ (r + side * 13) * 151) & 31) * 0.0018f - 0.028f;
-                    float shade = 0.66f + (0.34f - 0.08f * dx + 0.06f * dz) * up + grain;
-                    Color Tint(Color c) => new(c.ToVector3() * Math.Clamp(shade, 0.45f, 1.08f));
-
-                    Color t00 = Tint(c00), t10 = Tint(c10), t11 = Tint(c11), t01 = Tint(c01);
-                    _ridgeVerts[_ridgeVertCount++] = new(p00, t00, Vector2.Zero);
-                    _ridgeVerts[_ridgeVertCount++] = new(p10, t10, Vector2.Zero);
-                    _ridgeVerts[_ridgeVertCount++] = new(p11, t11, Vector2.Zero);
-                    _ridgeVerts[_ridgeVertCount++] = new(p00, t00, Vector2.Zero);
-                    _ridgeVerts[_ridgeVertCount++] = new(p11, t11, Vector2.Zero);
-                    _ridgeVerts[_ridgeVertCount++] = new(p01, t01, Vector2.Zero);
-                    // Deep outer drop wall so looking down from a sky island or tower never shows a floating edge.
-                    if (r == rings.Length - 2)
-                    {
-                        Vector3 drop = Vector3.Down * 280f;
-                        Color d0 = new(t01.ToVector3() * 0.68f), d1 = new(t11.ToVector3() * 0.68f);
-                        _ridgeVerts[_ridgeVertCount++] = new(p01, t01, Vector2.Zero);
-                        _ridgeVerts[_ridgeVertCount++] = new(p11, t11, Vector2.Zero);
-                        _ridgeVerts[_ridgeVertCount++] = new(p11 + drop, d1, Vector2.Zero);
-                        _ridgeVerts[_ridgeVertCount++] = new(p01, t01, Vector2.Zero);
-                        _ridgeVerts[_ridgeVertCount++] = new(p11 + drop, d1, Vector2.Zero);
-                        _ridgeVerts[_ridgeVertCount++] = new(p01 + drop, d0, Vector2.Zero);
-                    }
-                }
-            }
-        }
-    }
-
-    public void Dispose()
-    {
-        _ridgeValid = false;
     }
 }

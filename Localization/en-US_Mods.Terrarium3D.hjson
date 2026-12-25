@@ -266,7 +266,7 @@ Configs: {
 		}
 
 		ReliefRock: {
-			Label: Sculpted Biome Relief Rock (default)
+			Label: Sculpted Rock (default)
 			Tooltip: Caves end in sculpted 3D biome rock strata pushed behind the outer glass.
 		}
 	}

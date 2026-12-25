@@ -495,6 +495,7 @@ namespace Terrarium3D
         internal Func<BackgroundStyle> WantedSurfaceBackground = () => TerrariumConfig.Instance?.BackgroundMode ?? BackgroundStyle.TerracedBiomeRidges;
         internal Func<UndergroundBackgroundStyle> WantedUndergroundBackground = () => TerrariumConfig.Instance?.UndergroundBackgroundMode ?? UndergroundBackgroundStyle.ReliefRock;
         internal readonly BiomeBackground3D BiomeBackground = new();
+        internal readonly Ridge3D Ridge = new();
         private UndergroundBackgroundStyle _lastUndergroundBg = UndergroundBackgroundStyle.ReliefRock;
         internal Func<WebStyle> WantedWebs = () => TerrariumConfig.Instance?.WebStyle ?? WebStyle.Tuft;
         private WebStyle _webStyle;
@@ -641,12 +642,11 @@ namespace Terrarium3D
                 if (!_underground && !inHell)
                 {
                     Liquid3D.Prepare(player, diorama, false);
-                    Horizon.Draw(gd, _effect, _whiteTexture, _frustum);
+                    Horizon.Draw(gd, _effect, _frustum);
                     if (surfBgMode == BackgroundStyle.TerracedBiomeRidges)
                     {
-                        Color sky = Weather3D.ViewSky(Main.ColorOfTheSkies);
-                        BiomeBackground.DrawSurfaceRidges(gd, _effect, _whiteTexture,
-                            (int)MathF.Floor(player.Position.X), depth, SurfaceDaylight(), SkyHorizon(sky));
+                        Ridge.Draw(gd, _effect, _whiteTexture, _frustum, GrassTops,
+                            type => TryGetTileTextureCached(type, out Texture2D sheet) ? sheet : null, SurfaceDaylight());
                     }
                 }
                 DrawLayers(gd, _effect, Layer.Opaque, Layer.Models);
@@ -1251,7 +1251,7 @@ namespace Terrarium3D
         public void Dispose()
         {
             Horizon.Dispose();
-            BiomeBackground.Dispose();
+            Ridge.Dispose();
             PlayerBillboard3D.Dispose();
             Waterfall3D.Dispose();
             foreach (var crack in _cracks) crack?.Dispose();
@@ -1536,6 +1536,11 @@ namespace Terrarium3D
                 ApplyEdits(gd, px, py);
             CheckAwaitedPaint();
             Stream(gd, px, py, clock);
+            if (gd != null && !view.Underground && WantedSurfaceBackground() == BackgroundStyle.TerracedBiomeRidges)
+            {
+                BiomeBackground.UpdateSurface(px, depth);
+                Ridge.Update(gd, px, depth, BiomeBackground, grassStyle);
+            }
             UpdateDynamicLights(gd, px, py, depth, view.Underground, view.HoldingLight, view.LightOrigin, lightSettingsVersion);
             if (!view.Underground && HorizonEnabled && py < World3D.UnderworldY)
             {

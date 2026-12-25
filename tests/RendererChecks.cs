@@ -274,7 +274,7 @@ public static class RendererChecks
         }
         World3D.Reset();
 
-        using var bg = new BiomeBackground3D();
+        var bg = new BiomeBackground3D();
         bg.UpdateSurface(220, World3D.Depth);
         var surfForest = bg.SampleSurface(140f);
         var surfBorder = bg.SampleSurface(220f);

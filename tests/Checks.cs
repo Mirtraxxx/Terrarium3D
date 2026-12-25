@@ -33,6 +33,7 @@ public static class Checks
         ("bench-crater", BenchCrater),
         ("mesh-faces", RendererChecks.MeshFaces),
         ("ramps-soft", () => RampChecks.Drawn(GroundShape.Soft)),
+        ("ridge-edge", RampChecks.BeyondTheGlass),
         ("ramps-full", () => RampChecks.Drawn(GroundShape.Ramps)),
         ("ramps-walk", RampChecks.Walk),
         ("ramps-mob", RampChecks.Mob),

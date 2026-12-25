@@ -186,6 +186,21 @@ namespace Terrarium3D
             return soil;
         }
 
+        // A lawn (or the side of a block under it) that repeats without a seam, for land drawn
+        // from few faces. Null where this look has no such picture: its sides are plain soil.
+        internal Color[] Swatch(ushort type, Texture2D sheet, bool side, out int size)
+        {
+            bool wild = Style == GrassStyle.Wild;
+            size = side && wild ? 8 * Cell : 4 * Cell;
+            if (side && !wild && Style != GrassStyle.Skin)
+                return null;
+            int slot = Slot(type, sheet), left = slot % Columns * Block, top = slot / Columns * Block + (side && wild ? 8 * Cell : 0);
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+                Array.Copy(_pixels, (top + y) * Width + left, pixels, y * size, size);
+            return pixels;
+        }
+
         // The mean colour of a type's swatch, for what sees it from too far for the
         // speckle. Without a sheet it is forest grass, like the swatch. Main thread only.
         internal Color Mean(ushort type, Texture2D sheet, byte paint = 0, Texture2D painted = null)

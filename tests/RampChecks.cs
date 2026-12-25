@@ -81,6 +81,45 @@ public static class RampChecks
         }
     }
 
+    // The land beyond the glass goes on from the very block the world ends in: same height,
+    // same ground, whatever the Ground Shape and however coarse the page.
+    public static void BeyondTheGlass()
+    {
+        RendererChecks.Fresh();
+        int depth = World3D.Depth, left = 160, right = left + Ridge3D.PageWidth, pad = 8;
+        using var ridge = new Ridge3D();
+        var biomes = new BiomeBackground3D();
+        var columns = Enumerable.Range(left - pad, right - left + 2 * pad).Select(x => ridge.Capture(x, depth, biomes)).ToArray();
+        for (int x = left; x < right; x++)
+            for (int side = 0; side < 2; side++)
+            {
+                var column = columns[x - left + pad];
+                int row = column.Row(side), z = side == 0 ? 0 : depth - 1;
+                Checks.Assert(World3D.TryGetTileType(x, row, z, out ushort type) && type == column.Type(side)
+                    && !(World3D.TryGetTileType(x, row - 1, z, out ushort above) && Ramps3D.IsGround(above)),
+                    $"column {x} side {side}: the world does not end at row {row}");
+            }
+        foreach (float drop in new[] { 0f, 0.5f, 1f })
+            foreach (int step in new[] { 1, 2, 4 })
+            {
+                var mesh = Ridge3D.Build(columns, left, right, depth, step, drop, true);
+                foreach (var range in mesh.Ranges)
+                    for (int i = range.Start; i < range.Start + range.Count; i += 3)
+                    {
+                        var (a, b, c) = (mesh.Vertices[i].Position, mesh.Vertices[i + 1].Position, mesh.Vertices[i + 2].Position);
+                        Vector3 mid = (a + b + c) / 3f;
+                        int side = mid.Z < 0f ? 0 : 1, x = (int)MathF.Min(MathF.Min(a.X, b.X), c.X);
+                        // Tops of the first row; coarse ones follow every step-th column.
+                        if (range.Material < 0 || (range.Material & 1) != 0 || (side == 0 ? -mid.Z : mid.Z - depth) > step)
+                            continue;
+                        var column = columns[x - left + pad];
+                        float top = MathF.Max(MathF.Max(a.Y, b.Y), c.Y);
+                        Checks.Assert(range.Material >> 1 == column.Type(side) && top <= -column.Row(side) && (step > 1 || top >= -column.Row(side) - drop),
+                            $"drop {drop} step {step} column {x} side {side}: the land starts at {top}, the world ends at {-column.Row(side)}");
+                    }
+            }
+    }
+
     private record struct Point3(int X, int Y, int Z);
 
     private static void Count(Dictionary<(Point3, Point3), int> edges, Vector3 a, Vector3 b)

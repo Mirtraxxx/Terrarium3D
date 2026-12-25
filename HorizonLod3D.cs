@@ -208,6 +208,8 @@ internal sealed class HorizonLod3D : IDisposable
         disposed = true;
         if (device != null) device.DeviceResetting -= ResetDevice;
         device = null;
+        grain?.Dispose();
+        grain = null;
         Clear();
         if (building != null) Finish(null);
     }
@@ -315,7 +317,22 @@ internal sealed class HorizonLod3D : IDisposable
     internal IEnumerable<Vector3> JoinVertices => Near.Left < Near.Right
         ? west.Positions.Concat(east.Positions) : Enumerable.Empty<Vector3>();
 
-    internal void Draw(GraphicsDevice gd, BasicEffect effect, Texture2D white, BoundingFrustum frustum)
+    // Speckle in the steps of a block's pixels, 4 blocks wide. Its first pixel is its mean, for plain faces.
+    private const float GrainMean = 0.86f;
+    private Texture2D grain;
+
+    private static Texture2D Grain(GraphicsDevice gd)
+    {
+        var random = new Random(5);
+        var pixels = new Color[64 * 64];
+        for (int i = 0; i < pixels.Length; i++)
+            pixels[i] = new Color(Vector3.One * (GrainMean + (i == 0 ? 0f : (random.Next(5) - 2) * 0.07f)));
+        var texture = new Texture2D(gd, 64, 64);
+        texture.SetData(pixels);
+        return texture;
+    }
+
+    internal void Draw(GraphicsDevice gd, BasicEffect effect, BoundingFrustum frustum)
     {
         var (l,r) = Liquid3D.CommittedX;
         int y = Liquid3D.CommittedY;
@@ -324,12 +341,14 @@ internal sealed class HorizonLod3D : IDisposable
         var texture = effect.Texture;
         var diffuse = effect.DiffuseColor;
         var rasterizer = gd.RasterizerState;
+        var sampler = gd.SamplerStates[0];
         try
         {
             gd.RasterizerState = RasterizerState.CullNone;
-            effect.Texture = white;
-            effect.DiffuseColor = Renderer3D.SurfaceDaylight().ToVector3();
+            effect.Texture = grain ??= Grain(gd);
+            effect.DiffuseColor = Renderer3D.SurfaceDaylight().ToVector3() / GrainMean;
             effect.CurrentTechnique.Passes[0].Apply();
+            gd.SamplerStates[0] = SamplerState.PointWrap;
             if (Near.Left < Near.Right)
             {
                 gd.SetVertexBuffer(null);
@@ -360,7 +379,7 @@ internal sealed class HorizonLod3D : IDisposable
         finally
         {
             gd.SetVertexBuffer(null); gd.Indices = previous;
-            gd.RasterizerState = rasterizer; effect.Texture = texture;
+            gd.RasterizerState = rasterizer; gd.SamplerStates[0] = sampler; effect.Texture = texture;
             effect.DiffuseColor = diffuse;
         }
     }

@@ -327,12 +327,37 @@ internal sealed class BiomeBackground3D
             int slot = ((c % SurfaceSlots) + SurfaceSlots) % SurfaceSlots;
             if (_surfKey[slot] == c)
                 continue;
-            int tx = Math.Clamp(c * SurfaceStride, 1, Main.maxTilesX - 2);
-            var (ground, material, _, _, _) = HorizonGeometry3D.Snapshot.Probe(tx, depth);
+            int rawTx = c * SurfaceStride;
+            int tx = Math.Clamp(rawTx, 1, Main.maxTilesX - 2);
+            var (ground, material, water, _, _) = HorizonGeometry3D.Snapshot.Probe(tx, depth);
             ushort wall = ground < Main.maxTilesY ? Main.tile[tx, ground].WallType : WallID.None;
+            BiomeKind kind = ClassifyTile(material, wall, tx, ground, ground, false);
+            if (water > 0f && World3D.IsOceanBand(tx, ground))
+            {
+                kind = BiomeKind.Ocean;
+                ground = (int)MathF.Round(water);
+            }
+            // Terraria's outer world-edge columns can hold dry filler (e.g. clay/stone) beside the sea.
+            // Probe slightly inward so edge and out-of-bounds sea columns continue as Ocean at sea level.
+            if (rawTx <= 16 || rawTx >= Main.maxTilesX - 17)
+            {
+                int probeTx = Math.Clamp(rawTx <= 16 ? 16 : Main.maxTilesX - 17, 1, Main.maxTilesX - 2);
+                var (pg, pmat, pwater, _, _) = HorizonGeometry3D.Snapshot.Probe(probeTx, depth);
+                if (pwater > 0f && World3D.IsOceanBand(probeTx, pg))
+                {
+                    kind = BiomeKind.Ocean;
+                    ground = (int)MathF.Round(pwater);
+                }
+                else if (rawTx < 1 || rawTx > Main.maxTilesX - 2)
+                {
+                    ushort pwall = pg < Main.maxTilesY ? Main.tile[probeTx, pg].WallType : WallID.None;
+                    kind = ClassifyTile(pmat, pwall, probeTx, pg, pg, false);
+                    ground = pg;
+                }
+            }
             _surfKey[slot] = c;
             _surfGround[slot] = ground;
-            _surfKind[slot] = ClassifyTile(material, wall, tx, ground, ground, false);
+            _surfKind[slot] = kind;
         }
     }
 
@@ -807,6 +832,7 @@ internal sealed class BiomeBackground3D
     private readonly List<float> _loopWeights = new(256 * (int)BiomeKind.Count);
     private readonly List<Color> _loopRidge = new(256);
     private readonly List<VertexPositionColorTexture> _skirtVerts = new(1024);
+    private readonly List<VertexPositionColorTexture> _seaVerts = new(512);
 
     // Cached world-X surface samples shared across all 3 layers in a single frame.
     private int _wallGridStart = int.MinValue;
@@ -934,6 +960,7 @@ internal sealed class BiomeBackground3D
         for (int k = 0; k < kinds; k++)
             _surfKindBatches[k].Clear();
         _skirtVerts.Clear();
+        _seaVerts.Clear();
         _loopPos.Clear();
         _loopX.Clear();
         _loopArc.Clear();
@@ -1020,6 +1047,9 @@ internal sealed class BiomeBackground3D
             float dayScale = Main.dayTime ? 1f : 0.45f;
             Vector3 up = Vector3.Up * 8f;
             Vector3 down = Vector3.Down * 420f;
+            Color seaNear = Color.Lerp(new Color(HorizonGeometry3D.Blue.ToVector3() * lightTint * dayScale), haze, 0.28f);
+            Color seaFar = Color.Lerp(seaNear, haze, 0.85f);
+            int ridgeFar = Ridge3D.Deep;
             for (int i = 0; i < n; i++)
             {
                 int j = (i + 1) % n;
@@ -1036,6 +1066,29 @@ internal sealed class BiomeBackground3D
                 _skirtVerts.Add(new(a + up, ca, Vector2.Zero));
                 _skirtVerts.Add(new(b + down, cb, Vector2.Zero));
                 _skirtVerts.Add(new(a + down, ca, Vector2.Zero));
+
+                // Flat horizontal sea sheet from Ridge3D's far edge (and world X ends) out to the ocean horizon loop.
+                float oa = _loopWeights[i * kinds + (int)BiomeKind.Ocean];
+                float ob = _loopWeights[j * kinds + (int)BiomeKind.Ocean];
+                if (oa > 0.02f || ob > 0.02f)
+                {
+                    float seaYa = a.Y + sinkBase - ridgeLift;
+                    float seaYb = b.Y + sinkBase - ridgeLift;
+                    Vector3 farA = new(a.X, seaYa, a.Z);
+                    Vector3 farB = new(b.X, seaYb, b.Z);
+                    Vector3 nearA = new(Math.Clamp(a.X, 0f, Main.maxTilesX), seaYa, Math.Clamp(a.Z, -ridgeFar, depth + ridgeFar));
+                    Vector3 nearB = new(Math.Clamp(b.X, 0f, Main.maxTilesX), seaYb, Math.Clamp(b.Z, -ridgeFar, depth + ridgeFar));
+                    float fa = MathHelper.SmoothStep(0f, 1f, Math.Clamp(oa, 0f, 1f));
+                    float fb = MathHelper.SmoothStep(0f, 1f, Math.Clamp(ob, 0f, 1f));
+                    Color cNearA = seaNear * fa, cNearB = seaNear * fb;
+                    Color cFarA = seaFar * fa, cFarB = seaFar * fb;
+                    _seaVerts.Add(new(nearA, cNearA, Vector2.Zero));
+                    _seaVerts.Add(new(nearB, cNearB, Vector2.Zero));
+                    _seaVerts.Add(new(farB, cFarB, Vector2.Zero));
+                    _seaVerts.Add(new(nearA, cNearA, Vector2.Zero));
+                    _seaVerts.Add(new(farB, cFarB, Vector2.Zero));
+                    _seaVerts.Add(new(farA, cFarA, Vector2.Zero));
+                }
             }
         }
 
@@ -1051,7 +1104,8 @@ internal sealed class BiomeBackground3D
             if (id <= 0) continue;
             var (tw, th) = texSize(id);
             if (tw <= 0 || th <= 0) { texId[k] = 0; continue; }
-            texW[k] = height * (tw / (float)th);
+            float layerH = k == (int)BiomeKind.Ocean ? 138f : height;
+            texW[k] = (k == (int)BiomeKind.Ocean ? 260f : layerH) * (tw / (float)th);
             texTicks[k] = id switch { 235 => 20, 219 or 220 or 221 or 271 or 272 or 273 => 15, 281 => 5, _ => 0 };
         }
 
@@ -1060,6 +1114,11 @@ internal sealed class BiomeBackground3D
         // in a vertical cliff where a taller silhouette fades past a shorter biome.
         static void ComputeAlphas(ReadOnlySpan<float> weights, ReadOnlySpan<int> ids, Span<float> dst)
         {
+            float missingWeight = 0f;
+            bool hasOcean = weights[(int)BiomeKind.Ocean] > 0.002f;
+            for (int k = 0; k < kinds; k++)
+                if (weights[k] > 0.002f && ids[k] <= 0)
+                    missingWeight += weights[k];
             float prefix = 0f;
             for (int k = 0; k < kinds; k++)
             {
@@ -1070,7 +1129,11 @@ internal sealed class BiomeBackground3D
                     continue;
                 }
                 prefix += wk;
-                float env = MathHelper.SmoothStep(0f, 1f, Math.Clamp(wk / 0.25f, 0f, 1f));
+                // When a neighbour lacks art on this layer (e.g. Ocean mid/near), fade linearly with the
+                // already-smoothed tent weight so hills never hit a steep cutoff across the beach.
+                float env = missingWeight > 0f
+                    ? Math.Clamp(1f - missingWeight, 0f, 1f)
+                    : MathHelper.SmoothStep(0f, 1f, Math.Clamp(wk / (hasOcean && k != (int)BiomeKind.Ocean ? 0.85f : 0.25f), 0f, 1f));
                 dst[k] = Math.Clamp(wk / prefix, 0f, 1f) * env;
             }
         }
@@ -1118,26 +1181,33 @@ internal sealed class BiomeBackground3D
                 float vBot = vBase + span * 0.995f;
 
                 var list = _surfKindBatches[k];
+                bool isOcean = k == (int)BiomeKind.Ocean;
+                // Background_28 has its horizon line ~18% from the top (water below, distant islands above).
+                // Keep the sea horizon near sea level instead of stretching the blue water band into the sky.
+                float yOff = isOcean ? sinkBase - ridgeLift - 110f : 0f;
+                float quadH = isOcean ? 138f : height;
+                Color botTint = isOcean ? Color.Lerp(mountainTint, haze, 0.35f) : mountainTint;
+                Color topTint = isOcean ? Color.Lerp(mountainTint, haze, 0.65f) : mountainTint;
                 for (float x = s0; x < s1;)
                 {
                     float cell = MathF.Floor(x);
                     float next = Math.Min(s1, cell + 1f);
                     float t0 = (x - s0) / MathF.Max(1e-5f, s1 - s0);
                     float t1 = (next - s0) / MathF.Max(1e-5f, s1 - s0);
-                    Vector3 p = Vector3.Lerp(a, b, t0);
-                    Vector3 q = Vector3.Lerp(a, b, t1);
+                    Vector3 p = Vector3.Lerp(a, b, t0) + Vector3.Up * yOff;
+                    Vector3 q = Vector3.Lerp(a, b, t1) + Vector3.Up * yOff;
                     float ca = MathHelper.Lerp(aa, ab, t0);
                     float cb = MathHelper.Lerp(aa, ab, t1);
                     float su = uBase + span * (x - cell);
                     float tu = uBase + span * (next - cell);
-                    Color cL = mountainTint * ca;
-                    Color cR = mountainTint * cb;
-                    list.Add(new(p, cL, new(su, vBot)));
-                    list.Add(new(q, cR, new(tu, vBot)));
-                    list.Add(new(q + Vector3.Up * height, cR, new(tu, vTop)));
-                    list.Add(new(p, cL, new(su, vBot)));
-                    list.Add(new(q + Vector3.Up * height, cR, new(tu, vTop)));
-                    list.Add(new(p + Vector3.Up * height, cL, new(su, vTop)));
+                    Color cLB = botTint * ca, cRB = botTint * cb;
+                    Color cLT = topTint * ca, cRT = topTint * cb;
+                    list.Add(new(p, cLB, new(su, vBot)));
+                    list.Add(new(q, cRB, new(tu, vBot)));
+                    list.Add(new(q + Vector3.Up * quadH, cRT, new(tu, vTop)));
+                    list.Add(new(p, cLB, new(su, vBot)));
+                    list.Add(new(q + Vector3.Up * quadH, cRT, new(tu, vTop)));
+                    list.Add(new(p + Vector3.Up * quadH, cLT, new(su, vTop)));
                     x = next;
                 }
             }
@@ -1164,6 +1234,18 @@ internal sealed class BiomeBackground3D
             {
                 pass.Apply();
                 gd.DrawUserPrimitives(PrimitiveType.TriangleList, _scratch, 0, _skirtVerts.Count / 3);
+            }
+        }
+
+        if (drawSkirt && _seaVerts.Count > 0)
+        {
+            CopyToScratch(_seaVerts);
+            effect.FogEnabled = false;
+            effect.Texture = white;
+            foreach (var pass in effect.CurrentTechnique.Passes)
+            {
+                pass.Apply();
+                gd.DrawUserPrimitives(PrimitiveType.TriangleList, _scratch, 0, _seaVerts.Count / 3);
             }
         }
 

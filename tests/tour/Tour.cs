@@ -211,17 +211,41 @@ internal static partial class Tool
         lp.ZoneOverworldHeight = !under; lp.ZoneDirtLayerHeight = under && !deep; lp.ZoneRockLayerHeight = deep && !hell; lp.ZoneUnderworldHeight = hell;
     }
 
-    // The same spot in the 2D game: walls, tiles and water from the sheets, as bright as the player's torch would show it.
+    // The same spot in the 2D game: walls, waterfalls, tiles and water from the sheets, as bright as the player's torch would show it.
     private static Color[] Flat(SpriteBatch batch, int sx, int sy, Color clear)
     {
         var rt = new RenderTarget2D(gd, W, H); gd.SetRenderTarget(rt); gd.Clear(clear);
         batch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp, DepthStencilState.None, RasterizerState.CullNone);
         var white = new Texture2D(gd, 1, 1); white.SetData(new[] { Color.White });
-        for (int pass = 0; pass < 3; pass++) for (int i = 0; i < 80; i++) for (int j = 0; j < 45; j++)
+        var wfSprites = new List<Waterfall3D.Sprite>();
+        var wfPath = new Waterfall3D.Path();
+        int wx0 = Math.Max(2, sx - 120), wx1 = Math.Min(Terraria.Main.maxTilesX - 3, sx + 120);
+        int wy0 = Math.Max(1, sy - 110), wy1 = Math.Min(Terraria.Main.maxTilesY - 3, sy + 22);
+        for (int wx = wx0; wx <= wx1; wx++) for (int wy = wy0; wy <= wy1; wy++)
+            if (Waterfall3D.IsSource(wx, wy, out int style))
+            {
+                Waterfall3D.Walk(wx, wy, style, wfPath);
+                foreach (var sp in wfPath.Sprites)
+                    if (sp.X + sp.Source.Width > (sx - 40) * 16 && sp.X < (sx + 40) * 16 && sp.Y + sp.Source.Height > (sy - 22) * 16 && sp.Y < (sy + 23) * 16)
+                        wfSprites.Add(sp);
+            }
+        for (int i = 0; i < 80; i++) for (int j = 0; j < 45; j++)
         {
             int x = sx - 40 + i, y = sy - 22 + j; if (!WorldGen.InWorld(x, y, 2)) continue; Tile t = Terraria.Main.tile[x, y];
             var c = new Color(Vector3.Max(lightFunc(x, y).ToVector3(), new Vector3(0.45f))); var at = new Rectangle(i * 16, j * 16, 16, 16);
-            if (pass == 0 && t.WallType != 0 && TextureAssets.Wall[t.WallType]?.IsLoaded == true) batch.Draw(TextureAssets.Wall[t.WallType].Value, at, new Rectangle(44, 44, 16, 16), c);
+            if (t.WallType != 0 && TextureAssets.Wall[t.WallType]?.IsLoaded == true) batch.Draw(TextureAssets.Wall[t.WallType].Value, at, new Rectangle(44, 44, 16, 16), c);
+        }
+        foreach (var sp in wfSprites)
+        {
+            var (from, to) = Waterfall3D.Body(sp);
+            var c = sp.Style == 1 ? new Color(240, 120, 40) : sp.Style == 14 ? new Color(230, 175, 45) : sp.Style == 25 ? new Color(185, 195, 255) : new Color(75, 165, 240);
+            var l = Vector3.Max(lightFunc(sp.Tx, sp.Ty).ToVector3(), new Vector3(0.45f));
+            batch.Draw(white, new Rectangle((int)sp.X + from - (sx - 40) * 16, (int)sp.Y - (sy - 22) * 16, Math.Max(1, to - from), sp.Source.Height), new Color(c.ToVector3() * l) * (sp.Alpha * 0.8f));
+        }
+        for (int pass = 1; pass < 3; pass++) for (int i = 0; i < 80; i++) for (int j = 0; j < 45; j++)
+        {
+            int x = sx - 40 + i, y = sy - 22 + j; if (!WorldGen.InWorld(x, y, 2)) continue; Tile t = Terraria.Main.tile[x, y];
+            var c = new Color(Vector3.Max(lightFunc(x, y).ToVector3(), new Vector3(0.45f))); var at = new Rectangle(i * 16, j * 16, 16, 16);
             if (pass == 1 && t.HasTile && TextureAssets.Tile[t.TileType]?.IsLoaded == true) batch.Draw(TextureAssets.Tile[t.TileType].Value, at, new Rectangle(Math.Max(0, (int)t.TileFrameX), Math.Max(0, (int)t.TileFrameY), 16, 16), c);
             if (pass == 2 && t.LiquidAmount > 0) { int h = Math.Max(2, t.LiquidAmount / 16); batch.Draw(white, new Rectangle(at.X, at.Bottom - h, 16, h), (t.LiquidType == 1 ? new Color(230, 80, 20) : t.LiquidType == 2 ? new Color(230, 160, 20) : new Color(30, 70, 190)) * 0.6f); }
         }

@@ -45,6 +45,7 @@ public static class Checks
         ("mesh-backdrop", RendererChecks.MeshBackdrop),
         ("biome-bg", RendererChecks.BiomeBackground),
         ("biome-bg-fixed", RendererChecks.BiomeBackgroundFixed),
+        ("biome-bg-ocean", RendererChecks.BiomeBackgroundOcean),
         ("mesh-bomb", RendererChecks.MeshBomb),
         ("sand-blast", RendererChecks.SandBlast),
         ("mesh-stations", RendererChecks.MeshStations),

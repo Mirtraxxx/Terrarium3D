@@ -731,7 +731,10 @@ namespace Terrarium3D
             }
 
             mountPressed &= !Mount3D.TookMountKey();
-            bool ridingCart = Minecart3D.Update(dt, local, Player, cartAccel, jump, mountPressed);
+            // Junctions follow the look, as ropes do: W and S already drive the cart. The diorama has no look.
+            bool cartUp = DioramaMode ? forwardInput > 0f : Player.Pitch > 0.45f;
+            bool cartDown = dropThrough || (DioramaMode ? forwardInput < 0f : Player.Pitch < -0.45f);
+            bool ridingCart = Minecart3D.Update(dt, local, Player, cartAccel, jump, mountPressed, cartUp, cartDown);
             _tapClock += dt;
             Vector3 dashWish = Vector3.Zero;
             bool wDown = keyboard.IsKeyDown(Keys.W);
@@ -1278,7 +1281,7 @@ namespace Terrarium3D
             if (Minecart3D.IsRiding || Mount3D.IsRiding || ((TerrariumConfig.Instance?.ShowControlsHint ?? true) && (holdingBlock || CurrentTarget.HasValue || _enemyInView != null)))
             {
                 string hint = Minecart3D.IsRiding
-                    ? "Carrinho | [R] Sair  [Espaco] Pular"
+                    ? "Carrinho | [R] Sair  [Espaco] Pular  [Olhar p/ cima ou baixo] Bifurcacao"
                     : Mount3D.IsRiding ? Mount3D.Hint
                     : "[Esq] Minerar/Atacar  [Dir] Colocar  [C] Descer plat.  [G] Meio  [F] Tocha";
                 if (SandboxHooks.SmartCursorActive && !Minecart3D.IsRiding && !Mount3D.IsRiding)

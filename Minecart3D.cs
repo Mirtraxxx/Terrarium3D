@@ -173,11 +173,17 @@ public static class Minecart3D
         };
     }
 
-    private static void SyncLocalVelocity(Player local)
+    // The cart's speed as vanilla counts it, px per tick with Y down.
+    internal static Vector2 Motion => IsRiding ? new Vector2(SpeedX, -_velY) / PxTick : Vector2.Zero;
+
+    // Which way it takes a junction and digs, from the last update.
+    internal static bool SteersUp { get; private set; }
+    internal static bool SteersDown { get; private set; }
+
+    private static void SyncFacing(Player local)
     {
         if (local == null)
             return;
-        local.velocity = new Vector2(SpeedX / PxTick, -_velY / PxTick);
         if (SpeedX > 0.05f)
             local.direction = 1;
         else if (SpeedX < -0.05f)
@@ -359,8 +365,22 @@ public static class Minecart3D
         return true;
     }
 
+    private static void LeaveCartMount(Player local)
+    {
+        if (local?.mount is not { Active: true, Cart: true })
+            return;
+        try
+        {
+            local.mount.Dismount(local);
+        }
+        catch
+        {
+            // Headless setups may lack audio/dust state.
+        }
+    }
+
     public static void Dismount(Player3D player, bool jumpOff)
-        => Dismount(null, player, jumpOff);
+        => Dismount(Main.LocalPlayer, player, jumpOff);
 
     private static void Dismount(Player local, Player3D player, bool jumpOff)
     {
@@ -372,17 +392,7 @@ public static class Minecart3D
         _jumpHoldTime = 0f;
         _wasJump = false;
         ClearTrackTriggers();
-        if (local?.mount is { Active: true } m && m.Cart)
-        {
-            try
-            {
-                local.mount.Dismount(local);
-            }
-            catch
-            {
-                // Headless setups may lack audio/dust state.
-            }
-        }
+        LeaveCartMount(local);
         if (player != null)
         {
             if (jumpOff)
@@ -398,7 +408,7 @@ public static class Minecart3D
         SpeedX = 0f;
     }
 
-    public static bool Update(float dt, Player local, Player3D player, float accelInput, bool jump, bool toggleMount)
+    public static bool Update(float dt, Player local, Player3D player, float accelInput, bool jump, bool toggleMount, bool up = false, bool down = false)
     {
         if (player == null)
             return false;
@@ -414,7 +424,7 @@ public static class Minecart3D
             if (mounted)
             {
                 EnsureCartMount(local);
-                SyncLocalVelocity(local);
+                SyncFacing(local);
             }
             return mounted;
         }
@@ -425,13 +435,15 @@ public static class Minecart3D
             return false;
         }
 
+        SteersUp = up;
+        SteersDown = down;
         EnsureCartMount(local);
         GetCartStats(local, out float maxSpeed, out float accel, out float jumpSpeed, out float jumpHoldTime);
 
         dt = Math.Clamp(dt, 0f, 0.05f);
         if (dt <= 0f)
         {
-            SyncLocalVelocity(local);
+            SyncFacing(local);
             return true;
         }
 
@@ -509,7 +521,7 @@ public static class Minecart3D
                         _jumpHoldTime = 0f;
                         player.Velocity = new Vector3(SpeedX, MathF.Sin(SlopePitch) * SpeedX, 0f);
                         player.OnGround = true;
-                        SyncLocalVelocity(local);
+                        SyncFacing(local);
                         PlaySound(SoundID.Item52, player.Position);
                         return true;
                     }
@@ -527,7 +539,7 @@ public static class Minecart3D
                     SpeedX *= MathF.Pow(0.85f, dt * 60f);
                     player.Velocity = new Vector3(SpeedX, 0f, 0f);
                     player.OnGround = true;
-                    SyncLocalVelocity(local);
+                    SyncFacing(local);
                     return true;
                 }
             }
@@ -537,7 +549,7 @@ public static class Minecart3D
             player.OnGround = false;
             if (MathF.Abs(SpeedX) > RamMinSpeed)
                 RamEnemies(local, player, maxSpeed);
-            SyncLocalVelocity(local);
+            SyncFacing(local);
             return true;
         }
 
@@ -556,8 +568,7 @@ public static class Minecart3D
             currentTy++; // the high end of a ramp rises into the row above
 
         // Junction/switch preference via controlUp / controlDown, otherwise connected diagonal first.
-        bool followUp = local?.controlUp == true;
-        bool followDown = local?.controlDown == true;
+        bool followUp = SteersUp, followDown = SteersDown;
         bool isJunction = HasTrackAt(currentTx, currentTy) && HasBackTrack(Main.tile[currentTx, currentTy]);
         int multiNext = (HasTrackAt(ntx, currentTy - 1) ? 1 : 0)
             + (HasTrackAt(ntx, currentTy) ? 1 : 0)
@@ -616,7 +627,7 @@ public static class Minecart3D
                 SpeedX = 0f;
                 player.Velocity = Vector3.Zero;
                 player.OnGround = true;
-                SyncLocalVelocity(local);
+                SyncFacing(local);
                 PlaySound(SoundID.Dig, player.Position);
                 return true;
             }
@@ -629,7 +640,7 @@ public static class Minecart3D
                 ntx = (int)MathF.Floor(nextX);
                 player.Velocity = new Vector3(SpeedX, MathF.Sin(SlopePitch) * SpeedX, 0f);
                 player.OnGround = true;
-                SyncLocalVelocity(local);
+                SyncFacing(local);
                 PlaySound(SoundID.Item52, player.Position);
                 return true;
             }
@@ -641,7 +652,7 @@ public static class Minecart3D
                 _velY = MathF.Abs(SpeedX);
                 _jumpHoldTime = 0f;
                 player.OnGround = false;
-                SyncLocalVelocity(local);
+                SyncFacing(local);
                 PlaySound(SoundID.Item52, player.Position);
                 return true;
             }
@@ -653,7 +664,7 @@ public static class Minecart3D
                 SpeedX = -SpeedX * 0.4f;
                 player.Velocity = new Vector3(SpeedX, MathF.Sin(SlopePitch) * SpeedX, 0f);
                 player.OnGround = true;
-                SyncLocalVelocity(local);
+                SyncFacing(local);
                 PlaySound(SoundID.Dig, player.Position);
                 return true;
             }
@@ -727,7 +738,7 @@ public static class Minecart3D
                 if (MathF.Abs(SpeedX) > RamMinSpeed)
                     RamEnemies(local, player, maxSpeed);
 
-                SyncLocalVelocity(local);
+                SyncFacing(local);
 
                 if (MathF.Abs(SpeedX) > 4f)
                 {
@@ -752,7 +763,7 @@ public static class Minecart3D
             SpeedX = -SpeedX * 0.5f;
             player.Velocity = new Vector3(SpeedX, MathF.Sin(SlopePitch) * SpeedX, 0f);
             player.OnGround = true;
-            SyncLocalVelocity(local);
+            SyncFacing(local);
             return true;
         }
 
@@ -817,7 +828,11 @@ public static class Minecart3D
 
     public static void Reset()
     {
+        // A teleport ends the ride; going back to 2D keeps the cart, on the same track.
+        if (IsRiding && TerrariumSystem.Active3D && !Main.gameMenu)
+            LeaveCartMount(Main.LocalPlayer);
         IsRiding = false;
+        SteersUp = SteersDown = false;
         SpeedX = 0f;
         SlopePitch = 0f;
         _clackTimer = 0f;

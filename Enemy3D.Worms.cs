@@ -57,6 +57,8 @@ public static partial class Enemy3D
         if (npc.ai[3] > 0f)
             npc.realLife = (int)npc.ai[3];
         npc.target = Main.myPlayer;
+        if (type == NPCID.StardustWormHead)
+            MarkStars(ref s, npc);
 
         // Blood Eel fades in as segments move.
         if (type is >= NPCID.BloodEelHead and <= NPCID.BloodEelTail)
@@ -103,6 +105,30 @@ public static partial class Enemy3D
             MoveWorm(ref s, npc, step);
         }
         return true;
+    }
+
+    private static readonly System.Reflection.MethodInfo StarMarks = typeof(NPC).GetMethod("SpawnStardustMark_StardustWorm",
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+    // Every 10 s the Milkyway Weaver slows down and draws the stars that call more of the pillar's mobs, at its depth.
+    private static void MarkStars(ref MobState s, NPC npc)
+    {
+        const float Cycle = 600f, Draws = Cycle - 30f;
+        npc.ai[2]++;
+        if (s.Vel.Length() >= PxTick && npc.ai[2] <= Draws)
+            s.Vel *= Utils.Remap(npc.ai[2], Draws * 0.5f, Draws, 1f, 0.5f);
+        if (Main.netMode == NetmodeID.MultiplayerClient)
+            return;
+        if (npc.ai[2] == Draws)
+        {
+            (_townShotOwner, _townShotZ, _townShotVz) = (npc, Math.Clamp(s.Pos.Z, 0f, World3D.Depth - 0.01f), 0f);
+            try { StarMarks?.Invoke(npc, null); }
+            finally { _townShotOwner = null; }
+            if (s.Vel.LengthSquared() > 0.0001f)
+                s.Vel = Vector3.Normalize(s.Vel) * 6f * PxTick;
+        }
+        if (npc.ai[2] >= Cycle)
+            npc.ai[2] = 0f;
     }
 
     private static void GrowRegularWorm(in MobState s, NPC npc)
@@ -229,6 +255,8 @@ public static partial class Enemy3D
         bool alwaysAir = type is NPCID.WyvernHead or NPCID.BloodEelHead or NPCID.SolarCrawltipedeHead or NPCID.StardustWormHead;
         bool digs = alwaysAir || InGround(s.Pos, npc) || FarFrom(center, target, npc);
         bool fleeSurface = type is NPCID.GiantWormHead or NPCID.BoneSerpentHead or NPCID.DiggerHead or NPCID.DuneSplicerHead;
+        if (type == NPCID.TombCrawlerHead)
+            fleeSurface = body?.ZoneUndergroundDesert == false;
         bool leaves = dead || (type == NPCID.BloodEelHead && Main.dayTime)
             || (fleeSurface && body != null && body.position.Y < Main.worldSurface * 16.0);
 

@@ -488,6 +488,7 @@ public static class MountChecks
                 t.TileFrameY = -1;
             }
             World3D.Reset();
+            Main.myPlayer = 0; // Flat() leaves another player's body
         }
 
         Player MakeRider(int mountId = 0, bool superCart = false)
@@ -676,9 +677,7 @@ public static class MountChecks
             Minecart3D.Update(1f / 60f, local, body, 0f, false, true);
             for (int t = 0; t < 200 && body.Position.X < 80f; t++)
             {
-                local.controlUp = true;
-                local.controlDown = false;
-                Minecart3D.Update(1f / 60f, local, body, 1f, false, false);
+                Minecart3D.Update(1f / 60f, local, body, 1f, false, false, up: true);
             }
             Check(body.Position.X >= 79f && body.Position.Y > -(FloorY - 4) - 0.2f,
                 $"Holding Up at junction did not take upper branch (x={body.Position.X:0.##}, y={body.Position.Y:0.##})");
@@ -691,13 +690,79 @@ public static class MountChecks
             float maxYDown = body.Position.Y;
             for (int t = 0; t < 200 && body.Position.X < 80f; t++)
             {
-                local.controlUp = false;
-                local.controlDown = true;
-                Minecart3D.Update(1f / 60f, local, body, 1f, false, false);
+                Minecart3D.Update(1f / 60f, local, body, 1f, false, false, down: true);
                 maxYDown = MathF.Max(maxYDown, body.Position.Y);
             }
             Check(body.Position.X >= 79f && body.Position.Y < -(FloorY - 4) - 0.5f && maxYDown < -(FloorY - 4) - 0.5f,
                 $"Holding Down at junction climbed upper branch (x={body.Position.X:0.##}, y={body.Position.Y:0.##}, maxY={maxYDown:0.##})");
+            Minecart3D.Reset();
+        }
+
+        // 9. Terraria's own player update runs under the ride: it must not ram a second time (it does not know
+        //    depth), press plates again or lose the kit's defense, and a ride that ends any way leaves no cart.
+        {
+            Minecart3D.Reset();
+            BuildFlatTrack(60, 200, FloorY - 4);
+            Main.tile[70, FloorY - 4].TileFrameX = 21; // pressure plate under the cart
+            World3D.Reset();
+            Player local = MakeRider(6, true);
+            Player3D body = TerrariumSystem.Player;
+            body.Position = new Vector3(70.5f, -(FloorY - 4) - 0.82f, World3D.HomeZ + 0.5f);
+            body.Velocity = Vector3.Zero;
+            Minecart3D.Update(1f / 60f, local, body, 0f, false, true);
+            NPC far = Main.npc[0];
+            far.SetDefaults(NPCID.Zombie);
+            far.active = true;
+            far.whoAmI = 0;
+            int plates = 0, rams = 0;
+            var ram = new Hook(typeof(Player).GetMethod("ApplyDamageToNPC", Any),
+                new Action<Action<Player, NPC, int, float, int, bool, Terraria.ModLoader.DamageClass, bool>, Player, NPC, int, float, int, bool,
+                    Terraria.ModLoader.DamageClass, bool>((_, _, _, _, _, _, _, _, _) => rams++));
+            var plate = new Hook(typeof(Wiring).GetMethod("HitSwitch", Any),
+                new Action<Action<int, int>, int, int>((_, _, _) => plates++));
+            int still = 0, moving = 0;
+            bool space = false; // the local player reads the real keyboard: hold the key for it
+            var keyboard = new Hook(typeof(Player).GetMethod("UpdateControlHolds", Any),
+                new Action<Action<Player>, Player>((orig, p) => { orig(p); p.controlJump = space; }));
+            try
+            {
+                body.SyncToTerraria(local);
+                for (int t = 0; t < 40; t++)
+                {
+                    far.Center = local.Center; // on the same spot of the map, 20 layers away: only vanilla can hit it
+                    space = t % 20 is > 5 and < 15;
+                    TickKeys(local, false, false);
+                    body.SyncToTerraria(local);
+                }
+                still = local.statDefense;
+                Check(rams == 0, $"jumping in the cart hurt an enemy at another depth {rams} times");
+                Check(plates == 0, $"the resting cart pressed a plate {plates} times");
+                far.active = false;
+                for (int t = 0; t < 90; t++)
+                {
+                    TickKeys(local, false, true);
+                    Minecart3D.Update(1f / 60f, local, body, 1f, false, false);
+                    body.SyncToTerraria(local);
+                }
+                TickKeys(local, false, true);
+                moving = local.statDefense;
+                Check(moving > still, $"upgrade kit's defense {still} at rest, {moving} moving");
+            }
+            finally
+            {
+                plate.Dispose();
+                keyboard.Dispose();
+                ram.Dispose();
+                far.active = false;
+            }
+            Minecart3D.Reset(); // a teleport
+            Check(!local.mount.Active, "a teleport out of the cart left the player in vanilla's cart");
+            Minecart3D.Update(1f / 60f, local, body, 0f, false, false);
+            body.Position = new Vector3(75.5f, -(FloorY - 4) - 0.82f, World3D.HomeZ + 0.5f);
+            Minecart3D.Update(1f / 60f, local, body, 0f, false, true);
+            Check(local.mount.Active, "could not board again");
+            Minecart3D.Dismount(body, jumpOff: false); // the grappling hook
+            Check(!local.mount.Active, "leaving with the hook left the player in vanilla's cart");
             Minecart3D.Reset();
         }
 

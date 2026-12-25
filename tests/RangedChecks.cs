@@ -578,7 +578,27 @@ public static class RangedChecks
                 TerrariumSystem.Player.SyncToTerraria(player);
                 Check(!global.CanHitPlayer(head, player, ref cd), $"{name}: hit player 15 layers away in depth");
             }
+            WeaverStars(Check);
         });
+
+    // The Milkyway Weaver's stars, which call more of the pillar's mobs, are drawn at its own depth.
+    private static void WeaverStars(Action<bool, string> check)
+    {
+        Setup();
+        Stand(Px, Home + 20f);
+        NPC weaver = Spawn(NPCID.StardustWormHead, Px - 12, Home);
+        float off = -1f;
+        for (int t = 0; t < 620 && off < 0f; t++)
+        {
+            weaver.life = weaver.lifeMax;
+            Tick();
+            foreach (Projectile p in Main.projectile)
+                if (p.active && p.type == ProjectileID.StardustTowerMark)
+                    off = MathF.Abs(Projectile3D.GetZ(p) - Enemy3D.GetZ(weaver));
+        }
+        check(off >= 0f, "Milkyway Weaver never drew its stars");
+        check(off < 3f, $"Milkyway Weaver's stars are {off:0.#} layers from it");
+    }
 
     // Swimming fish and jellyfish (aiStyle 16 and 18) must only swim where there is
     // water on their own depth layer, and fall/flop like vanilla out of water.

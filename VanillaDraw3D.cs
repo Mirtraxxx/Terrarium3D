@@ -1021,6 +1021,29 @@ public static class VanillaDraw3D
         return true;
     }
 
+    // Where a sword's arc (190) and the wave it throws (191) lie in the world. Their art is a circle around
+    // the projectile, turned from the aim: `along` is that aim, `side` what is up in 2D. The swing sweeps
+    // around the player from the right; the wave flies off as an arch, so it shows from behind as well.
+    private static void SlashPlane(Projectile proj, bool swing, bool firstPerson, out Vector3 along, out Vector3 side, out float turn)
+    {
+        float vz = Projectile3D.GetVz(proj);
+        along = new Vector3(proj.velocity.X, -proj.velocity.Y, vz);
+        float yaw = TerrariumSystem.Player.Yaw;
+        along = along.LengthSquared() > 1e-6f ? Vector3.Normalize(along) : new Vector3(-MathF.Sin(yaw), 0f, -MathF.Cos(yaw));
+        Vector3 right = Vector3.Cross(along, Vector3.Up);
+        right = right.LengthSquared() > 1e-4f ? Vector3.Normalize(right) : new Vector3(MathF.Cos(yaw), 0f, -MathF.Sin(yaw));
+        (float sin, float cos) = MathF.SinCos(swing ? firstPerson ? SwingRoll : 0.2f : WaveRoll);
+        side = right * cos + Vector3.Cross(right, along) * sin;
+        // The game turned the art by the aim's angle in the plane it ran in, which faces along the aim.
+        turn = -MathF.Atan2(proj.velocity.Y, MathF.Sqrt(proj.velocity.X * proj.velocity.X + vz * vz));
+        if (swing)
+            turn += SwingLead * MathF.Sign(proj.ai[0]); // brightest in front of the eyes, not beside them
+        (sin, cos) = MathF.SinCos(swing ? firstPerson ? SwingLift : 0f : WaveLift);
+        along = along * cos + Vector3.Cross(side, along) * sin;
+    }
+
+    private const float SwingRoll = 0.22f, SwingLift = 0.2f, SwingLead = 0.9f, WaveRoll = 0.2f, WaveLift = 0.75f;
+
     private static Vector3 ApplyTilt(Vector3 p, Vector3 pivot, Vector3 axis, float cosT, float sinT)
     {
         Vector3 v = p - pivot;
@@ -1234,6 +1257,20 @@ public static class VanillaDraw3D
             }
         }
 
+        bool isSwing = proj.aiStyle == 190, isSlash = isSwing || proj.aiStyle == 191;
+        Vector3 slashAlong = default, slashSide = default, slashCentre = projCenter3D;
+        float slashTurn = 0f;
+        if (isSlash)
+        {
+            bool own = isSwing && Vector3.DistanceSquared(eye, projCenter3D) < 6.25f;
+            SlashPlane(proj, isSwing, own, out slashAlong, out slashSide, out slashTurn);
+            if (own)
+            {
+                slashCentre = eye + slashAlong * 1.5f - Vector3.Up * 1.6f; // below the eyes, or it smears past them
+                gd.DepthStencilState = DepthStencilState.None; // the ground beside the feet would cut it, as it never does in 2D
+            }
+        }
+
         for (int i = 0; i < _sprites.Count; i++)
         {
             CapturedSprite sp = _sprites[i];
@@ -1362,12 +1399,19 @@ public static class VanillaDraw3D
                 if (isFpAttach && Vector3.DistanceSquared(eye, anchor) < 0.45f * 0.45f) continue;
             }
 
+            // The rim's sparkles lie along the blade; only the upright star at its tip faces the camera.
+            bool star = isSlash && sp.Texture != projTex && (sp.Rotation == 0f || sp.Rotation == MathHelper.PiOver2), inSlash = isSlash && !star;
+            if (isSlash)
+            {
+                Vector2 off = (sp.Position - proj.Center).RotatedBy(slashTurn) / 16f;
+                anchor = slashCentre + slashAlong * off.X - slashSide * off.Y;
+            }
+
             float fade = 1f;
             float meleeArcScale = 1f;
-            bool isMeleeArc = proj.type is ProjectileID.NightsEdge or ProjectileID.TrueNightsEdge
-                or ProjectileID.Excalibur or ProjectileID.TrueExcalibur
-                or ProjectileID.TerraBlade2 or ProjectileID.LightsBane or ProjectileID.TheHorsemansBlade;
-            if (isMeleeArc)
+            if (isSwing)
+                meleeArcScale = star ? 0.5f : 1f;
+            else if (proj.type == ProjectileID.LightsBane)
             {
                 // Keep the player's own swing arc visible at comfortable distance in front of the eye.
                 Vector3 toA = anchor - eye;
@@ -1469,7 +1513,13 @@ public static class VanillaDraw3D
             (float sin, float cos) = MathF.SinCos(angle);
             Vector3 ax = camRight * cos - camUp * sin;
             Vector3 ay = camRight * sin + camUp * cos;
-            if (isAttachProj && isWhip && whipAnchors != null)
+            if (inSlash)
+            {
+                (sin, cos) = MathF.SinCos(sp.Rotation + slashTurn);
+                ax = slashAlong * cos - slashSide * sin;
+                ay = slashAlong * sin + slashSide * cos;
+            }
+            else if (isAttachProj && isWhip && whipAnchors != null)
             {
                 Vector3 segDir = Vector3.Zero;
                 for (int n = i + 1; n < _sprites.Count; n++)

@@ -2144,6 +2144,8 @@ namespace Terrarium3D
                 SmartTools3D.PlaceTarget = null;
                 return false;
             }
+            if (SmartTools3D.FindPlatformFace(eye, dir, CurrentTarget?.Distance ?? reach, out cell))
+                return SmartTools3D.IsPlatformItem(held) || Player.CanPlaceAt(cell.X, cell.Y, cell.Z); // a platform does not trap the player
             if (CurrentTarget is { } h)
             {
                 cell = new(h.PlaceTx, h.PlaceTy, h.PlaceZ);

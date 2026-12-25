@@ -125,6 +125,7 @@ public static class Checks
         ("vanilla-draw-capture", AttackVisualChecks.ZenithAndBetsyCapture),
         ("taken-over-vanilla-path", AttackVisualChecks.TakenOverWeaponsUseVanillaPath),
         ("dust-depth", AttackVisualChecks.DustUsesSpawnerDepth),
+        ("slash-plane", AttackVisualChecks.SlashLiesAlongAim),
         ("vanilla-draw-restore", AttackVisualChecks.StateRestoredOnThrow),
         ("bench-attack-vfx", AttackVisualChecks.BenchAttackVfx),
         ("moon-lord", LateBossChecks.MoonLord),

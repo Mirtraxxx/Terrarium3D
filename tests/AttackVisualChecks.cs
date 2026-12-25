@@ -20,6 +20,7 @@ public static class AttackVisualChecks
         Main.tile = Headless.NewTilemap(Main.maxTilesX + 1, Main.maxTilesY + 1);
         for (int i = 0; i < Main.maxProjectiles; i++) Main.projectile[i] ??= new Projectile();
         for (int i = 0; i < Main.maxDust; i++) Main.dust[i] ??= new Dust();
+        for (int i = 0; i < Main.gore.Length; i++) Main.gore[i] ??= new Gore(); // Starfury sheds one now and then
         Projectile3D.InstallHooks();
         VanillaDraw3D.InstallHooks();
         Dust3D.InstallHooks();
@@ -395,6 +396,34 @@ public static class AttackVisualChecks
             throw new Exception($"Starfury 3D swing failed to hit enemy in front on player's layer (life {nearNpc.life})");
         if (farNpc.life < 500)
             throw new Exception($"Starfury wrongly hit enemy 14 tiles off in depth (life {farNpc.life})");
+    }
+
+    // A sword's arc lies along the aim in the world, not on a sheet facing the camera; the wave it throws rises as an arch.
+    public static void SlashLiesAlongAim()
+    {
+        EnsureWorld();
+        var plane = typeof(VanillaDraw3D).GetMethod("SlashPlane", Any);
+        var states = (Array)typeof(Projectile3D).GetField("States", Any).GetValue(null);
+        Projectile p = Main.projectile[5];
+        foreach (Vector3 way in new Vector3[] { new(0, 0, -1), new(1, 0, 0), new(-0.6f, 0.4f, 0.7f), new(0.1f, -0.6f, 0.8f) })
+            foreach (bool swing in new[] { true, false })
+            {
+                Vector3 aim = Vector3.Normalize(way), right = Vector3.Normalize(Vector3.Cross(aim, Vector3.Up));
+                p.SetDefaults(swing ? ProjectileID.TerraBlade2 : ProjectileID.TerraBlade2Shot);
+                (p.whoAmI, p.active, p.velocity) = (5, true, new Vector2(aim.X, -aim.Y));
+                p.ai[0] = 1f;
+                object state = states.GetValue(5);
+                state.GetType().GetField("Set").SetValue(state, true);
+                state.GetType().GetField("Vz").SetValue(state, aim.Z);
+                states.SetValue(state, 5);
+                object[] args = { p, swing, true, null, null, null };
+                plane.Invoke(null, args);
+                Vector3 along = (Vector3)args[3], side = (Vector3)args[4];
+                Checks.Assert(MathF.Abs(Vector3.Dot(along, side)) < 0.001f && Vector3.Dot(side, right) > 0.9f, $"slash at {way} is not from the right: {side}");
+                Checks.Assert(Vector3.Dot(along, aim) > (swing ? 0.95f : 0.6f) && along.Y > aim.Y - 0.01f, $"slash at {way} points to {along}");
+            }
+        p.active = false;
+        Projectile3D.Reset();
     }
 
     public static void DustUsesSpawnerDepth()

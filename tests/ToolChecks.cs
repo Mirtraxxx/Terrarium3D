@@ -1384,6 +1384,24 @@ public static class ToolChecks
             Vector3 offEye = body.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
             Checks.Assert(!FindCell(offEye, Vector3.UnitX, out _) && SmartTools3D.PlaceTarget == null,
                 "smart cursor off should not smart-extend a platform in empty air");
+
+            // 6. Aiming at a platform builds against the side aimed at. Stacking one on another keeps both.
+            ClearPocket();
+            Checks.Assert(World3D.PlaceBlock(StartX, Y + 1, off, TileID.Stone, 0) && World3D.PlaceBlock(StartX, Y, off, TileID.Platforms, 0), "stack: base");
+            body.Position = new Vector3(StartX - 1.5f, -Y - 1f, off + 0.5f);
+            for (int k = 1; k <= 2; k++)
+            {
+                Vector3 top = new(StartX + 0.5f, -Y + k - 1f, off + 0.5f), from = body.Position + new Vector3(0f, Player3D.EyeHeight + k, 0f);
+                int stack = plat.stack;
+                Checks.Assert(FindCell(from, Vector3.Normalize(top - from), out var over) && over == new SmartTools3D.Point3(StartX, Y - k, off), $"stack {k}: got {over}");
+                Checks.Assert(Placing3D.Place(p, plat, over.X, over.Y, over.Z) && plat.stack == stack - 1, $"stack {k}: not placed");
+                for (int below = 0; below <= k; below++)
+                    Checks.Assert(World3D.IsPlatform(StartX, Y - below, off), $"stack {k}: the platform {below} up broke");
+            }
+            int left = plat.stack;
+            Checks.Assert(!Placing3D.Place(p, plat, StartX, Y, off) && plat.stack == left, "a platform was replaced by another");
+            Vector3 beside = body.Position + new Vector3(0f, 0.8f, 0f), edge = new(StartX, -Y - 0.2f, off + 0.5f);
+            Checks.Assert(FindCell(beside, Vector3.Normalize(edge - beside), out var next) && next == new SmartTools3D.Point3(StartX - 1, Y, off), $"beside a platform: got {next}");
         }
         finally
         {

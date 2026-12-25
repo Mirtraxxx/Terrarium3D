@@ -3366,7 +3366,7 @@ public static class World3D
             return false;
         if (Door3D.IsClosedDoorTile(tileType))
             return Door3D.Place(tx, ty, z, tileType, style);
-        if (TryGetTileType(tx, ty, z, out _) || Crafting3D.TryFindAt(tx, ty, z, out _)
+        if (TryGetTileType(tx, ty, z, out _) || IsPlatform(tx, ty, z) || Crafting3D.TryFindAt(tx, ty, z, out _)
             || Chest3D.TryFindAt(tx, ty, z, out _) || Door3D.TryFindAt(tx, ty, z, out _))
             return false;
 

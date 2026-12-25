@@ -214,6 +214,33 @@ namespace Terrarium3D
             return found;
         }
 
+        // The first platform on the crosshair's line and the cell against the side it meets. Raycast3D sees blocks only.
+        internal static bool FindPlatformFace(Vector3 eye, Vector3 dir, float reach, out Point3 cell)
+        {
+            const float Thick = 0.5f;
+            cell = default;
+            var last = new Point3(int.MinValue, 0, 0);
+            var line = new Ray(eye, dir);
+            for (float d = 0f; d <= reach; d += 0.05f)
+            {
+                Vector3 p = eye + dir * d;
+                var at = new Point3((int)MathF.Floor(p.X), (int)MathF.Floor(-p.Y), (int)MathF.Floor(p.Z));
+                if (at == last)
+                    continue;
+                last = at;
+                if (!World3D.IsPlatform(at.X, at.Y, at.Z))
+                    continue;
+                Vector3 low = new(at.X, -at.Y - Thick, at.Z), size = new(1f, Thick, 1f);
+                if (line.Intersects(new BoundingBox(low, low + size)) is not { } hit || hit <= 0f || hit > reach)
+                    continue;
+                Vector3 off = (eye + dir * hit - low) / size - new Vector3(0.5f), far = new(MathF.Abs(off.X), MathF.Abs(off.Y), MathF.Abs(off.Z));
+                cell = far.Y >= far.X && far.Y >= far.Z ? at with { Y = at.Y - Math.Sign(off.Y) }
+                    : far.X >= far.Z ? at with { X = at.X + Math.Sign(off.X) } : at with { Z = at.Z + Math.Sign(off.Z) };
+                return true;
+            }
+            return false;
+        }
+
         // Aiming past an edge builds onto it: the empty cell against the world nearest the crosshair's line.
         internal static bool FindBuildCell(Vector3 eye, Vector3 dir, float reach, Player3D body, bool platform, out Point3 cell)
         {

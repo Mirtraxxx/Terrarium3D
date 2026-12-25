@@ -430,6 +430,115 @@ public static class RendererChecks
         }
     }
 
+    // Moving 80 blocks across a Forest -> Snow boundary must leave every painted vertex in a fixed
+    // stretch of world unchanged (position, UVs, color, biome), blend smoothly without a vertical
+    // cliff cutoff, and close the horizon skirt around the full 360-degree loop with zero gaps.
+    public static void BiomeBackgroundFixed()
+    {
+        Fresh();
+        Main.worldID = 991144;
+        Main.maxTilesX = 1200;
+        Main.maxTilesY = 400;
+        Main.worldSurface = 140;
+        Main.rockLayer = 220;
+        Main.tile = Headless.NewTilemap(1201, 401);
+        for (int x = 1; x < 1199; x++)
+        {
+            int gy = x < 600 ? 120 : 128; // height step across the Forest -> Snow boundary at x=600
+            ushort top = x < 600 ? TileID.Grass : TileID.SnowBlock;
+            ushort sub = x < 600 ? TileID.Dirt : TileID.SnowBlock;
+            for (int y = gy; y < 260; y++)
+            {
+                Tile t = Main.tile[x, y];
+                t.HasTile = true;
+                t.TileType = y == gy ? top : sub;
+            }
+        }
+        World3D.Reset();
+
+        int depth = World3D.Depth;
+        var bg = new BiomeBackground3D();
+        static (int Width, int Height) Size(int _) => (512, 256);
+
+        var (zOut, xSpan, height, _, sinkBase, ridgeLift) = BiomeBackground3D.SurfaceLayerSpec(0);
+        Color tint = Color.White, haze = new(185, 224, 252);
+
+        List<Microsoft.Xna.Framework.Graphics.VertexPositionColorTexture> Slice(BiomeBackground3D.BiomeKind kind, float minX, float maxX)
+        {
+            var result = new List<Microsoft.Xna.Framework.Graphics.VertexPositionColorTexture>();
+            var span = bg.LastBiomeBatch(kind);
+            for (int i = 0; i < span.Length; i++)
+            {
+                var v = span[i];
+                if (v.Position.X >= minX && v.Position.X <= maxX)
+                    result.Add(v);
+            }
+            return result;
+        }
+
+        // Compare a fixed world stretch [480, 720] crossing the x=600 boundary from eyeX=560 and eyeX=640 (80 blocks apart).
+        const float minCheckX = 480f, maxCheckX = 720f;
+        bg.UpdateSurface(560, depth);
+        bg.BuildSurfaceLayer(560f, depth, 0, zOut, xSpan, height, sinkBase, ridgeLift, tint, haze, true, Size);
+        var forestA = Slice(BiomeBackground3D.BiomeKind.Forest, minCheckX, maxCheckX);
+        var snowA = Slice(BiomeBackground3D.BiomeKind.Snow, minCheckX, maxCheckX);
+        var loop = bg.LastLoopPositions.ToArray();
+        var skirt = bg.LastSkirt.ToArray();
+
+        bg.UpdateSurface(640, depth);
+        bg.BuildSurfaceLayer(640f, depth, 0, zOut, xSpan, height, sinkBase, ridgeLift, tint, haze, true, Size);
+        var forestB = Slice(BiomeBackground3D.BiomeKind.Forest, minCheckX, maxCheckX);
+        var snowB = Slice(BiomeBackground3D.BiomeKind.Snow, minCheckX, maxCheckX);
+
+        Checks.Assert(forestA.Count > 0 && snowA.Count > 0, $"missing Forest/Snow vertices in fixed slice: F={forestA.Count}, S={snowA.Count}");
+        void AssertSame(string name, List<Microsoft.Xna.Framework.Graphics.VertexPositionColorTexture> a, List<Microsoft.Xna.Framework.Graphics.VertexPositionColorTexture> b)
+        {
+            Checks.Assert(a.Count == b.Count, $"{name}: vertex count changed across 80-block walk ({a.Count} -> {b.Count})");
+            for (int i = 0; i < a.Count; i++)
+            {
+                Checks.Assert(Vector3.Distance(a[i].Position, b[i].Position) < 0.001f,
+                    $"{name}[{i}]: position shifted {a[i].Position} -> {b[i].Position}");
+                Checks.Assert(Vector2.Distance(a[i].TextureCoordinate, b[i].TextureCoordinate) < 0.0005f,
+                    $"{name}[{i}]: UV shifted {a[i].TextureCoordinate} -> {b[i].TextureCoordinate}");
+                Checks.Assert(a[i].Color == b[i].Color,
+                    $"{name}[{i}]: color/alpha shifted {a[i].Color} -> {b[i].Color}");
+            }
+        }
+        AssertSame("Forest", forestA, forestB);
+        AssertSame("Snow", snowA, snowB);
+
+        // Verify the Forest -> Snow alpha transition ramps smoothly without a hard vertical cliff cutoff.
+        var northSnow = snowA.Where(v => v.Position.Z < 0f && v.Position.Y < -100f).GroupBy(v => v.Position.X)
+            .OrderBy(g => g.Key).Select(g => (X: g.Key, A: g.Average(v => v.Color.A / 255f))).ToList();
+        Checks.Assert(northSnow.Count >= 4 && northSnow.First().A < 0.25f && northSnow.Last().A > 0.75f,
+            $"Snow boundary ramp missing or abrupt (n={northSnow.Count}, first={northSnow.FirstOrDefault().A:F2}, last={northSnow.LastOrDefault().A:F2})");
+        for (int i = 1; i < northSnow.Count; i++)
+        {
+            float dx = northSnow[i].X - northSnow[i - 1].X;
+            if (dx < 1f) continue;
+            float da = MathF.Abs(northSnow[i].A - northSnow[i - 1].A);
+            Checks.Assert(da < 0.45f, $"Snow vertical cut between x={northSnow[i - 1].X} ({northSnow[i - 1].A:F2}) and x={northSnow[i].X} ({northSnow[i].A:F2})");
+        }
+
+        // Verify full 360-degree closure with zero angular gaps around (eyeX=560, z=depth/2).
+        Checks.Assert(loop.Length >= 32 && skirt.Length == loop.Length * 6,
+            $"skirt does not match closed loop: loop={loop.Length}, skirt={skirt.Length}");
+        float zMid = depth * 0.5f;
+        var angles = loop.Select(p => MathF.Atan2(p.Z - zMid, p.X - 560f)).OrderBy(a => a).ToList();
+        float maxGap = (angles[0] + MathF.Tau) - angles[^1];
+        for (int i = 1; i < angles.Count; i++)
+            maxGap = MathF.Max(maxGap, angles[i] - angles[i - 1]);
+        Checks.Assert(maxGap < MathHelper.ToRadians(25f), $"horizon loop has an angular gap of {MathHelper.ToDegrees(maxGap):F1} deg");
+        for (int i = 0; i < loop.Length; i++)
+        {
+            Vector3 a = loop[i], b = loop[(i + 1) % loop.Length];
+            Vector3 s0 = skirt[i * 6].Position, s1 = skirt[i * 6 + 1].Position;
+            Checks.Assert(MathF.Abs(s0.X - a.X) < 0.01f && MathF.Abs(s0.Z - a.Z) < 0.01f
+                && MathF.Abs(s1.X - b.X) < 0.01f && MathF.Abs(s1.Z - b.Z) < 0.01f,
+                $"skirt segment {i} detached from horizon loop");
+        }
+    }
+
     private static HashSet<Renderer3D.Chunk> Rebuilt(Renderer3D renderer, Dictionary<Renderer3D.Chunk, int> before)
         => renderer.Chunks.Where(c => before.TryGetValue(c, out int serial) && c.MeshSerial != serial).ToHashSet();
 

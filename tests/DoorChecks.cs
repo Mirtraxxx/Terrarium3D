@@ -40,7 +40,7 @@ public static class DoorChecks
     private static ushort DoorTile => Main.tile[Door, FloorY - 2].TileType;
     private static bool Open => DoorTile is TileID.OpenDoor or TileID.TallGateOpen;
 
-    private static bool Until(Func<bool> done, int ticks, NPC npc)
+    internal static bool Until(Func<bool> done, int ticks, NPC npc)
     {
         for (int t = 0; t < ticks && !done(); t++)
         {
@@ -107,7 +107,7 @@ public static class DoorChecks
             check(!Until(() => Open, 600, away), "a walker on another layer opened the door");
         });
 
-    private static void Run(Action<Action<bool, string>> run)
+    internal static void Run(Action<Action<bool, string>> run)
     {
         var failures = new List<string>();
         try

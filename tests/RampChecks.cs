@@ -93,6 +93,35 @@ public static class RampChecks
         edges[key] = edges.GetValueOrDefault(key) + (turned ? -1 : 1);
     }
 
+    // A zombie follows the player over a hill, on the ground as it is drawn.
+    public static void Mob()
+    {
+        foreach (var shape in Enum.GetValues<GroundShape>())
+            With(shape, _ => DoorChecks.Run(check =>
+            {
+                RangedChecks.Setup();
+                for (int i = 0; i < 12; i++)
+                    SyntheticWorld.Fill(150 + i, 150 - Math.Min(i + 1, 12 - i), 150 + i, 149, TileID.Stone);
+                World3D.Reset();
+                float z = World3D.HomeZ + 0.5f, sunk = 0f, before = -150f, jolt = 0f;
+                RangedChecks.Stand(168, z);
+                NPC zombie = RangedChecks.Spawn(NPCID.Zombie, 147, z);
+                bool there = DoorChecks.Until(() =>
+                {
+                    Vector3 at = Enemy3D.GetWorldBottom(zombie);
+                    jolt = MathF.Max(jolt, MathF.Abs(at.Y - before));
+                    before = at.Y;
+                    float floor = Ramps3D.FloorUnder(at, 0.9f, 0.1f);
+                    if (!float.IsNaN(floor))
+                        sunk = MathF.Max(sunk, floor - at.Y);
+                    return at.X > 163f;
+                }, 1500, zombie);
+                Console.WriteLine($"  {shape}: zombie {(there ? "over" : "stuck at " + Enemy3D.GetWorldBottom(zombie))}, in the ground by up to {sunk:0.##}, biggest jolt {jolt:0.##}");
+                check(there, $"{shape}: the zombie never got over the hill");
+                check(shape == GroundShape.Cubes || sunk < 0.05f && jolt < 0.4f, $"{shape}: in the ground by {sunk}, jolt {jolt}");
+            }));
+    }
+
     // A hill of one-block steps, 12 up and 12 down.
     private static void Walked(GroundShape shape)
     {

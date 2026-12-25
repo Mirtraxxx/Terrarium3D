@@ -1326,7 +1326,8 @@ public static partial class Enemy3D
     {
         float px = s.Pos.X - MathF.Sin(s.Yaw) * 1.2f;
         float pz = s.Pos.Z - MathF.Cos(s.Yaw) * 1.2f;
-        return World3D.IsSolid((int)MathF.Floor(px), -(int)MathF.Floor(s.Pos.Y + 1.5f) - 1, (int)MathF.Floor(pz));
+        return World3D.IsSolid((int)MathF.Floor(px), -(int)MathF.Floor(s.Pos.Y + 1.5f) - 1, (int)MathF.Floor(pz))
+            && !Ramps3D.Climbs(s.Pos, px, pz);
     }
 
     private static bool PlayerHigher(Player3D player, MobState s) => player.Position.Y - s.Pos.Y > 1.5f;
@@ -1339,7 +1340,7 @@ public static partial class Enemy3D
         int tx = (int)MathF.Floor(px);
         int iz = (int)MathF.Floor(pz);
         if (World3D.IsSolid(tx, -(int)MathF.Floor(s.Pos.Y + 1.5f) - 1, iz))
-            return true;
+            return !Ramps3D.Climbs(s.Pos, px, pz);
         int feet = (int)MathF.Floor(s.Pos.Y);
         for (int d = 1; d <= 3; d++)
         {

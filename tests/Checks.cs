@@ -35,6 +35,7 @@ public static class Checks
         ("ramps-soft", () => RampChecks.Drawn(GroundShape.Soft)),
         ("ramps-full", () => RampChecks.Drawn(GroundShape.Ramps)),
         ("ramps-walk", RampChecks.Walk),
+        ("ramps-mob", RampChecks.Mob),
         ("mesh-torches", RendererChecks.MeshTorches),
         ("mining-swell", RendererChecks.MiningSwell),
         ("mesh-backdrop", RendererChecks.MeshBackdrop),

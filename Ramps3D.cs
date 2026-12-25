@@ -245,7 +245,7 @@ internal static class Ramps3D
             if (!World3D.IsSolid(ix, -iy - 1, iz))
                 continue;
             float top = iy + 1f;
-            if (iy <= footRow && TryShape(ix, -iy - 1, iz, out Shape shape))
+            if (iy <= footRow + 1 && TryShape(ix, -iy - 1, iz, out Shape shape))
             {
                 (float beside, top) = Beside(shape, feet, ix, iy, iz);
                 if (feet.Y >= top)
@@ -286,6 +286,11 @@ internal static class Ramps3D
         float x = Math.Clamp(feet.X - ix, 0f, 1f), z = Math.Clamp(feet.Z - iz, 0f, 1f);
         return (MathF.Abs(feet.X - ix - x) + MathF.Abs(feet.Z - iz - z), iy + shape.Top(x, z));
     }
+
+    // A slope looks like a wall to a probe at knee height: is it one that can be walked up?
+    internal static bool Climbs(Vector3 feet, float x, float z)
+        => On && !float.IsNaN(FloorUnder(new Vector3(x, feet.Y, z), 1.75f, 0f))
+            && !float.IsNaN(FloorUnder(new Vector3((feet.X + x) * 0.5f, feet.Y, (feet.Z + z) * 0.5f), 1f, 0f));
 
     // True when a body with its feet here stands over this cell's slope, not in it.
     internal static bool StandsOver(Vector3 feet, int tx, int ty, int z)

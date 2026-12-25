@@ -780,6 +780,7 @@ namespace Terrarium3D
             if (!ridingCart)
                 Liquid3D.UpdatePlayerLiquid(dt, Player, jump);
             LiquidFlow3D.Step();
+            FallingBlocks3D.Step(local, Player);
             PlayerBillboard3D.Tick(Player, local.HeldItem, ridingCart || Mount3D.IsRiding);
             Player.SyncToTerraria(local);
             if (!SandboxHooks.GodMode)

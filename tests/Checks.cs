@@ -138,6 +138,7 @@ public static class Checks
         ("tool-pickaxe", ToolChecks.Pickaxe),
         ("tool-axe-hammer", ToolChecks.AxeAndHammer),
         ("tool-actuated", ToolChecks.ActuatedBlocks),
+        ("tool-falling-blocks", ToolChecks.FallingBlocks),
         ("cave-height", CaveHeightChecks.Run),
         ("two-worlds", WorldSwitchChecks.CreatedInARow),
         ("round-land", ReliefChecks.Run),

@@ -643,4 +643,122 @@ public static class ToolChecks
         Checks.Assert(actuatedBright < normalBright * 0.55f && actuatedBright > normalBright * 0.20f,
             $"actuated block not dimmed to ~40%: normal={normalBright:F1}, actuated={actuatedBright:F1}");
     }
+
+    // Item 4: Sand, silt, slush and other falling blocks fall when their support is mined
+    // or blown up off the vanilla 2D layer too, land, stack, hurt like vanilla, and settle
+    // with zero idle work.
+    public static void FallingBlocks()
+    {
+        Player p = SetupArena();
+        int offZ = World3D.HomeZ + 20;
+        // Clear open air corridor at offZ from FloorY-12..FloorY-1 and ensure solid floor at FloorY
+        for (int x = 140; x <= 190; x++)
+        {
+            for (int y = FloorY - 12; y < FloorY; y++)
+                World3D.MineBlock(x, y, offZ);
+            if (!World3D.IsSolid(x, FloorY, offZ))
+                World3D.PlaceBlock(x, FloorY, offZ, TileID.Stone);
+        }
+
+        Type fbType = typeof(World3D).Assembly.GetType("Terrarium3D.FallingBlocks3D");
+        Checks.Assert(fbType != null, "FallingBlocks3D class missing");
+        MethodInfo step = fbType.GetMethod("Step", Any);
+        PropertyInfo activeCount = fbType.GetProperty("ActiveCount", Any);
+        PropertyInfo pendingCount = fbType.GetProperty("PendingCount", Any);
+        Checks.Assert(step != null && activeCount != null && pendingCount != null, "FallingBlocks3D API missing");
+
+        void SettleFalling(Player pl, Player3D p3d, int maxTicks = 180)
+        {
+            for (int t = 0; t < maxTicks; t++)
+            {
+                step.Invoke(null, new object[] { pl, p3d, 32 });
+                if ((int)activeCount.GetValue(null) == 0 && (int)pendingCount.GetValue(null) == 0)
+                    break;
+            }
+        }
+
+        // 1. Mining support beneath stacked Sand + Silt + Slush off HomeZ -> all 3 fall and stack in order
+        Checks.Assert(World3D.PlaceBlock(150, FloorY - 4, offZ, TileID.Stone), "place support");
+        Checks.Assert(World3D.PlaceBlock(150, FloorY - 5, offZ, TileID.Sand), "place sand");
+        Checks.Assert(World3D.PlaceBlock(150, FloorY - 6, offZ, TileID.Silt), "place silt");
+        Checks.Assert(World3D.PlaceBlock(150, FloorY - 7, offZ, TileID.Slush), "place slush");
+
+        Checks.Assert(World3D.MineBlock(150, FloorY - 4, offZ), "mine support");
+        SettleFalling(null, null);
+
+        Checks.Assert(!World3D.IsSolid(150, FloorY - 5, offZ) && !World3D.IsSolid(150, FloorY - 6, offZ) && !World3D.IsSolid(150, FloorY - 7, offZ),
+            "falling blocks stayed floating after support mined");
+        Checks.Assert(World3D.TryGetTileType(150, FloorY - 1, offZ, out ushort b1) && b1 == TileID.Sand, $"bottom landed block was {b1}, expected Sand");
+        Checks.Assert(World3D.TryGetTileType(150, FloorY - 2, offZ, out ushort b2) && b2 == TileID.Silt, $"middle landed block was {b2}, expected Silt");
+        Checks.Assert(World3D.TryGetTileType(150, FloorY - 3, offZ, out ushort b3) && b3 == TileID.Slush, $"top landed block was {b3}, expected Slush");
+
+        // 2. Explosion (CarveSphereCrater) beneath Ebonsand, Crimsand, Pearlsand, ShellPile off HomeZ
+        ushort[] others = { TileID.Ebonsand, TileID.Crimsand, TileID.Pearlsand, TileID.ShellPile };
+        for (int i = 0; i < others.Length; i++)
+        {
+            int x = 156 + i * 3;
+            Checks.Assert(World3D.PlaceBlock(x, FloorY - 4, offZ, TileID.Stone), "place blast support");
+            Checks.Assert(World3D.PlaceBlock(x, FloorY - 5, offZ, others[i]), $"place {others[i]}");
+            World3D.CarveSphereCrater(x, FloorY - 4, offZ, 0.5f);
+        }
+        SettleFalling(null, null);
+        for (int i = 0; i < others.Length; i++)
+        {
+            int x = 156 + i * 3;
+            Checks.Assert(World3D.TryGetTileType(x, FloorY - 1, offZ, out ushort landed) && landed == others[i],
+                $"blasted falling block {others[i]} did not land at ({x}, {FloorY - 1}, {offZ}), got {landed}");
+        }
+
+        // 3. Falling sand hurts player at same Z, does NOT hurt player on another Z
+        Checks.Assert(World3D.PlaceBlock(172, FloorY - 5, offZ, TileID.Stone), "place drop support");
+        Checks.Assert(World3D.PlaceBlock(172, FloorY - 6, offZ, TileID.Sand), "place drop sand");
+        p.statLife = 500; p.immune = false; p.immuneTime = 0;
+        TerrariumSystem.Player.Position = new Vector3(172.5f, -FloorY, offZ + 0.5f);
+        World3D.MineBlock(172, FloorY - 5, offZ);
+        SettleFalling(p, TerrariumSystem.Player);
+        Checks.Assert(p.statLife < 500, $"falling sand did not hurt player at same Z (life={p.statLife})");
+
+        Checks.Assert(World3D.PlaceBlock(175, FloorY - 5, offZ, TileID.Stone), "place drop support 2");
+        Checks.Assert(World3D.PlaceBlock(175, FloorY - 6, offZ, TileID.Sand), "place drop sand 2");
+        p.statLife = 500; p.immune = false; p.immuneTime = 0;
+        TerrariumSystem.Player.Position = new Vector3(175.5f, -FloorY, offZ + 10.5f);
+        World3D.MineBlock(175, FloorY - 5, offZ);
+        SettleFalling(p, TerrariumSystem.Player);
+        Checks.Assert(p.statLife == 500, $"falling sand hurt player 10 layers away (life={p.statLife})");
+
+        // 4. Falling sand hurts an active mob at the same Z
+        RangedChecks.Setup();
+        for (int y = FloorY - 10; y < FloorY; y++)
+            World3D.MineBlock(178, y, offZ);
+        if (!World3D.IsSolid(178, FloorY, offZ))
+            World3D.PlaceBlock(178, FloorY, offZ, TileID.Stone);
+        NPC mob = RangedChecks.Spawn(NPCID.Zombie, 178, offZ + 0.5f);
+        mob.life = mob.lifeMax = 200;
+        Checks.Assert(World3D.PlaceBlock(178, FloorY - 5, offZ, TileID.Stone), "place mob support");
+        Checks.Assert(World3D.PlaceBlock(178, FloorY - 6, offZ, TileID.Sand), "place mob sand");
+        World3D.MineBlock(178, FloorY - 5, offZ);
+        SettleFalling(null, null);
+        Checks.Assert(mob.life < 200, $"falling sand did not hurt mob (life={mob.life})");
+        mob.active = false;
+
+        // 5. Chest protection: sand directly supporting a 3D chest does NOT fall
+        Checks.Assert(World3D.PlaceBlock(182, FloorY - 3, offZ, TileID.Stone), "place chest base");
+        Checks.Assert(World3D.PlaceBlock(182, FloorY - 4, offZ, TileID.Sand), "place sand under chest");
+        Checks.Assert(World3D.PlaceBlock(183, FloorY - 4, offZ, TileID.Stone), "place chest right support");
+        Checks.Assert(Chest3D.Place(182, FloorY - 5, offZ, TileID.Containers, 0, ItemID.Chest), "place 3D chest");
+        Checks.Assert(World3D.MineBlock(182, FloorY - 3, offZ), "mine under sand supporting chest");
+        SettleFalling(null, null);
+        Checks.Assert(World3D.TryGetTileType(182, FloorY - 4, offZ, out ushort underChest) && underChest == TileID.Sand,
+            "sand supporting a 3D chest fell");
+
+        // 6. Settled state does zero work and allocates 0 bytes
+        Checks.Assert((int)activeCount.GetValue(null) == 0 && (int)pendingCount.GetValue(null) == 0, "falling blocks did not settle");
+        var stepFn = step.CreateDelegate<Action<Player, Player3D, int>>();
+        stepFn(p, TerrariumSystem.Player, 32); // warm JIT
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 60; i++)
+            stepFn(p, TerrariumSystem.Player, 32);
+        long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        Checks.Assert(allocAfter - allocBefore == 0, $"settled FallingBlocks3D.Step allocated {allocAfter - allocBefore} bytes");
+    }
 }

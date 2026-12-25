@@ -892,6 +892,7 @@ public static class World3D
         Natural3D.Reset();
         Spread3D.Reset();
         LiquidFlow3D.Reset();
+        FallingBlocks3D.Reset();
         RecordWorldChange();
     }
 
@@ -2796,6 +2797,25 @@ public static class World3D
         else
             RecordSingleEdit(tx, ty);
         LiquidFlow3D.NotifyEdit(tx, ty, z);
+        FallingBlocks3D.NotifyEdit(tx, ty, z);
+    }
+
+    // Removes an off-Home falling voxel cleanly without dropping an item.
+    internal static void DetachFallingVoxel(int tx, int ty, int z)
+    {
+        long key = Key(tx, ty, z);
+        ActuatedVoxels.Remove(key);
+        SetOverride(key, 0);
+        RecordSingleEdit(tx, ty);
+        LiquidFlow3D.NotifyEdit(tx, ty, z);
+    }
+
+    // Lands an off-Home falling voxel as a solid block.
+    internal static void LandFallingVoxel(int tx, int ty, int z, ushort tileType)
+    {
+        SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));
+        RecordSingleEdit(tx, ty);
+        LiquidFlow3D.NotifyEdit(tx, ty, z);
     }
 
     // Main.tile changes made by vanilla calls cascade (trees, doors, multi-tile
@@ -3159,7 +3179,10 @@ public static class World3D
                     carvedZs.Add(z);
                 }
                 foreach (int czCarved in carvedZs)
+                {
                     LiquidFlow3D.NotifyEdit(tx, ty, czCarved);
+                    FallingBlocks3D.NotifyEdit(tx, ty, czCarved);
+                }
                 if (carved == before)
                     continue;
                 try
@@ -3203,6 +3226,7 @@ public static class World3D
             RecordSingleEdit(tx, ty);
 
         LiquidFlow3D.NotifyEdit(tx, ty, z);
+        FallingBlocks3D.NotifyPlaced(tx, ty, z, (ushort)tileType);
 
         try
         {

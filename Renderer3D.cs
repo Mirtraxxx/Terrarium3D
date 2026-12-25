@@ -461,6 +461,7 @@ namespace Terrarium3D
                 }
 
                 DrawMiningCracks(gd);
+                DrawFallingBlocks(gd);
 
                 // Live NPCs & enemies as cutout 3D billboards.
                 DrawNpcs(gd, player, forward);
@@ -4002,6 +4003,47 @@ namespace Terrarium3D
             DrawBoxes(gd, _crackFaces, count);
             gd.DepthStencilState = depth;
             gd.BlendState = blend;
+        }
+
+        private readonly VertexPositionColorTexture[] _fallingVerts = new VertexPositionColorTexture[36];
+
+        private void DrawFallingBlocks(GraphicsDevice gd)
+        {
+            if (FallingBlocks3D.ActiveCount == 0)
+                return;
+            var blocks = FallingBlocks3D.Active;
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                FallingBlocks3D.Block b = blocks[i];
+                if (!TryGetTileTextureCached(b.TileType, out Texture2D tex))
+                    continue;
+                UVRect rect = ComputeTileRect(tex);
+                float x0 = b.Tx, x1 = b.Tx + 1f;
+                float cy = -b.Y / 16f, yBot = cy - 0.5f, yTop = cy + 0.5f;
+                float z0 = b.Z, z1 = b.Z + 1f;
+                Color light = EntityLight(b.Tx, Math.Clamp((int)(b.Y / 16f), 0, Main.maxTilesY - 1), PropFloor, b.Z + 0.5f);
+                Color xSide = light * 0.85f, zSide = light * 0.66f, bottom = light * 0.57f;
+                Vector3 a = new(x0, yBot, z0), c0 = new(x1, yBot, z0), c1 = new(x1, yBot, z1), d = new(x0, yBot, z1);
+                Vector3 e = new(x0, yTop, z0), f = new(x1, yTop, z0), g = new(x1, yTop, z1), h = new(x0, yTop, z1);
+                int n = 0;
+                void Quad(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Color shade)
+                {
+                    _fallingVerts[n++] = new(p0, shade, MapUv(Vector2.Zero, rect));
+                    _fallingVerts[n++] = new(p1, shade, MapUv(Vector2.UnitX, rect));
+                    _fallingVerts[n++] = new(p2, shade, MapUv(Vector2.One, rect));
+                    _fallingVerts[n++] = new(p0, shade, MapUv(Vector2.Zero, rect));
+                    _fallingVerts[n++] = new(p2, shade, MapUv(Vector2.One, rect));
+                    _fallingVerts[n++] = new(p3, shade, MapUv(Vector2.UnitY, rect));
+                }
+                Quad(e, f, g, h, light);
+                Quad(d, c1, c0, a, bottom);
+                Quad(a, c0, f, e, zSide);
+                Quad(d, h, g, c1, zSide);
+                Quad(a, e, h, d, xSide);
+                Quad(c0, c1, g, f, xSide);
+                _effect.Texture = tex;
+                DrawBoxes(gd, _fallingVerts, n);
+            }
         }
 
         // HitTile.DrawFreshAnimations: for 10 ticks after a hit that leaves the block at

@@ -2110,7 +2110,7 @@ public static class World3D
             // Organic relief only touches outer layers; HomeZ +/- 1 stays 100%
             // faithful to the vanilla 2D slice so the floor near home never breaks.
             int fromHome = Math.Abs(z - e.HomeZ);
-            if (e.Organic && fromHome >= 1 && e.Depth >= 60 && ty >= e.Surface - 42 && ty < e.Underworld - 10)
+            if (e.Organic && fromHome >= 1 && e.Depth >= 60 && ty < e.Underworld - 10)
             {
                 int crimson = CrimsonVeins3D.At(tx, ty, z, e.Depth, e.Surface, e.HomeZ);
                 if (crimson != CrimsonVeins3D.NoClaim)

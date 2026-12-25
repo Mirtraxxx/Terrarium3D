@@ -44,18 +44,41 @@ internal static class CrimsonVeinsChecks
             }
         }
 
-        // Entrance tunnel from mouth down to the central chamber.
-        CarveTunnel(180, 95, 198, 130, 6);
-        CarveTunnel(198, 130, 226, 165, 6);
-        CarveTunnel(226, 165, MidX, MidY, 7);
+        // Entrance tunnel from mouth down to the central chamber (with a bend near surface
+        // so the test exercises the throat lining and smooth elbow cross-section).
+        CarveTunnel(180, 95, 196, 128, 6);
+        CarveTunnel(196, 128, 228, 160, 6);
+        CarveTunnel(228, 160, MidX, MidY, 7);
 
         // Big round central chamber.
         CarveBall(MidX, MidY, MidR);
 
-        // Three finger tunnels radiating out, each ending in a small chamber with a Crimson Heart.
-        foreach (var (hx, hy) in Hearts)
+        // Four finger tunnels radiating out, each ending in a small chamber with a Crimson Heart.
+        // Seal one finger with a 3-tile Crimstone wall on the 2D map, matching vanilla worldgen.
+        for (int hi = 0; hi < Hearts.Length; hi++)
         {
-            CarveTunnel(MidX, MidY, hx, hy, 5);
+            var (hx, hy) = Hearts[hi];
+            if (hi == 0)
+            {
+                float vx = MidX - hx, vy = MidY - hy;
+                float len = MathF.Sqrt(vx * vx + vy * vy);
+                int stopX = (int)MathF.Round(hx + vx / len * 15f);
+                int stopY = (int)MathF.Round(hy + vy / len * 15f);
+                CarveTunnel(MidX, MidY, stopX, stopY, 5);
+                // Keep CrimstoneUnsafe wall across the 3-tile seal, matching vanilla worldgen.
+                for (int s = 0; s <= 15; s++)
+                {
+                    int wx = (int)MathF.Round(hx + vx / len * s);
+                    int wy = (int)MathF.Round(hy + vy / len * s);
+                    for (int dy = -3; dy <= 3; dy++)
+                        for (int dx = -3; dx <= 3; dx++)
+                            Main.tile[wx + dx, wy + dy].WallType = WallID.CrimstoneUnsafe;
+                }
+            }
+            else
+            {
+                CarveTunnel(MidX, MidY, hx, hy, 5);
+            }
             CarveBall(hx, hy, 7);
             for (int dy = 0; dy < 2; dy++)
                 for (int dx = 0; dx < 2; dx++)
@@ -256,6 +279,105 @@ internal static class CrimsonVeinsChecks
                 int hz = World3D.Home(hx, hy);
                 Checks.Assert(seen[Pack(hx, hy, hz)],
                     $"heart at ({hx},{hy},{hz}) is not reachable from the big chamber through open cells");
+            }
+
+            // 4. Every heart room is reached from the big chamber by a body 1 wide and 3 high.
+            bool Clear3(int x, int y, int z)
+            {
+                if (x < x0 || x >= x1 || y < y0 || y + 2 >= y1 || z < 0 || z >= depth) return false;
+                for (int k = 0; k < 3; k++)
+                {
+                    int c = cells[Pack(x, y + k, z)];
+                    if (c != 0 && Main.tileSolid[c - 1] && !Main.tileSolidTop[c - 1]) return false;
+                }
+                return true;
+            }
+            int sy = MidY;
+            while (sy > y0 && !Clear3(MidX, sy, startZ)) sy--;
+            Checks.Assert(Clear3(MidX, sy, startZ), "no 1x3 starting space in big chamber");
+            var seen3 = new bool[bw * bh * depth];
+            var q3 = new Queue<int>();
+            int s3 = Pack(MidX, sy, startZ);
+            seen3[s3] = true;
+            q3.Enqueue(s3);
+            while (q3.Count > 0)
+            {
+                int i = q3.Dequeue();
+                int z = i % depth, x = x0 + (i / depth) % bw, y = y0 + i / depth / bw;
+                void Visit3(int nx, int ny, int nz)
+                {
+                    if (!Clear3(nx, ny, nz)) return;
+                    int j = Pack(nx, ny, nz);
+                    if (seen3[j]) return;
+                    seen3[j] = true;
+                    q3.Enqueue(j);
+                }
+                Visit3(x - 1, y, z); Visit3(x + 1, y, z);
+                Visit3(x, y - 1, z); Visit3(x, y + 1, z);
+                Visit3(x, y, z - 1); Visit3(x, y, z + 1);
+            }
+            foreach (var (hx, hy) in Hearts)
+            {
+                int hz = World3D.Home(hx, hy);
+                bool reached3 = false;
+                for (int dy = -4; dy <= 2 && !reached3; dy++)
+                    for (int dx = -3; dx <= 3 && !reached3; dx++)
+                        for (int dz = -4; dz <= 4 && !reached3; dz++)
+                        {
+                            int rx = hx + dx, ry = hy + dy, rz = hz + dz;
+                            if (Clear3(rx, ry, rz) && seen3[Pack(rx, ry, rz)])
+                                reached3 = true;
+                        }
+                Checks.Assert(reached3,
+                    $"heart room at ({hx},{hy},{hz}) is not reachable from the big chamber by a 1x3 body");
+            }
+
+            // 5. No dirt within the tunnel's lining at the entrance throat.
+            int throatY0 = Math.Max(98, Surface - 14), throatY1 = Surface + 8;
+            for (int y = throatY0; y <= throatY1; y++)
+                for (int x = 160; x < 240; x++)
+                {
+                    if (y <= Natural3D.GroundTop(x) + 2) continue;
+                    for (int z = 0; z < depth; z++)
+                    {
+                        if (!World3D.TryGetTileType(x, y, z, out ushort t) || t != TileID.Dirt) continue;
+                        if (!World3D.IsSolid(x, y, z)) continue;
+                        bool touchesThroatAir = false;
+                        for (int dz = -1; dz <= 1 && !touchesThroatAir; dz++)
+                            for (int dy = -1; dy <= 1 && !touchesThroatAir; dy++)
+                                for (int dx = -1; dx <= 1 && !touchesThroatAir; dx++)
+                                {
+                                    if (Math.Abs(dx) + Math.Abs(dy) + Math.Abs(dz) != 1) continue;
+                                    int nx = x + dx, ny = y + dy, nz = z + dz;
+                                    if (nx < 0 || nx >= Width || ny < 0 || ny >= Height || nz < 0 || nz >= depth) continue;
+                                    if (Natural3D.At(nx, ny).WallType == WallID.CrimstoneUnsafe && !World3D.IsSolid(nx, ny, nz))
+                                        touchesThroatAir = true;
+                                }
+                        Checks.Assert(!touchesThroatAir,
+                            $"bare dirt in entrance throat lining at ({x},{y},{z}) (home={World3D.Home(x, y)})");
+                    }
+                }
+
+            // 6. The entrance tunnel's cross-section never drops sharply relative to neighbours.
+            int entStart = Surface - 10, entEnd = MidY - MidR - 6;
+            var area = new int[entEnd - entStart + 1];
+            for (int y = entStart; y <= entEnd; y++)
+            {
+                int cnt = 0;
+                for (int x = 155; x < 260; x++)
+                {
+                    if (Natural3D.At(x, y).WallType != WallID.CrimstoneUnsafe) continue;
+                    for (int z = 0; z < depth; z++)
+                        if (!World3D.IsSolid(x, y, z)) cnt++;
+                }
+                area[y - entStart] = cnt;
+            }
+            for (int y = entStart + 5; y <= entEnd - 5; y++)
+            {
+                int cur = area[y - entStart];
+                int avg = (area[y - 5 - entStart] + area[y + 5 - entStart]) / 2;
+                Checks.Assert(avg == 0 || cur >= avg * 0.45f,
+                    $"entrance tunnel cross-section drops too sharply at y={y}: {cur} vs neighbour avg {avg}");
             }
         }
         finally

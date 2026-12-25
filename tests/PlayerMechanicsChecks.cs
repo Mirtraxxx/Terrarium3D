@@ -613,4 +613,71 @@ public static class PlayerMechanicsChecks
         Set3D(false);
         Console.WriteLine($"  base={baseline.Dmg}, water={intoWater.Dmg}, honey={intoHoney.Dmg}, frog={frogSafe.Dmg}, feather={feather.MaxFallSpeed:F1}t/s, umbrella={umbrella.MaxFallSpeed:F1}t/s");
     }
+
+    // Check 4: Without Flippers/Merman/Inner Tube, player cannot swim up freely in water;
+    // with Flippers/Flipper Potion/Neptune's Shell, swimming up works; jumping out of a pool
+    // at its edge without Flippers stays possible.
+    public static void WaterSwim3DCheck()
+    {
+        int offLayer = World3D.HomeZ + 20;
+
+        float SwimInDeepPool(Action<Player> setup, bool holdJump)
+        {
+            ResetArena();
+            for (int x = 155; x <= 165; x++)
+                for (int y = FloorY - 14; y < FloorY; y++)
+                    LiquidFlow3D.SetCell(x, y, offLayer, (byte)LiquidID.Water, 255);
+            Set3D(true);
+            Player p = MakePlayer(160, OffZ);
+            setup?.Invoke(p);
+            float startY = -(FloorY - 4);
+            TerrariumSystem.Player.Position = new Vector3(160.5f, startY, OffZ);
+            TerrariumSystem.Player.OnGround = false;
+            TerrariumSystem.Player.Velocity = Vector3.Zero;
+            TerrariumSystem.Player.SyncToTerraria(p);
+            for (int t = 0; t < 90; t++)
+                Tick3D(p, jump: holdJump);
+            return TerrariumSystem.Player.Position.Y - startY;
+        }
+
+        // 1. No Flippers: holding Space in deep water must NOT swim upward freely.
+        float plainDelta = SwimInDeepPool(null, holdJump: true);
+        Checks.Assert(plainDelta < 0f, $"Swam upward without Flippers: deltaY={plainDelta:F2}");
+
+        // 2. Flippers, Flipper Potion, Neptune's Shell: holding Space swims upward freely.
+        float flipperDelta = SwimInDeepPool(p => p.armor[3].SetDefaults(ItemID.Flipper), holdJump: true);
+        Checks.Assert(flipperDelta > 3f, $"Flippers did not swim upward: deltaY={flipperDelta:F2}");
+
+        float potionDelta = SwimInDeepPool(p => p.AddBuff(BuffID.Flipper, 3600), holdJump: true);
+        Checks.Assert(potionDelta > 3f, $"Flipper Potion did not swim upward: deltaY={potionDelta:F2}");
+
+        float mermanDelta = SwimInDeepPool(p => p.armor[3].SetDefaults(ItemID.NeptunesShell), holdJump: true);
+        Checks.Assert(mermanDelta > 3f, $"Neptune's Shell did not swim upward: deltaY={mermanDelta:F2}");
+
+        // 3. Inner Tube: floats upward without holding Space.
+        float tubeDelta = SwimInDeepPool(p => p.armor[3].SetDefaults(ItemID.FloatingTube), holdJump: false);
+        Checks.Assert(tubeDelta > 2f, $"Inner Tube did not float upward: deltaY={tubeDelta:F2}");
+
+        // 4. Leaving a 3-tile-deep pool by jumping at its edge WITHOUT Flippers.
+        ResetArena();
+        for (int x = 155; x <= 165; x++)
+            for (int y = FloorY - 3; y < FloorY; y++)
+                LiquidFlow3D.SetCell(x, y, offLayer, (byte)LiquidID.Water, 255);
+        for (int x = 166; x <= 185; x++)
+            for (int y = FloorY - 3; y < FloorY; y++)
+                Checks.Assert(World3D.PlaceBlock(x, y, offLayer, TileID.Stone), "fixture: bank block");
+        Set3D(true);
+        Player edgeP = MakePlayer(164, OffZ);
+        TerrariumSystem.Player.Position = new Vector3(164.5f, -FloorY, OffZ);
+        TerrariumSystem.Player.OnGround = true;
+        TerrariumSystem.Player.SyncToTerraria(edgeP);
+        for (int t = 0; t < 60; t++)
+            Tick3D(edgeP, moveX: t < 35 ? 1f : 0f, jump: t < 25);
+        float bankTop = -(FloorY - 3);
+        Checks.Assert(TerrariumSystem.Player.Position.X > 166.2f && TerrariumSystem.Player.Position.Y >= bankTop - 0.05f && TerrariumSystem.Player.OnGround,
+            $"Could not jump out of pool onto bank without Flippers: pos={TerrariumSystem.Player.Position}, bankTop={bankTop}");
+
+        Set3D(false);
+        Console.WriteLine($"  noFlipper={plainDelta:F1}, flipper={flipperDelta:F1}, potion={potionDelta:F1}, merman={mermanDelta:F1}, tube={tubeDelta:F1}, edgeExit={TerrariumSystem.Player.Position.X:F1}");
+    }
 }

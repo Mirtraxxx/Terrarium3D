@@ -120,6 +120,7 @@ install: `-p:tML=<folder>\`.
 | hazards-3d | spikes, thorns, hot blocks, pressure plates, lava, honey, shimmer and drowning act strictly from the 3D cells the player body touches on every layer with vanilla damage, immunities and i-frames |
 | area-buffs-3d | campfire, heart lantern, star in a bottle, sunflower, bast statue, banners and water candle count near the player in 3D depth on any layer without leaking 40 layers away, while biome detection stays intact |
 | falls-3d | water, honey, Frog Leg / Amphibian Boots (`extraFall`), Featherfall, Djinn's Curse, Umbrella (with and without boots) and fall-negating blocks stop or slow falls as in vanilla |
+| water-swim-3d | without Flippers or similar the player sinks instead of swimming up freely in deep water, with Flippers/Flipper Potion/Neptune's Shell/Inner Tube swimming/floating works, and jumping out at a pool edge stays possible |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 

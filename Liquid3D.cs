@@ -225,12 +225,35 @@ public static class Liquid3D
         if (type == LiquidID.Lava)
             return;
 
+        Player local = Main.player != null && Main.myPlayer >= 0 && Main.myPlayer < Main.player.Length
+            ? Main.player[Main.myPlayer] : null;
+        if (local is { shimmering: true })
+            return;
+
         dt = Math.Clamp(dt, 0f, 0.05f);
         ref float speed = ref player.Velocity.Y;
-        if (speed < -3f)
-            speed = MathHelper.Lerp(speed, -3f, 1f - MathF.Exp(-16f * dt));
-        if (jumpHeld && speed < 6.8f)
-            speed = Math.Min(6.8f, speed + 65f * dt);
+
+        bool ignoreWater = local is { ignoreWater: true } || local is { merman: true };
+        float sinkLimit = type == LiquidID.Honey && !ignoreWater ? -1.8f : -3f;
+        if (!ignoreWater && speed < sinkLimit)
+            speed = MathHelper.Lerp(speed, sinkLimit, 1f - MathF.Exp(-16f * dt));
+
+        bool canSwim = local != null && (local.accFlipper || local.merman);
+        bool floats = local is { ShouldFloatInWater: true } && type != LiquidID.Shimmer;
+
+        if (canSwim && jumpHeld)
+        {
+            bool atSurface = !IsHeadSubmerged(player, out _);
+            float swimCap = type == LiquidID.Honey && !ignoreWater ? 4.2f : atSurface ? 12.5f : 6.8f;
+            if (speed < swimCap)
+                speed = Math.Min(swimCap, speed + 65f * dt);
+        }
+        else if (floats && IsPointSubmerged(player.Position + new Vector3(0f, Player3D.Height * 0.5f, 0f), out _))
+        {
+            float floatCap = type == LiquidID.Honey ? 3.5f : 6.0f;
+            if (speed < floatCap)
+                speed = Math.Min(floatCap, speed + 45f * dt);
+        }
     }
 
     internal static Color WaterColor(Player player)

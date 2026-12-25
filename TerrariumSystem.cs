@@ -559,6 +559,7 @@ namespace Terrarium3D
             {
                 _wasDead = true;
                 CurrentTarget = null;
+                SmartTools3D.PlaceTarget = SmartTools3D.ChopTarget = null;
                 SandboxHooks.HasMiningTarget = false;
                 SandboxHooks.LastPrismActive = false;
                 _mineDamage = 0f;
@@ -775,7 +776,9 @@ namespace Terrarium3D
             _aimed = CurrentTarget = Raycast3D.Cast(eye, dir, reach, out Raycast3D.HitResult hit) ? hit : null;
             (_aimEye, _aimDir) = (eye, dir);
             SmartTools3D.Tunnel.Clear();
-            SmartTools3D.PlaceTarget = null;
+            SmartTools3D.PlaceTarget = SmartTools3D.ChopTarget = null;
+            if (!Mount3D.BlocksItems && local.HeldItem is { axe: > 0 })
+                SmartTools3D.ChopTarget = FindChopCell(eye, dir, ToolReach(local, local.HeldItem, 6.5f));
             float toolLimit = _aimed?.Distance ?? reach;
             if (!Mount3D.IsDrill && PropTarget3D.TryFind(eye, dir, toolLimit, local.HeldItem, out Raycast3D.HitResult prop))
             {
@@ -1235,9 +1238,9 @@ namespace Terrarium3D
                 spriteBatch.DrawString(font, reachLabel, at, Color.White);
             }
 
-            if (CurrentTarget.HasValue)
+            Raycast3D.HitResult? named = SmartTools3D.ChopTarget is { } wood ? new Raycast3D.HitResult(wood.X, wood.Y, wood.Z, 0, 1, 0, 0f) : CurrentTarget;
+            if (named is { } h)
             {
-                Raycast3D.HitResult h = CurrentTarget.Value;
                 string tileName = "Bloco";
                 if (PropTarget3D.TryGetType(h, out ushort tType) && tType != TileID.Dirt)
                 {
@@ -2041,7 +2044,7 @@ namespace Terrarium3D
                 strategy = SmartTools3D.Hammer;
             else if (TryFindSpecialPropHit(_aimEye, _aimDir, TileID.Heart, reach, out _))
                 strategy = SmartTools3D.Pickaxe;
-            else if (TryFindTree(_aimEye, _aimDir, MathF.Min(reach, 6.5f), 0.97f, out int treeX, out int treeY, out _))
+            else if (TryFindTree(_aimEye, _aimDir, MathF.Min(reach, 6.5f), 0.97f, out int treeX, out int treeY))
                 (tx, ty, strategy) = (treeX, treeY, SmartTools3D.Axe);
             return strategy;
         }
@@ -2084,15 +2087,14 @@ namespace Terrarium3D
                 CurrentTarget = next;
         }
 
-        // The nearest tree or cactus tile within the cone around the crosshair (cone: cosine of its half angle).
-        private static bool TryFindTree(Vector3 eye, Vector3 dir, float reach, float cone, out int bestTx, out int bestTy, out float bestDist)
+        // The tree or cactus tile under the crosshair, or the one closest to it within the cone (cosine of its half angle).
+        private static bool TryFindTree(Vector3 eye, Vector3 dir, float reach, float cone, out int bestTx, out int bestTy)
         {
             int range = Math.Max(7, (int)MathF.Ceiling(reach) + 1);
             int baseTx = (int)MathF.Floor(eye.X);
             int baseTy = (int)MathF.Floor(-eye.Y);
             bestTx = bestTy = 0;
-            bestDist = reach;
-            bool found = false;
+            float best = float.MaxValue;
             for (int tx = baseTx - range; tx <= baseTx + range; tx++)
             {
                 if (tx < 0 || tx >= Main.maxTilesX)
@@ -2110,18 +2112,41 @@ namespace Terrarium3D
                     float dist = to.Length();
                     if (dist > reach || dist < 0.001f)
                         continue;
-                    if (Vector3.Dot(to / dist, dir) <= cone)
+                    float along = Vector3.Dot(to, dir);
+                    if (along <= cone * dist)
                         continue;
-                    if (!found || dist < bestDist)
+                    // Within half a tile the crosshair is on it; of those the nearest.
+                    float score = MathF.Max(0.5f, (to - dir * along).Length()) + dist * 0.05f;
+                    if (score < best)
                     {
-                        found = true;
-                        bestDist = dist;
+                        best = score;
                         bestTx = tx;
                         bestTy = ty;
                     }
                 }
             }
-            return found;
+            return best < float.MaxValue;
+        }
+
+        // The tile an axe cuts, highlighted and cut verbatim. With the Smart Cursor, as in vanilla,
+        // the lowest one of that trunk within reach, so the whole tree falls.
+        private static SmartTools3D.Point3? FindChopCell(Vector3 eye, Vector3 dir, float reach)
+        {
+            if (!TryFindTree(eye, dir, reach, 0.88f, out int tx, out int ty))
+                return null;
+            ushort type = Main.tile[tx, ty].TileType;
+            if (SandboxHooks.SmartCursorActive)
+            {
+                int trunk = World3D.StemColumn(tx, ty);
+                if (Reaches(trunk, ty))
+                    tx = trunk;
+                while (Reaches(tx, ty + 1))
+                    ty++;
+            }
+            return new(tx, ty, (int)MathF.Floor(World3D.GetPropZ(tx, ty, type)));
+
+            bool Reaches(int x, int y) => World3D.InBounds(x, y, 0) && Main.tile[x, y].HasTile && Main.tile[x, y].TileType == type
+                && Vector3.Distance(eye, new Vector3(x + 0.5f + World3D.TreeLean(x, y), -y - 0.5f, World3D.GetPropZ(x, y, type))) <= reach;
         }
 
         // Chop a real Terraria tree/cactus where it is drawn when an axe is held
@@ -2131,8 +2156,9 @@ namespace Terrarium3D
             Player local = Main.LocalPlayer;
             Item held = local?.HeldItem;
             int axePower = held != null && held.axe > 0 ? held.axe : 30;
-            if (!TryFindTree(eye, dir, ToolReach(local, held, 6.5f), 0.88f, out int bestTx, out int bestTy, out _))
+            if (FindChopCell(eye, dir, ToolReach(local, held, 6.5f)) is not { } cut)
                 return false;
+            (int bestTx, int bestTy) = (cut.X, cut.Y);
             ushort treeType = Main.tile[bestTx, bestTy].TileType;
             _mineCooldown = ToolCooldown(local, held, usePickSpeed: false);
             int dmg = GetAxeDamageAt(bestTx, bestTy, axePower, treeType);

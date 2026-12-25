@@ -75,6 +75,8 @@ namespace Terrarium3D
         // The cell the held platform goes to: Smart Cursor's next one, or without it the one against what is aimed at.
         // Highlighted and placed verbatim.
         internal static Point3? PlaceTarget;
+        // The piece of tree or cactus the held axe cuts next.
+        internal static Point3? ChopTarget;
         private static Point3 _next;
 
         // Vanilla looks from every tile of the player's front to the mouse and takes the nearest block in the way,

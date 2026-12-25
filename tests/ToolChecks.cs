@@ -893,6 +893,35 @@ public static class ToolChecks
             Checks.Assert(SmartTools3D.TorchStyle(130, FloorY - 1, off) == 9, "an ice torch burns like a plain one");
             Checks.Assert(Placing3D.Take(130, FloorY - 1, off, TileID.Torches).Item == ItemID.IceTorch, "an ice torch comes back as another");
 
+            // An axe shows the piece of tree it cuts: the one looked at, or with the Smart Cursor the foot of the trunk.
+            MethodInfo find = typeof(TerrariumSystem).GetMethod("FindChopCell", Any), chop = typeof(TerrariumSystem).GetMethod("TryChopTree", Any);
+            bool wasSmart = SandboxHooks.SmartCursorActive, wasInstant = SandboxHooks.InstantMine;
+            try
+            {
+                SandboxHooks.InstantMine = true;
+                p.selectedItem = 4;
+                foreach (bool smart in new[] { false, true })
+                    foreach (bool branch in new[] { false, true })
+                    {
+                        int foot = FloorY - 1, aimY = FloorY - 4, aimX = branch ? 159 : 160;
+                        for (int y = FloorY - 8; y <= foot; y++)
+                            SyntheticWorld.Set(160, y, TileID.Trees);
+                        SyntheticWorld.Set(159, aimY, TileID.Trees, 44, 198);
+                        World3D.Reset();
+                        SandboxHooks.SmartCursorActive = smart;
+                        Vector3 at = new(aimX + 0.5f, -aimY - 0.5f, World3D.GetPropZ(160, foot, TileID.Trees)), from = at + new Vector3(0f, 0f, 3f);
+                        var cut = (SmartTools3D.Point3?)find.Invoke(null, new object[] { from, -Vector3.UnitZ, 6.5f });
+                        var expected = smart ? (160, foot) : (aimX, aimY);
+                        Checks.Assert(cut is { } c && (c.X, c.Y) == expected && c.Z == (int)MathF.Floor(at.Z), $"smart {smart}, branch {branch}: the axe shows {cut}, expected {expected}");
+                        chop.Invoke(sys, new object[] { from, -Vector3.UnitZ });
+                        Checks.Assert(!Main.tile[expected.Item1, expected.Item2].HasTile, $"smart {smart}, branch {branch}: the axe cut something else than it showed");
+                    }
+            }
+            finally
+            {
+                (SandboxHooks.SmartCursorActive, SandboxHooks.InstantMine) = (wasSmart, wasInstant);
+            }
+
             // Smart Cursor: past a ledge, and torches apart.
             for (int x = 200; x <= 220; x++)
             for (int y = FloorY - 8; y <= FloorY + 6; y++)

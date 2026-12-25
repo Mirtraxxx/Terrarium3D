@@ -764,7 +764,7 @@ namespace Terrarium3D
                 bool outlined = Mount3D.DrawOutline(gd, _effect, _whiteTexture);
 
                 // Yellow wireframe around the targeted voxel (or Smart Cursor placement cell).
-                if ((target.HasValue || SmartTools3D.PlaceTarget.HasValue) && !outlined)
+                if ((target.HasValue || SmartTools3D.PlaceTarget.HasValue || SmartTools3D.ChopTarget.HasValue) && !outlined)
                 {
                     _effect.FogEnabled = false;
                     gd.BlendState = BlendState.Opaque;
@@ -5228,13 +5228,14 @@ namespace Terrarium3D
         {
             _targetLines.Clear();
             _targetFaces.Clear();
-            bool smart = SmartTools3D.Tunnel.Count > 0;
-            bool smartPlace = !smart && SmartTools3D.PlaceTarget.HasValue;
-            if (!smart && !smartPlace && target is { } hit)
+            SmartTools3D.Point3? glow = SmartTools3D.ChopTarget ?? SmartTools3D.PlaceTarget;
+            bool smart = !glow.HasValue && SmartTools3D.Tunnel.Count > 0;
+            if (!smart && !glow.HasValue && target is { } hit)
                 Box(hit.Tx, hit.Ty, hit.Z, hit.Z == World3D.Home(hit.Tx, hit.Ty) ? Color.Cyan : Color.Yellow);
-            if (smartPlace && SmartTools3D.PlaceTarget is { } place)
+            float lean = SmartTools3D.ChopTarget is { } wood ? World3D.TreeLean(wood.X, wood.Y) : 0f;
+            if (glow is { } place)
                 Glow(place, 0.014f, 0.075f, SmartTools3D.Yellow, SmartTools3D.Yellow * (0.28f + 0.1f * MathF.Sin(Main.GlobalTimeWrappedHourly * 6f)));
-            for (int i = SmartTools3D.Tunnel.Count - 1; i >= 0; i--)
+            for (int i = smart ? SmartTools3D.Tunnel.Count - 1 : -1; i >= 0; i--)
             {
                 SmartTools3D.Point3 cell = SmartTools3D.Tunnel[i];
                 if (i > 0)
@@ -5242,7 +5243,7 @@ namespace Terrarium3D
                 else
                     Glow(cell, 0.014f, 0.075f, SmartTools3D.Yellow, SmartTools3D.Yellow * (0.38f + 0.12f * MathF.Sin(Main.GlobalTimeWrappedHourly * 6f)));
             }
-            if (smart || smartPlace)
+            if (smart || glow.HasValue)
             {
                 gd.BlendState = BlendState.AlphaBlend;
                 gd.DepthStencilState = DepthStencilState.DepthRead;
@@ -5262,7 +5263,7 @@ namespace Terrarium3D
                 }
             }
 
-            static Vector3 Corner(int tx, int ty, int z, float pad, int i) => new((i & 1) == 0 ? tx - pad : tx + 1f + pad,
+            static Vector3 Corner(float tx, int ty, int z, float pad, int i) => new((i & 1) == 0 ? tx - pad : tx + 1f + pad,
                 (i & 2) == 0 ? -(ty + 1) - pad : -ty + pad, (i & 4) == 0 ? z - pad : z + 1f + pad);
 
             void Box(int tx, int ty, int z, Color line)
@@ -5283,8 +5284,8 @@ namespace Terrarium3D
                 for (int axis = 1; axis < 8; axis <<= 1)
                     for (int side = 0; side <= axis; side += axis)
                     {
-                        Vector3 a = Corner(at.X, at.Y, at.Z, pad, side), u = Corner(at.X, at.Y, at.Z, pad, side | (axis == 1 ? 2 : 1)) - a,
-                            v = Corner(at.X, at.Y, at.Z, pad, side | (axis == 4 ? 2 : 4)) - a;
+                        Vector3 a = Corner(at.X + lean, at.Y, at.Z, pad, side), u = Corner(at.X + lean, at.Y, at.Z, pad, side | (axis == 1 ? 2 : 1)) - a,
+                            v = Corner(at.X + lean, at.Y, at.Z, pad, side | (axis == 4 ? 2 : 4)) - a;
                         Quad(0f, 0f, 1f, wide, frame);
                         Quad(0f, 1f - wide, 1f, 1f, frame);
                         Quad(0f, wide, wide, 1f - wide, frame);

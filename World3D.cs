@@ -970,6 +970,20 @@ public static class World3D
         return tx;
     }
 
+    // The stem a branch, root or cactus arm hangs off, else the tile's own column.
+    internal static int StemColumn(int tx, int ty)
+    {
+        Tile tile = Main.tile[tx, ty];
+        if (tile.TileType == TileID.Cactus)
+            return (tile.TileFrameX, tile.TileFrameY) switch
+            {
+                (54, _) or (108, 36) => tx + 1,
+                (36, _) or (108, 18) => tx - 1,
+                _ => tx
+            };
+        return TileID.Sets.IsATreeTrunk[tile.TileType] ? TreeColumn(tx, ty) : tx;
+    }
+
     private static float GetTreeZ(int tx, int ty, ushort tileType)
     {
         bool Trunk(int x, int y) => InBounds(x, y, HomeZ) && Main.tile[x, y].HasTile && Main.tile[x, y].TileType == tileType;

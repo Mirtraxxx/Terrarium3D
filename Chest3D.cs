@@ -152,7 +152,12 @@ public static class Chest3D
         if (!World3D.InBounds(tx, ty, z) || !IsChestTile(type))
             return false;
 
-        if (z == World3D.HomeZ)
+        TileObjectData data = TryGetTileData(type, style);
+        int width = data?.Width ?? 2;
+        int height = data?.Height ?? 2;
+        int baseLeft = tx - (data?.Origin.X ?? 0);
+        int top = ty - (data?.Origin.Y ?? 1);
+        if (z == World3D.Home(baseLeft, top))
         {
             int created = -1;
             World3D.EditTiles(tx, ty, () =>
@@ -167,12 +172,6 @@ public static class Chest3D
             try { SoundEngine.PlaySound(SoundID.Dig); } catch { }
             return true;
         }
-
-        TileObjectData data = TryGetTileData(type, style);
-        int width = data?.Width ?? 2;
-        int height = data?.Height ?? 2;
-        int baseLeft = tx - (data?.Origin.X ?? 0);
-        int top = ty - (data?.Origin.Y ?? 1);
 
         int left = baseLeft;
         if (!Fits(left, top, z, width, height, requireFloor))
@@ -304,7 +303,7 @@ public static class Chest3D
             return _openKey is { } open && open.Tx == tx && open.Ty == ty && open.Z == z;
         if (local.chest >= Main.chest.Length || Main.chest[local.chest] is not Chest c)
             return false;
-        if (c.x != tx || c.y != ty || !World3D.InBounds(c.x, c.y, World3D.HomeZ))
+        if (c.x != tx || c.y != ty || !World3D.InBounds(c.x, c.y, 0))
             return false;
         Tile t = Main.tile[c.x, c.y];
         if (!t.HasTile)
@@ -428,7 +427,7 @@ public static class Chest3D
             alive = World3D.TryGetOverride(bank.Tx, bank.Ty, bank.Z, out ushort ov) && ov == bank.Type;
             (cx, cy, cz, w, h) = (bank.Tx, bank.Ty, bank.Z, bank.W, bank.H);
         }
-        else if (World3D.InBounds(self.chestX, self.chestY, World3D.HomeZ) && Main.tile[self.chestX, self.chestY].HasTile)
+        else if (World3D.InBounds(self.chestX, self.chestY, 0) && Main.tile[self.chestX, self.chestY].HasTile)
         {
             Tile t = Main.tile[self.chestX, self.chestY];
             (cx, cy, w, h) = VanillaBounds(self.chestX, self.chestY, t.TileType);
@@ -512,7 +511,7 @@ public static class Chest3D
     {
         Player local = Main.LocalPlayer;
         if (!TerrariumSystem.Active3D || !TryGetOpen(local, out StoredChest open) || !string.IsNullOrEmpty(open.Data.name)
-            || !World3D.InBounds(local.chestX, local.chestY, World3D.HomeZ))
+            || !World3D.InBounds(local.chestX, local.chestY, 0))
         {
             orig(spriteBatch);
             return;

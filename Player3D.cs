@@ -72,6 +72,9 @@ public partial class Player3D
     // Boots at sprint speed: Terraria's own run sound replaces the 3D footsteps.
     public bool IsBootRunning { get; private set; }
 
+    // The vanilla layer where the player stands.
+    internal int HomeLayer => World3D.Home((int)MathF.Floor(Position.X), (int)MathF.Floor(-Position.Y) - 1);
+
     public int CurrentLayer => Math.Clamp((int)MathF.Floor(Position.Z) + 1, 1, World3D.Depth);
 
     // World bounds in 3D coordinates: Position.Y is up-positive, so the
@@ -115,11 +118,11 @@ public partial class Player3D
         }
     }
 
-    // The rock changed shape around the body. The middle layer never does.
+    // The rock changed shape around the body. The vanilla layer never does.
     internal void LeaveRock()
     {
         if (AabbHitsSolid(out _, out _, out _, out _, out _, out _))
-            Position.Z = World3D.HomeZ + 0.5f;
+            Position.Z = HomeLayer + 0.5f;
     }
 
     public bool OverlapsSolidAt(Vector3 feet)
@@ -154,7 +157,7 @@ public partial class Player3D
 
     public void SyncFromTerraria(Player player)
     {
-        Position = new Vector3(player.Center.X / 16f, -player.Bottom.Y / 16f, World3D.HomeZ + 0.5f);
+        Position = new Vector3(player.Center.X / 16f, -player.Bottom.Y / 16f, World3D.HomeZAt(player.Center));
         ClampToWorld();
         _fallPeakY = Position.Y;
         Velocity = Vector3.Zero;

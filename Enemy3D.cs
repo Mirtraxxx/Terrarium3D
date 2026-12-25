@@ -101,7 +101,7 @@ public static partial class Enemy3D
     {
         if (npc != null && npc.active && npc.whoAmI >= 0 && npc.whoAmI < States.Length && States[npc.whoAmI].Active)
             return States[npc.whoAmI].Pos.Z;
-        return World3D.HomeZ + 0.5f;
+        return npc != null ? World3D.HomeZAt(npc.Center) : World3D.HomeZ + 0.5f;
     }
 
     public static Vector3 GetWorldBottom(NPC npc)
@@ -306,8 +306,8 @@ public static partial class Enemy3D
 
     private static void Initialize(ref MobState s, NPC npc, int i)
     {
-        float homeZ = World3D.HomeZ + 0.5f;
         bool rooted = IsAnchored(npc); // to a tile of the 2D map
+        float homeZ = rooted ? World3D.Home((int)npc.ai[0], (int)npc.ai[1]) + 0.5f : World3D.HomeZAt(npc.Center);
         float z = rooted ? homeZ : IsPassive(npc)
             ? Math.Clamp(homeZ + (Hash01(i, 7) * 12f - 6f), MinZ, World3D.Depth - MinZ)
             : Math.Clamp(homeZ + (Hash01(i, 9) * 8f - 4f), MinZ, World3D.Depth - MinZ);
@@ -396,7 +396,7 @@ public static partial class Enemy3D
                 // The Old Man may already be lost near the player when 3D takes over.
                 if (away && (unseen || (oldMan && justInit)))
                 {
-                    s.Pos = new Vector3(s.HomeX, -homeY, World3D.HomeZ + 0.5f);
+                    s.Pos = new Vector3(s.HomeX, -homeY, World3D.Home(homeX, homeY - 1) + 0.5f);
                     s.Vel = Vector3.Zero;
                     justInit = true;
                 }
@@ -411,7 +411,7 @@ public static partial class Enemy3D
     private static void StandClear(ref MobState s, float halfW, float height)
     {
         float wanted = s.Pos.Z;
-        float clear = World3D.HomeZ + 0.5f;
+        float clear = World3D.Home((int)MathF.Floor(s.Pos.X), (int)MathF.Floor(-s.Pos.Y) - 1) + 0.5f;
         bool anyClear = false;
         for (int step = 0; step <= 24; step++)
         {

@@ -36,8 +36,8 @@ public static partial class Enemy3D
             or (>= 200 and <= 203) or 223 or (>= 319 and <= 324) or 331 or 332 or 430
             or (>= 449 and <= 452) or 481 or 590 or 635;
 
-    private static bool OnDoorway(in MobState s, float halfW)
-        => s.Pos.Z + halfW > World3D.HomeZ - 1 && s.Pos.Z - halfW < World3D.HomeZ + 2;
+    private static bool OnDoorway(in MobState s, float halfW, int home)
+        => s.Pos.Z + halfW > home - 1 && s.Pos.Z - halfW < home + 2;
 
     internal static bool AnyMobInBox(float minX, float maxX, float minY, float maxY, float minZ, float maxZ)
     {
@@ -79,19 +79,19 @@ public static partial class Enemy3D
         int z1 = Math.Min(World3D.Depth - 1, (int)MathF.Floor(s.Pos.Z + halfW));
         for (int cz = z0; cz <= z1; cz++)
         {
-            if (cz != World3D.HomeZ && Door3D.TryFindAt(x, y, cz, out var d) && !d.IsOpen)
+            if (Door3D.TryFindAt(x, y, cz, out var d) && !d.IsOpen)
             {
                 z = cz;
                 return true;
             }
         }
 
-        if (!OnDoorway(s, halfW))
+        if (!OnDoorway(s, halfW, World3D.HomeOf(x, y)))
             return false;
         Tile tile = Main.tile[x, y];
         if (tile.HasUnactuatedTile && (TileLoader.IsClosedDoor(tile) || tile.TileType == TileID.TallGateClosed))
         {
-            z = World3D.HomeZ;
+            z = World3D.HomeOf(x, y);
             return true;
         }
         return false;
@@ -119,7 +119,7 @@ public static partial class Enemy3D
         if (npc.noGravity || !s.OnGround || !UsesDoors(npc))
             return;
         if (!DoorAhead(s, npc, MathF.Max(15f, WalkerHalfWidth(npc) * 16f + 2f), out int x, out int y, out int z)
-            || z == World3D.HomeZ)
+            || z == World3D.HomeOf(x, y))
         {
             s.DoorTimer = s.DoorHits = 0;
             return;
@@ -130,7 +130,7 @@ public static partial class Enemy3D
     private static void StepDoorInteraction(ref MobState s, NPC npc, int x, int y, int z)
     {
         int direction = MathF.Sign(-MathF.Sin(s.Yaw));
-        bool offHome = z != World3D.HomeZ;
+        bool offHome = z != World3D.HomeOf(x, y);
         bool gate = offHome
             ? Door3D.TryFindAt(x, y, z, out var d3) && d3.ClosedType == TileID.TallGateClosed
             : Main.tile[x, y].TileType == TileID.TallGateClosed;
@@ -185,8 +185,6 @@ public static partial class Enemy3D
             int z1 = Math.Min(World3D.Depth - 1, (int)MathF.Floor(s.Pos.Z + halfW));
             for (int cz = z0; cz <= z1; cz++)
             {
-                if (cz == World3D.HomeZ)
-                    continue;
                 if (type == NPCID.GoblinPeon)
                     Door3D.BreakAt(x, y, cz);
                 else
@@ -205,7 +203,7 @@ public static partial class Enemy3D
     private static bool TrySteerThroughDoor(in MobState s, out float yaw)
     {
         yaw = s.Yaw;
-        if (s.DoorZ == World3D.HomeZ || MathF.Abs(s.Pos.X - s.DoorX) > 2.5f)
+        if (s.DoorZ == World3D.HomeOf(s.DoorX, s.DoorY) || MathF.Abs(s.Pos.X - s.DoorX) > 2.5f)
             return false;
         int zMin = s.DoorZ, zMax = s.DoorZ;
         if (Door3D.TryFindAt(s.DoorX, s.DoorY, s.DoorZ - 1, out var left) && left.IsOpen)
@@ -226,14 +224,14 @@ public static partial class Enemy3D
         float x = s.Pos.X, y = -s.Pos.Y - npc.height / 32f;
         if (MathF.Abs(x - s.DoorX) <= 2f)
             return;
-        if (s.DoorZ != World3D.HomeZ)
+        if (s.DoorZ != World3D.HomeOf(s.DoorX, s.DoorY))
         {
             bool anyOpen = false;
             bool closed = false;
             for (int dz = -1; dz <= 1; dz++)
             {
                 int cz = s.DoorZ + dz;
-                if (cz == World3D.HomeZ || !Door3D.TryFindAt(s.DoorX, s.DoorY, cz, out var d) || !d.IsOpen)
+                if (!Door3D.TryFindAt(s.DoorX, s.DoorY, cz, out var d) || !d.IsOpen)
                     continue;
                 anyOpen = true;
                 closed |= Door3D.Close(d, forced: false);

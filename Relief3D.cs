@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 
@@ -8,16 +9,16 @@ namespace Terrarium3D;
 
 // How the land above the underground goes into the depth. Stretched: every hill and hole of the
 // 2D map runs from glass to glass. Round: hills slope down on every side, and holes and caves are
-// about as deep as they are wide.
-public enum LandShape { Stretched, Round }
+// about as deep as they are wide, each near another part of the depth; or, Centered, all in its middle.
+public enum LandShape { Stretched, Round, Centered }
 
-// The round land. The 2D map is the slice through the middle, and each shape in it is
+// The round land. The 2D map is a slice that winds through the depth, and each shape in it is
 // turned into the 3D one it would be a slice of:
 //   - land: a row of a hill is a disc as wide as the row, so narrow tops end near the middle and
 //     the flanks come down in front and behind, to the ground the hill stands on;
 //   - air under that ground: the balls that fit the 2D opening, so a shaft is a round shaft, a
 //     tunnel a tube and a cave mouth a mouth.
-// Oceans, buildings and Living Trees keep the stretched land around them, blended in. It is all
+// Oceans and buildings keep the stretched land around them, blended in. It is all
 // worked out once from the original tiles (Natural3D), so no edit reshapes it.
 internal static class Relief3D
 {
@@ -50,6 +51,8 @@ internal static class Relief3D
         public int Version, Surface, Width, Depth, First, Rows;
         public bool[] Round;        // per column
         public short[] Top;         // first ground row per column and layer
+        public sbyte[] Drift;       // per column: how far the 2D map's slice lies from the middle layer
+        public short[] High;        // per column: the row in the sky where it is back in the middle
         public int[] Ground, Land;  // per column: the 2D ground, and the same with its holes closed
         public ushort[] Cover, Under; // per column: its top block, and the one below grass
         public ushort[] Fill;       // per cell from row First on: the rock beside an opening + 1, or 0
@@ -65,26 +68,27 @@ internal static class Relief3D
     private static volatile Plan _plan;
 
     // What the round land has in a voxel off the middle: a block type, Air, or NoClaim.
-    internal static int At(int tx, int ty, int z, int depth, int surface)
+    // `besideTree`: past the surface of the Living Tree the 2D map has there.
+    internal static int At(int tx, int ty, int z, int depth, int surface, bool besideTree = false)
     {
-        if (Shape != LandShape.Round || depth < 60 || ty >= surface + 2)
+        if (Shape == LandShape.Stretched || depth < 60 || ty >= surface + 2)
             return NoClaim;
         Plan p = Current(depth, surface);
         if (!p.Round[tx])
             return NoClaim;
-        int row = ty - p.First, away = Math.Abs(z - depth / 2);
+        int row = ty - p.First, away = Math.Abs(z - depth / 2 - Drift(p, tx, ty));
         byte reach = row < 0 ? (byte)0 : p.Reach[tx * p.Rows + row];
         if (reach == Kept)
             return NoClaim;
         int top = p.Top[tx * depth + z];
         NaturalTile t = Natural3D.At(tx, ty);
-        // Crowns and boughs of Living Trees are round already, and reach past the kept land.
-        if (t.HasTile && LivingTree(t.TileType))
+        // World3D shapes the trunks and boughs of Living Trees, and asks for what is around them.
+        if (!besideTree && Living(t))
             return NoClaim;
         if (ty < top)
             return Air;
-        bool solid = IsSolid(t);
-        if (reach >= away)
+        bool solid = IsSolid(t) && !besideTree;
+        if (reach >= away && !besideTree)
             return Loose(p, tx, ty) && solid && away <= 3 ? t.TileType : Air;
         bool ring = p.Lining[tx] != 0 && away <= p.Ring[tx];
         if (ty == top)
@@ -105,20 +109,113 @@ internal static class Relief3D
 
     // Over a deep chasm the 2D ground is its far bottom, so its rim counts as sky; not here.
     internal static bool AtLand(int tx, int ty, int depth, int surface)
-        => Shape == LandShape.Round && depth >= 60 && ty < surface + 2 && ty >= Current(depth, surface).Land[tx] - 24;
+        => Shape != LandShape.Stretched && depth >= 60 && ty < surface + 2 && ty >= Current(depth, surface).Land[tx] - 24;
 
     // The first ground row of a layer, or -1 where the stretched land decides.
     internal static int GroundRow(int tx, int z, int depth)
     {
-        if (Shape != LandShape.Round || depth < 60 || tx < 0 || tx >= Main.maxTilesX)
+        if (Shape == LandShape.Stretched || depth < 60 || tx < 0 || tx >= Main.maxTilesX)
             return -1;
         Plan p = Current(depth, (int)Main.worldSurface);
-        return p.Round[tx] && Math.Abs(z - depth / 2) >= 2 ? p.Top[tx * depth + z] : -1;
+        return p.Round[tx] && Math.Abs(z - depth / 2 - Drift(p, tx, p.Land[tx])) >= 2 ? p.Top[tx * depth + z] : -1;
     }
 
     // Whether the round land left a voxel of the 2D map's ground in the open.
     internal static bool Uncovered(int tx, int ty, int z, int depth)
         => ty < GroundRow(tx, z, depth) && ty >= Natural3D.GroundTop(tx);
+
+    // ---- where in the depth ----
+
+    private const int Wander = 44;      // farthest the slice goes from the middle: 4 layers from the glass
+    private const float Stride = 62f;   // layers it could move between one side and the next
+    private const int Sink = 50;        // rows over which it returns to the middle, underground
+    private const int Above = 75, Rise = 25; // and over the land, where the sky islands are
+    private const int TreeWander = 22;  // a Living Tree fills much of the depth: this far off it still leaves a way past
+
+    // The 2D map says nothing about the depth of what it shows, so its slice winds through the
+    // land: one hill lies near the front glass, the next hole near the back.
+    internal static int Drift(int tx, int ty, int depth, int surface)
+        => Shape != LandShape.Round || depth < 60 || ty >= surface - Widen || tx < 0 || tx >= Main.maxTilesX ? 0
+            : Drift(Current(depth, surface), tx, ty);
+
+    private static int Drift(Plan p, int tx, int ty)
+    {
+        int most = p.Drift[tx];
+        if (most == 0)
+            return 0;
+        float share = Math.Min((p.Surface - Widen - ty) / (float)Sink, (ty - p.High[tx]) / (float)Rise);
+        return share >= 1f ? most : share <= 0f ? 0 : (int)MathF.Round(most * Smooth(share));
+    }
+
+    // A hole keeps its place in the depth, a hill nearly; the slice moves over the flat land between them.
+    private static void Winding(Plan p, float[] round)
+    {
+        static float Side(int knot)
+        {
+            uint h = unchecked((uint)(knot * 73856093 ^ Main.worldID * 19349663));
+            h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+            // Alternating halves: never a long stretch on one side.
+            float far = 0.45f + 0.55f * (h % 1000) / 1000f;
+            return ((knot & 1) == 0 ? far : -far) * ((h >> 12) % 4 == 0 ? 0.25f : 1f);
+        }
+        int width = p.Width;
+        int[] land = p.Land;
+        for (int x = 0; x < width; x++)
+            p.High[x] = (short)(land[x] - Above);
+        if (Shape != LandShape.Round)
+            return;
+        int[] floor = Slide(Slide(land, HillHalf, highest: false), HillHalf, highest: true);
+        // How far the slice may move at a column, how far it could have by there, and the layers
+        // it has to lie between to be in the middle at whatever keeps the stretched land.
+        float[] turn = new float[width], way = new float[width], low = new float[width], high = new float[width];
+        for (int x = 0; x < width; x++)
+        {
+            bool hole = Math.Abs(p.Ground[x] - land[x]) > 1, hill = floor[x] - land[x] > 4
+                || Math.Abs(land[Math.Min(width - 1, x + 4)] - land[Math.Max(0, x - 4)]) > 2;
+            turn[x] = hole ? 0.08f : hill ? 0.35f : 0.8f;
+        }
+        var trees = LivingTree3D.All();
+        foreach (var tree in trees)
+            for (int x = Math.Max(0, tree.Left); x <= Math.Min(width - 1, tree.Right); x++)
+            {
+                turn[x] = 0f;
+                p.High[x] = Math.Min(p.High[x], (short)(tree.Top - 10 - Rise));
+            }
+        for (int x = 0; x < width; x++)
+        {
+            way[x] = x == 0 ? 0f : way[x - 1] + turn[x];
+            high[x] = round[x] <= 0f || DungeonEntrance3D.Owns(x) ? 0f : Wander;
+            low[x] = -high[x];
+        }
+        // No column asks for more than the slice can move from the ones beside it.
+        void Settle()
+        {
+            for (int x = 1; x < width; x++)
+                (low[x], high[x]) = (MathF.Max(low[x], low[x - 1] - turn[x]), MathF.Min(high[x], high[x - 1] + turn[x]));
+            for (int x = width - 2; x >= 0; x--)
+                (low[x], high[x]) = (MathF.Max(low[x], low[x + 1] - turn[x + 1]), MathF.Min(high[x], high[x + 1] + turn[x + 1]));
+        }
+        Settle();
+        foreach (var tree in trees)
+        {
+            int left = Math.Clamp(tree.Left, 0, width - 1), right = Math.Clamp(tree.Right, 0, width - 1);
+            float side = Side(tree.Trunk.X0), at = MathF.Sign(side) * MathHelper.Lerp(12f, TreeWander, Math.Abs(side));
+            at = Between(at, left);
+            for (int x = left; x <= right; x++)
+                low[x] = high[x] = at;
+            Settle();
+        }
+        for (int x = 0; x < width; x++)
+        {
+            int knot = (int)(way[x] / Stride);
+            low[x] = high[x] = Between(MathHelper.Lerp(Side(knot), Side(knot + 1), Smooth(way[x] / Stride - knot)) * Wander, x);
+        }
+        Settle();
+        for (int x = 0; x < width; x++)
+            p.Drift[x] = round[x] <= 0f ? (sbyte)0 : (sbyte)MathF.Round((low[x] + high[x]) / 2);
+
+        float Between(float side, int x) => low[x] > high[x] ? (low[x] + high[x]) / 2 : Math.Clamp(side, low[x], high[x]);
+    }
 
     // Blocks that hang in the air over the ground.
     private static bool Loose(Plan p, int tx, int ty) => ty < p.Ground[tx];
@@ -159,6 +256,9 @@ internal static class Relief3D
     private static bool LivingTree(ushort type)
         => type is TileID.LeafBlock or TileID.LivingMahoganyLeaves or TileID.LivingWood or TileID.LivingMahogany;
 
+    private static bool Living(NaturalTile t)
+        => t.HasTile && LivingTree(t.TileType) || t.WallType == WallID.LivingWoodUnsafe;
+
     private static bool IsSolid(NaturalTile t)
         => t.HasTile && t.TileType < Main.tileSolid.Length && t.TileType < Main.tileSolidTop.Length
             && Main.tileSolid[t.TileType] && !Main.tileSolidTop[t.TileType];
@@ -186,6 +286,7 @@ internal static class Relief3D
         int first = bottom - 1;
         for (int x = 0; x < width; x++)
             ground[x] = Math.Min(Natural3D.GroundTop(x), bottom - 1);
+        UnderTrees(ground);
         Undermined(ground);
         foreach (int row in ground)
             first = Math.Min(first, row);
@@ -198,16 +299,36 @@ internal static class Relief3D
             Cover = new ushort[width], Under = new ushort[width], Reach = new byte[width * (bottom - first)],
             // Rows count down, so the highest ground is the smallest row.
             Ground = ground, Land = Slide(Slide(ground, HoleHalf, highest: true), HoleHalf, highest: false),
-            Fill = new ushort[width * (bottom - first)], Lining = new ushort[width], Ring = new byte[width],
+            Fill = new ushort[width * (bottom - first)], Drift = new sbyte[width], High = new short[width], Lining = new ushort[width], Ring = new byte[width],
         };
         float[] round = RoundShare(ground, surface);
         for (int x = 0; x < width; x++)
             p.Round[x] = round[x] > 0f;
+        Winding(p, round);
         Covers(p);
         Tops(p, ground, round);
         Openings(p, ground, round);
         Rocks(p);
         return p;
+    }
+
+    // The land a Living Tree stands on, not its crown.
+    private static void UnderTrees(int[] ground)
+    {
+        for (int x = 0; x < ground.Length; x++)
+            if (Living(Natural3D.At(x, ground[x])))
+                for (int y = ground[x]; y < Main.maxTilesY; y++)
+                    if (Natural3D.At(x, y) is var t && IsSolid(t) && !Living(t) && Rock(t.TileType))
+                    {
+                        ground[x] = Math.Min(y, (int)Main.worldSurface);
+                        break;
+                    }
+        foreach (var tree in LivingTree3D.All())
+        {
+            int left = Math.Max(0, tree.Trunk.X0 - 4), right = Math.Min(ground.Length - 1, tree.Trunk.X1 + 4);
+            for (int x = left + 1; x < right; x++)
+                ground[x] = (int)MathF.Round(MathHelper.Lerp(ground[left], ground[right], (x - left) / (float)(right - left)));
+        }
     }
 
     // Land cut off from the ground by a tunnel under it still is land, not something in the air.
@@ -256,7 +377,7 @@ internal static class Relief3D
         for (int x = 0; x < p.Width; x++)
         {
             NaturalTile top = Natural3D.At(x, p.Ground[x]);
-            own[x] = IsSolid(top) && Rock(top.TileType) && p.Ground[x] <= p.Land[x] + 2 && !Evil(top.TileType)
+            own[x] = IsSolid(top) && !IsSolid(Natural3D.At(x, p.Ground[x] - 1)) && Rock(top.TileType) && p.Ground[x] <= p.Land[x] + 2 && !Evil(top.TileType)
                 && top.TileType is not (TileID.Stone or TileID.ClayBlock) ? top.TileType : -1;
         }
         for (int x = 0; x < p.Width; x++)
@@ -319,9 +440,8 @@ internal static class Relief3D
     private static bool Built(int x, int y)
     {
         NaturalTile t = Natural3D.At(x, y);
-        return World3D.IsRoomWallTile(x, y) || t.HasTile && LivingTree(t.TileType)
-            || t.HasTile && World3D.IsStructuralTile(t.TileType) && !TileID.Sets.Ore[t.TileType]
-                && t.TileType is not (TileID.Pots or TileID.Heart or TileID.ManaCrystal or TileID.Cloud or TileID.RainCloud);
+        return !Living(t) && (World3D.IsRoomWallTile(x, y) || t.HasTile && World3D.IsStructuralTile(t.TileType) && !TileID.Sets.Ore[t.TileType]
+                && t.TileType is not (TileID.Pots or TileID.Heart or TileID.ManaCrystal or TileID.Cloud or TileID.RainCloud));
     }
 
     // 0 at oceans and buildings, 1 a little away from them.
@@ -386,8 +506,8 @@ internal static class Relief3D
             }
             for (int z = 0; z < depth; z++)
             {
-                int away = Math.Abs(z - home);
-                float side = z < home ? 0f : 311.7f;
+                int slice = home + Drift(p, x, land[x]), away = Math.Abs(z - slice);
+                float side = z < slice ? 0f : 311.7f;
                 float bend = 1f + 0.5f * (World3D.SmoothNoise(x * 0.07f + side, 3.3f, z * 0.07f) - 0.5f);
                 float roll = Math.Clamp((away - 3) / 12f, 0f, 1f)
                     * (6f * (World3D.SmoothNoise(x * 0.045f + side, 9.1f, z * 0.05f) - 0.5f)

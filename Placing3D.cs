@@ -50,7 +50,7 @@ public static class Placing3D
         if (paid == item && !item.consumable || !ItemLoader.ConsumeItem(paid, player))
             return true;
         Tile tile = Main.tile[tx, ty];
-        bool vanillaDrops = z == World3D.HomeZ && tile.HasTile && tile.TileType == type;
+        bool vanillaDrops = z == World3D.Home(tx, ty) && tile.HasTile && tile.TileType == type;
         if (!vanillaDrops && !Crafting3D.IsPlacedObject(type) && !Chest3D.IsChestTile(type) && !Door3D.IsClosedDoorTile(type))
             PlacedItems[(tx, ty, z)] = paid.type;
         if (--paid.stack <= 0)

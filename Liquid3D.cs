@@ -141,7 +141,7 @@ public static class Liquid3D
     // The liquid in one open voxel, whichever source it comes from.
     internal static bool TryGetFill(int x, int y, int z, out int liquidType, out float fill)
     {
-        if (z != World3D.HomeZ && LiquidFlow3D.ColumnHasAnyOverride(x, y))
+        if (LiquidFlow3D.ColumnHasAnyOverride(x, y) && z != World3D.Home(x, y))
             return LiquidFlow3D.TryGet(x, y, z, out liquidType, out fill) && !World3D.IsSolid(x, y, z);
         if (SkyIsland3D.IsInsideIsland(x, y))
             return SkyIsland3D.TryGetWater(x, y, z, out liquidType, out fill) && !World3D.IsSolid(x, y, z);

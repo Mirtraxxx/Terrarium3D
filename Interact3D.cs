@@ -69,7 +69,7 @@ public static class Interact3D
             for (int ty = Math.Max(0, by - range); ty <= Math.Min(Main.maxTilesY - 1, by + range); ty++)
                 for (int oz = Math.Max(0, bz - range); oz <= Math.Min(World3D.Depth - 1, bz + range); oz++)
                 {
-                    if (oz == World3D.HomeZ || !World3D.TryGetOverride(tx, ty, oz, out ushort type)
+                    if (oz == World3D.Home(tx, ty) || !World3D.TryGetOverride(tx, ty, oz, out ushort type)
                         || !IsRightClickProp(type) || Crafting3D.TryGetPlaced(tx, ty, oz, out _))
                         continue;
                     Vector3 pos = new(tx + 0.5f, -(ty + 0.5f), oz + 0.5f);
@@ -89,7 +89,7 @@ public static class Interact3D
 
     public static bool UseHome(Player player, int tx, int ty)
     {
-        if (player == null || !World3D.InBounds(tx, ty, World3D.HomeZ))
+        if (player == null || !World3D.InBounds(tx, ty, 0))
             return false;
         Tile t = Main.tile[tx, ty];
         if (!t.HasTile || !IsRightClickProp(t.TileType))

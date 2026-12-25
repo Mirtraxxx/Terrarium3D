@@ -175,7 +175,7 @@ Configs: {
 
 		LandShape: {
 			Label: Hills and Holes
-			Tooltip: Round slopes hills down on every side and makes surface holes, cave mouths and lakes round. Stretched runs them straight from edge to edge, as before. Changes right away; things you built away from the middle can end up buried or in the air.
+			Tooltip: Round slopes hills down on every side, makes surface holes, cave mouths and lakes round, and spreads them over the whole depth. Centered keeps them all in the middle. Stretched runs them straight from edge to edge, as before. Changes right away; things you built away from the middle can end up buried or in the air.
 		}
 
 		CaveHeight: {
@@ -255,7 +255,12 @@ Configs: {
 		}
 
 		Round: {
-			Label: Round
+			Label: Round, spread out
+			Tooltip: ""
+		}
+
+		Centered: {
+			Label: Round, in the middle
 			Tooltip: ""
 		}
 	}

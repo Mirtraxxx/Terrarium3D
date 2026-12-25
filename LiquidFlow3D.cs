@@ -49,7 +49,7 @@ public static class LiquidFlow3D
         type = (byte)LiquidID.Water;
         if (x < 0 || x >= Main.maxTilesX || y < 0 || y >= Main.maxTilesY || z < 0 || z >= World3D.Depth)
             return 0;
-        if (z == World3D.HomeZ)
+        if (z == World3D.Home(x, y))
         {
             Tile t = Main.tile[x, y];
             if (t.LiquidAmount == 0) return 0;
@@ -86,7 +86,7 @@ public static class LiquidFlow3D
         fillHeight = 0;
         if (x < 0 || x >= Main.maxTilesX || y < 0 || y >= Main.maxTilesY || z < 0 || z >= World3D.Depth)
             return false;
-        if (z == World3D.HomeZ)
+        if (z == World3D.Home(x, y))
         {
             Tile t = Main.tile[x, y];
             if (t.LiquidAmount == 0) return false;
@@ -150,7 +150,7 @@ public static class LiquidFlow3D
 
     private static bool InFlowBounds(int x, int y, int z)
         => x >= 0 && x < Main.maxTilesX && y >= 0 && y < Main.maxTilesY
-            && z >= 1 && z <= World3D.Depth - 2 && z != World3D.HomeZ;
+            && z >= 1 && z <= World3D.Depth - 2 && z != World3D.Home(x, y);
 
     private static void Enqueue(int x, int y, int z)
     {
@@ -315,7 +315,7 @@ public static class LiquidFlow3D
         _inQueue.Clear();
         int n = Math.Min(Math.Min(xs.Length, ys.Length), Math.Min(zs.Length, Math.Min(types.Length, amts.Length)));
         for (int i = 0; i < n; i++)
-            if (World3D.InBounds(xs[i], ys[i], zs[i]) && zs[i] != World3D.HomeZ)
+            if (World3D.InBounds(xs[i], ys[i], zs[i]) && zs[i] != World3D.Home(xs[i], ys[i]))
                 SetCell(xs[i], ys[i], zs[i], (byte)types[i], (byte)amts[i]);
     }
 }

@@ -1951,10 +1951,11 @@ namespace Terrarium3D
                     if (isRoom)
                     {
                         // Flush inside the cozy room, not 18 apart.
-                        zFront = World3D.RoomZMin + 0.04f;
-                        zBack = World3D.RoomZMax + 0.96f;
-                        frontVoxel = World3D.RoomZMin - 1;
-                        backVoxel = World3D.RoomZMax + 1;
+                        int off = World3D.Home(tx, ty) - World3D.HomeZ;
+                        frontVoxel = Math.Max(0, World3D.RoomZMin + off - 1);
+                        backVoxel = Math.Min(depth - 1, World3D.RoomZMax + off + 1);
+                        zFront = frontVoxel + 1.04f;
+                        zBack = backVoxel - 0.04f;
                     }
                     else
                     {
@@ -1997,7 +1998,7 @@ namespace Terrarium3D
                     continue;
                 if (propType is TileID.ClosedDoor or TileID.OpenDoor)
                 {
-                    if (oz != World3D.HomeZ || !t.HasTile || t.TileType is not (TileID.ClosedDoor or TileID.OpenDoor))
+                    if (oz != World3D.HomeOf(tx, ty) || !t.HasTile || t.TileType is not (TileID.ClosedDoor or TileID.OpenDoor))
                     {
                         bool below = World3D.TryGetOverride(tx, ty + 1, oz, out ushort belowType) && belowType == propType;
                         if (!below)
@@ -2018,7 +2019,7 @@ namespace Terrarium3D
                     continue; // solid cube, drawn with the voxels
                 if (propType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[propType])
                     continue; // platform, drawn with the voxels
-                if (oz == World3D.HomeZ && t.HasTile && t.TileType == propType)
+                if (oz == World3D.HomeOf(tx, ty) && t.HasTile && t.TileType == propType)
                     continue;
                 int modelFx = Chest3D.TryGetPlaced(tx, ty, oz, out var placedChest) ? placedChest.Style * 36 : 0;
                 if (EmitModelAt(chunk, models, propType, modelFx, 0, tx, ty, oz + 0.5f, 0))
@@ -2072,7 +2073,7 @@ namespace Terrarium3D
                     {
                     // A door that opens left has its hinge in the right column.
                     int frameX = t.TileFrameX % 72;
-                    EmitDoor(models, open && frameX >= 36 ? tx + 1 : tx, ty, World3D.HomeZ,
+                    EmitDoor(models, open && frameX >= 36 ? tx + 1 : tx, ty, World3D.HomeOf(tx, ty),
                         open, frameX, t.TileFrameY / 54, tileLight);
                 }
                 return;
@@ -2687,7 +2688,7 @@ namespace Terrarium3D
 
         private void EmitTrack(List<VertexPositionColorTexture> mesh, int tx, int ty, Color tileLight)
         {
-            int z = World3D.HomeZ;
+            int z = World3D.Home(tx, ty), first = mesh.Count;
             Minecart3D.RailEdges(tx, ty, out float leftY, out float rightY, out bool left, out bool right);
             float slope = rightY - leftY;
             Vector3 origin = new(tx, leftY, z + 0.5f);
@@ -2721,6 +2722,12 @@ namespace Terrarium3D
             }
             for (int i = -1; i <= 1; i++)
                 Beam(0.5f + 0.33f * i, -0.2f, 0, 0.15f, 0.09f, 0.8f, timber);
+            for (int i = first; i < mesh.Count; i++)
+            {
+                VertexPositionColorTexture v = mesh[i];
+                v.Position.Z += Minecart3D.RailZ(tx, ty, v.Position.X - tx) - origin.Z;
+                mesh[i] = v;
+            }
         }
 
         private static readonly VertexPositionColorTexture[] CartMesh = BuildCart();
@@ -3385,7 +3392,7 @@ namespace Terrarium3D
             UVRect uv = FrameUv(tex, frame);
             float left = flip ? uv.U1 : uv.U0;
             float rightU = flip ? uv.U0 : uv.U1;
-            Vector3 origin = new Vector3(x, bottom, zPos ?? (World3D.HomeZ + 0.5f));
+            Vector3 origin = new Vector3(x, bottom, zPos ?? World3D.HomeZAt(new Vector2(x, -bottom) * 16f));
             Vector3 half = right * (frame.Width * scale * 0.5f);
             Vector3 up = Vector3.Up * (frame.Height * scale);
             _sprite[0] = _sprite[3] = new(origin - half, shade, new Vector2(left, uv.V1));
@@ -3975,7 +3982,7 @@ namespace Terrarium3D
             VertexPositionColorTexture[] verts = new VertexPositionColorTexture[edges.GetLength(0) * 2];
             for (int i = 0; i < edges.GetLength(0); i++)
             {
-                Color wireColor = target.Z == World3D.HomeZ ? Color.Cyan : Color.Yellow;
+                Color wireColor = target.Z == World3D.Home(target.Tx, target.Ty) ? Color.Cyan : Color.Yellow;
                 verts[i * 2] = new VertexPositionColorTexture(corners[edges[i, 0]], wireColor, Vector2.Zero);
                 verts[i * 2 + 1] = new VertexPositionColorTexture(corners[edges[i, 1]], wireColor, Vector2.Zero);
             }

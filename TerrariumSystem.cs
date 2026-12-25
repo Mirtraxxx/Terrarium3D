@@ -641,7 +641,7 @@ namespace Terrarium3D
             if (keyboard.IsKeyDown(Keys.G) && _snapCooldown <= 0f)
             {
                 _snapCooldown = 0.35f;
-                int z = World3D.HomeZ;
+                int z = Player.HomeLayer;
                 int x0 = (int)MathF.Floor(Player.Position.X - Player3D.HalfWidth);
                 int x1 = (int)MathF.Floor(Player.Position.X + Player3D.HalfWidth - 0.0001f);
                 int y0 = (int)MathF.Floor(Player.Position.Y);
@@ -874,14 +874,14 @@ namespace Terrarium3D
                 {
                     UpdateMiningProgress(local, orbHit, dir);
                 }
-                else if (local.HeldItem?.hammer > 0 && Player.CurrentLayer == World3D.HomeZ + 1 && dir.Z > 0f)
+                else if (local.HeldItem?.hammer > 0 && Player.CurrentLayer == Player.HomeLayer + 1 && dir.Z > 0f)
                 {
                     // Reach across the corridor depth, limiting aim in the Terraria plane.
                     Vector3 offset = dir * ((Renderer3D.WallZ - eye.Z) / dir.Z);
                     int tx = (int)MathF.Floor(eye.X + offset.X);
                     int ty = (int)MathF.Floor(-eye.Y - offset.Y);
                     if (offset.X * offset.X + offset.Y * offset.Y <= 49f
-                        && World3D.InBounds(tx, ty, World3D.HomeZ) && Main.tile[tx, ty].WallType != WallID.None
+                        && World3D.InBounds(tx, ty, 0) && Main.tile[tx, ty].WallType != WallID.None
                         && !Raycast3D.Cast(eye, dir, offset.Length(), out _))
                     {
                         World3D.EditTiles(tx, ty, () => WorldGen.KillWall(tx, ty));
@@ -899,7 +899,7 @@ namespace Terrarium3D
                 for (float t = 1f; t <= 5f && !lookingAtTrack; t += 0.5f)
                 {
                     Vector3 point = eye + dir * t;
-                    lookingAtTrack = MathF.Abs(point.Z - World3D.HomeZ - 0.5f) <= 1f
+                    lookingAtTrack = MathF.Abs(point.Z - World3D.HomeZAt(new Vector2(point.X, -point.Y) * 16f)) <= 1f
                         && Minecart3D.HasTrackAt((int)MathF.Floor(point.X), (int)MathF.Floor(-point.Y));
                 }
                 if ((!holdingPlaceable || lookingAtTrack) && Minecart3D.TryMountNear(Player, eye, dir))
@@ -948,11 +948,11 @@ namespace Terrarium3D
                 ushort tileType = 0;
                 bool interactive = World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out tileType)
                     && (Door3D.IsDoorTile(tileType)
-                        || (h.Z == World3D.HomeZ && (tileType == TileID.Containers || tileType == TileID.Containers2)));
+                        || (h.Z == World3D.HomeOf(h.Tx, h.Ty) && (tileType == TileID.Containers || tileType == TileID.Containers2)));
 
                 if (interactive)
                 {
-                    if (h.Z != World3D.HomeZ && Door3D.IsDoorTile(tileType))
+                    if (h.Z != World3D.HomeOf(h.Tx, h.Ty) && Door3D.IsDoorTile(tileType))
                         Door3D.Toggle(h.Tx, h.Ty, h.Z, dir.X >= 0f ? 1 : -1);
                     else if (tileType == TileID.ClosedDoor)
                         World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.OpenDoor(h.Tx, h.Ty, 1));
@@ -1234,7 +1234,7 @@ namespace Terrarium3D
                     if (!string.IsNullOrWhiteSpace(raw))
                         tileName = raw.Trim();
                 }
-                string label = h.Z == World3D.HomeZ ? $"{tileName} (Meio)" : tileName;
+                string label = h.Z == World3D.Home(h.Tx, h.Ty) ? $"{tileName} (Meio)" : tileName;
                 Vector2 labelSize = font.MeasureString(label);
                 Vector2 labelPos = center + new Vector2(-labelSize.X * 0.5f, 18f);
                 spriteBatch.DrawString(font, label, labelPos + new Vector2(1f, 1f), Color.Black, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
@@ -1263,7 +1263,7 @@ namespace Terrarium3D
             spriteBatch.DrawString(font, status, statusPos, Color.White, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
 
             // Highlight the middle layer in the status bar.
-            if (Player.CurrentLayer == World3D.HomeZ + 1)
+            if (Player.CurrentLayer == Player.HomeLayer + 1)
             {
                 Vector2 statusSize = font.MeasureString(status);
                 Vector2 meioPos = statusPos + new Vector2(statusSize.X, 0f);
@@ -1432,7 +1432,7 @@ namespace Terrarium3D
                 if (!npc.active || npc.friendly || npc.lifeMax <= 5 || npc.dontTakeDamage)
                     continue;
 
-                Vector3 to = new Vector3(npc.Center.X / 16f, -npc.Center.Y / 16f, World3D.HomeZ) - eye;
+                Vector3 to = new Vector3(npc.Center.X / 16f, -npc.Center.Y / 16f, Enemy3D.GetZ(npc)) - eye;
                 float dist = to.Length();
                 if (dist > bestDist || dist < 0.001f)
                     continue;

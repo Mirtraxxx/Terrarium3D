@@ -52,7 +52,7 @@ public static class Door3D
         if (!World3D.InBounds(tx, ty, z) || !IsClosedDoorTile(type))
             return false;
 
-        if (z == World3D.HomeZ)
+        if (z == World3D.Home(tx, ty))
         {
             bool ok = false;
             World3D.EditTiles(tx, ty, () =>
@@ -120,7 +120,7 @@ public static class Door3D
     public static bool TryFindAt(int tx, int ty, int z, out DoorRecord door)
     {
         door = null;
-        if (z == World3D.HomeZ || !World3D.InBounds(tx, ty, z))
+        if (z == World3D.HomeOf(tx, ty) || !World3D.InBounds(tx, ty, z))
             return false;
 
         for (int offset = 0; offset < 5; offset++)

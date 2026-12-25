@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria.GameContent;
@@ -16,8 +17,8 @@ namespace Terrarium3D;
 internal static class LivingTree3D
 {
     private const int Strip = 32;
-    private const int Reach = 2;       // strips to each side a tree can stick out of
-    private const int Corridor = 4;    // |z - HomeZ| that keeps the 2D map's way in
+    private const int Reach = 96;      // tiles from its trunk a tree can stick out
+    private const int Corridor = 2;    // |z - HomeZ| that keeps the 2D map's way in
 
     internal sealed class Tree
     {
@@ -31,10 +32,41 @@ internal static class LivingTree3D
     }
 
     private static int _version = -1, _depth;
+    private static LandShape _shape;
     private static readonly Dictionary<int, Tree[]> Near = new();
-    private static readonly HashSet<int> Scanned = new();
     private static readonly HashSet<long> Seen = new();
-    private static readonly List<Tree> Trees = new();
+
+    // A tree of the 2D map: its trunk and its separate masses of leaves, largest first.
+    internal sealed record Found((int X0, int X1, int Top, int Bottom) Trunk, List<Rectangle> Clumps)
+    {
+        public Tree Grown;
+        public int Left => Math.Min(Trunk.X0, Clumps[0].Left);
+        public int Right => Math.Max(Trunk.X1, Clumps[0].Right);
+        public int Top => Math.Min(Trunk.Top, Clumps.Min(c => c.Top));
+    }
+
+    private static List<Found> _found;
+    private static int _foundVersion = -1;
+
+    // Every one in the world. The land is shaped around them, so this reads nothing but the map.
+    internal static List<Found> All()
+    {
+        Natural3D.Ensure();
+        if (_found != null && _foundVersion == Natural3D.Version)
+            return _found;
+        Seen.Clear();
+        _found = new();
+        _foundVersion = Natural3D.Version;
+        int bottom = Math.Min(Main.maxTilesY, (int)Main.worldSurface);
+        for (int x = 0; x < Main.maxTilesX; x++)
+            for (int y = 10; y < bottom; y++)
+            {
+                NaturalTile n = Natural3D.At(x, y);
+                if (n.HasTile && IsWood(n.TileType) && !Seen.Contains(Key(x, y)))
+                    Grow(x, y);
+            }
+        return _found;
+    }
 
     private static bool IsWood(ushort type) => type is TileID.LivingWood or TileID.LivingMahogany;
     private static bool IsLeaf(ushort type) => type is TileID.LeafBlock or TileID.LivingMahoganyLeaves;
@@ -42,14 +74,14 @@ internal static class LivingTree3D
     private static Tree[] Around(int tx)
     {
         Natural3D.Ensure();
-        if (Natural3D.Version != _version || World3D.Depth != _depth)
+        if (Natural3D.Version != _version || World3D.Depth != _depth || Relief3D.Shape != _shape)
         {
             _version = Natural3D.Version;
             _depth = World3D.Depth;
+            _shape = Relief3D.Shape;
             Near.Clear();
-            Scanned.Clear();
-            Seen.Clear();
-            Trees.Clear();
+            foreach (Found f in All())
+                f.Grown = null;
         }
         int strip = tx / Strip;
         return Near.TryGetValue(strip, out var near) ? near : Gather(strip);
@@ -58,10 +90,11 @@ internal static class LivingTree3D
     // Apart from Around: its closure would be allocated on every lookup.
     private static Tree[] Gather(int strip)
     {
-        for (int s = strip - Reach; s <= strip + Reach; s++)
-            if (Scanned.Add(s))
-                Scan(s * Strip);
-        var found = Trees.FindAll(t => t.Box.Left < (strip + 1) * Strip && t.Box.Right > strip * Strip);
+        var found = new List<Tree>();
+        foreach (Found f in All())
+            if (f.Trunk.X0 < (strip + 1) * Strip + Reach && f.Trunk.X1 > strip * Strip - Reach
+                && (f.Grown ??= new Builder(f.Trunk, f.Clumps).Build()) is var t && t.Box.Left < (strip + 1) * Strip && t.Box.Right > strip * Strip)
+                found.Add(t);
         found.Sort((a, b) => a.Box.X - b.Box.X);
         return Near[strip] = found.ToArray();
     }
@@ -138,18 +171,6 @@ internal static class LivingTree3D
     }
 
     // ---- finding trees ----
-
-    private static void Scan(int left)
-    {
-        int bottom = Math.Min(Main.maxTilesY, (int)Main.worldSurface);
-        for (int x = Math.Max(0, left); x < Math.Min(Main.maxTilesX, left + Strip); x++)
-            for (int y = 10; y < bottom; y++)
-            {
-                NaturalTile n = Natural3D.At(x, y);
-                if (n.HasTile && IsWood(n.TileType) && !Seen.Contains(Key(x, y)))
-                    Grow(x, y);
-            }
-    }
 
     private static long Key(int x, int y) => (long)x << 20 | (uint)y;
 
@@ -246,7 +267,7 @@ internal static class LivingTree3D
         }
         for (int i = 0; i < trunks.Count; i++)
             if (Clumps(crowns[i]) is { Count: > 0 } clumps && clumps[0].Width >= 14) // a real crown, not a small ornament
-                Trees.Add(new Builder(trunks[i], clumps).Build());
+                _found.Add(new Found(trunks[i], clumps));
     }
 
     private static bool Exposed(int x, int y)
@@ -321,7 +342,7 @@ internal static class LivingTree3D
             grounds.Sort();
             _base = Math.Min(grounds[grounds.Count / 3], trunk.Bottom + 8);
 
-            int depth = World3D.Depth, reach = (int)(_size * 1.7f) + 14;
+            int depth = World3D.Depth, reach = (int)(_size * 2.4f) + 14;
             int x0 = trunk.X0 - reach, x1 = trunk.X1 + reach, y0 = trunk.Top, y1 = _base + 24;
             foreach (var c in clumps)
             {
@@ -338,7 +359,7 @@ internal static class LivingTree3D
             bool mahogany = wood.TileType == TileID.LivingMahogany;
             _t = new Tree
             {
-                Box = box, Depth = depth, HomeZ = depth / 2,
+                Box = box, Depth = depth, HomeZ = World3D.Home((int)_axis, _base - 1),
                 Wood = mahogany ? TileID.LivingMahogany : TileID.LivingWood,
                 Leaves = mahogany ? TileID.LivingMahoganyLeaves : TileID.LeafBlock,
                 WoodBits = new UInt128[box.Width * box.Height],
@@ -349,6 +370,13 @@ internal static class LivingTree3D
                 RoomHalf = Math.Max(depth / 2 - World3D.RoomZMin, World3D.RoomZMax - depth / 2) + 1,
             };
         }
+
+        // The vanilla layer returns to the middle of the depth under the ground.
+        private int HomeAt(int y) => y < _base ? _t.HomeZ : World3D.Home((int)_axis, y);
+
+        // The land's top in a layer.
+        private int GroundAt(float x, float z)
+            => Relief3D.GroundRow((int)x, Math.Clamp((int)z, 0, _t.Depth - 1), _t.Depth) is >= 0 and int row ? row : GroundBelow((int)x, _base - 24);
 
         private static int GroundBelow(int x, int y)
         {
@@ -466,7 +494,7 @@ internal static class LivingTree3D
         private void Crown(Rectangle c)
         {
             float cx = c.X + c.Width * 0.5f, cy = c.Y + c.Height * 0.5f, ry = c.Height * 0.5f;
-            float r = Math.Min(c.Width * 0.5f, Math.Min(24f, _t.Depth * 0.5f - 8f));
+            float r = Math.Min(c.Width * 0.5f, Math.Min(28f, _t.Depth * 0.5f - 8f));
             var centre = new Vector3(cx, cy, _t.HomeZ);
             Ball(_t.LeafBits, centre, r * 0.55f, ry * 0.72f, r * 0.55f, 0.35f);
             float start = Next(0, 360);
@@ -495,23 +523,26 @@ internal static class LivingTree3D
         private void Trunk()
         {
             float half = (_trunk.X1 - _trunk.X0 + 1) * 0.5f;
-            float body = Math.Max(half + 2f, 4.5f), phase = Next(0, MathHelper.TwoPi);
+            float body = Math.Max(half + 2f, 5f), wide = Math.Max(half * 1.5f + 6f, 11f), phase = Next(0, MathHelper.TwoPi);
             int top = _clumps[0].Y + _clumps[0].Height / 2;
-            const int Flare = 15, Under = 22;
+            const int Flare = 20, Under = 22;
+            const float Foot = 10f;
             for (int y = top; y <= _base + Under; y++)
             {
                 float h = Math.Clamp((y - (_base - Flare)) / (float)Flare, 0f, 1f);
-                float r = body + 5.5f * h * h * h;
+                float r = MathHelper.Lerp(body, wide, Math.Clamp((y - top) / (float)Math.Max(1, _base - Flare - top), 0f, 1f)) + Foot * h * h * h;
                 if (y > _base + 2) // below the ground it narrows again, where the ground is washed away
-                    r = MathHelper.Lerp(body + 5.5f, 2.5f, (y - _base - 2) / (float)(Under - 2));
+                    r = MathHelper.Lerp(wide + Foot, 2.5f, (y - _base - 2) / (float)(Under - 2));
                 float fins = 0.06f + 0.22f * h, lean = Noise(y * 0.07f, 0, 17) * 0.8f;
-                int most = (int)(r * (1 + fins)) + 2;
+                int most = (int)(r * (1 + fins)) + 2, home = HomeAt(y);
                 for (int x = (int)_axis - most; x <= (int)_axis + most; x++)
-                    for (int z = _t.HomeZ - most; z <= _t.HomeZ + most; z++)
+                    for (int z = home - most; z <= home + most; z++)
                     {
-                        float dx = x + 0.5f - _axis - lean, dz = z - _t.HomeZ;
+                        float dx = x + 0.5f - _axis - lean, dz = z - home;
                         float edge = r * (1f + fins * MathF.Cos(MathF.Atan2(dz, dx) * 7f + phase + y * 0.05f));
-                        if (dx * dx + dz * dz <= edge * edge)
+                        // The vanilla trunk is thinner: a fold leads in to it, instead of a slit one layer wide.
+                        float fold = MathHelper.Lerp(edge, half + 1f, MathF.Exp(-dz * dz / 7f));
+                        if (dx * dx + dz * dz <= edge * edge && Math.Abs(dx) <= fold)
                             Set(_t.WoodBits, x, y, z, z + 1);
                     }
             }
@@ -520,24 +551,24 @@ internal static class LivingTree3D
         private void Roots()
         {
             float half = (_trunk.X1 - _trunk.X0 + 1) * 0.5f;
-            float thick = Math.Clamp(_size * 0.17f, 2.4f, 3.6f);
+            float thick = Math.Clamp(_size * 0.24f, 3.6f, 5f);
             float[] angles = { 38, 78, 112, 148, 212, 248, 282, 322 };
             for (int i = 0; i < angles.Length; i++)
             {
                 Vector2 way = Turn(angles[i] + Next(-11, 11));
-                float length = Math.Clamp(_size * 1.5f, 20f, 38f) * Next(0.75f, 1.1f);
-                var from = new Vector3(_axis + way.X * half, _base - (i % 2 == 0 ? Next(12, 17) : Next(8, 12)), _t.HomeZ + way.Y * 3f);
+                float length = Math.Clamp(_size * 2f, 28f, 46f) * Next(0.75f, 1.1f);
+                var from = new Vector3(_axis + way.X * half, _base - (i % 2 == 0 ? Next(16, 22) : Next(12, 16)), _t.HomeZ + way.Y * 5f);
                 length = Fit(from.Z, way.Y, length, 6);
                 var to = from + new Vector3(way.X * length, 0, way.Y * length);
-                to.Y = GroundBelow((int)to.X, _base - 24) + 1.5f;
+                to.Y = GroundAt(to.X, to.Z) + 1.5f;
                 to.Y = Math.Min(to.Y, _base + 14);
-                Vector3 elbow = Limb(from, to, thick * Next(0.85f, 1.15f), 1.7f, Next(1f, 7f), Next(1.6f, 3f), Next(1.5f, 4.5f), Next(0.4f, 0.65f));
+                Vector3 elbow = Limb(from, to, thick * Next(0.85f, 1.15f), 2.6f, Next(2f, 8f), Next(1.6f, 3f), Next(1.5f, 4.5f), Next(0.4f, 0.65f));
 
                 Vector2 fork = Turn(MathHelper.ToDegrees(MathF.Atan2(way.Y, way.X)) + (i % 2 == 0 ? 48 : -48));
                 float shorter = Fit(elbow.Z, fork.Y, length * 0.45f, 5);
                 var foot = elbow + new Vector3(fork.X * shorter, 0, fork.Y * shorter);
-                foot.Y = Math.Min(GroundBelow((int)foot.X, _base - 24) + 1.5f, _base + 14);
-                Limb(elbow, foot, 1.9f, 1.2f, 1.5f, 1.8f, 1f, 0f);
+                foot.Y = Math.Min(GroundAt(foot.X, foot.Z) + 1.5f, _base + 14);
+                Limb(elbow, foot, 2.7f, 1.6f, 1.5f, 1.8f, 1f, 0f);
             }
         }
 
@@ -581,25 +612,25 @@ internal static class LivingTree3D
         private void Clear()
         {
             Rectangle box = _t.Box;
-            UInt128 Band(int half) => ((UInt128.One << (2 * half + 1)) - 1) << (_t.HomeZ - half);
-            UInt128 middle = UInt128.One << _t.HomeZ, corridor = Band(Corridor);
-            UInt128 room = Band(_t.RoomHalf);
             Array.Fill(_t.Roof, short.MaxValue);
             for (int y = box.Top; y < box.Bottom; y++)
+            {
+                int row = y; // for Band
+                UInt128 Band(int x, int half) => ((UInt128.One << (2 * half + 1)) - 1) << (World3D.Home(x, row) - half);
                 for (int x = box.Left; x < box.Right; x++)
                 {
                     int i = (y - box.Y) * box.Width + x - box.X;
                     NaturalTile n = Natural3D.At(x, y);
-                    UInt128 keep = middle;
-                    if (n.WallType == WallID.LivingWoodUnsafe && !n.HasTile)
+                    UInt128 keep = Band(x, 0);
+                    if (n.WallType == WallID.LivingWoodUnsafe && !(n.HasTile && Main.tileSolid[n.TileType] && !Main.tileSolidTop[n.TileType]))
                     {
-                        keep |= room;
+                        keep |= Band(x, _t.RoomHalf);
                         _t.Hollow[i] = true;
                     }
                     else if (World3D.IsConstructedRoomWall(n.WallType) && !World3D.IsLivingWall(n.WallType))
                         keep = UInt128.MaxValue; // somebody's house
                     if (y >= _base - 10 && !Ground(x, y) && !(n.HasTile && IsWood(n.TileType)))
-                        keep |= corridor;
+                        keep |= Band(x, Corridor);
                     _t.WoodBits[i] &= ~keep;
                     _t.LeafBits[i] &= ~keep & ~_t.WoodBits[i];
                     for (UInt128 left = _t.LeafBits[i]; left != 0; left &= left - 1)
@@ -610,6 +641,7 @@ internal static class LivingTree3D
                         roof = Math.Min(roof, (short)y);
                     }
                 }
+            }
         }
     }
 }

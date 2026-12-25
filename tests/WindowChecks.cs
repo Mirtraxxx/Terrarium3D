@@ -212,7 +212,7 @@ public static class WindowChecks
 
     // Without Cheat Sheet loaded, K stays the camera key; with it loaded,
     // K toggles the hotbar (CheatSheetPlayer.ProcessTriggers) and the
-    // camera moves to J. Headless has no mods loaded.
+    // camera moves to L. Headless has no mods loaded.
     private static void CameraKeyWithoutCheatSheet()
     {
         Keys key = (Keys)typeof(TerrariumSystem).GetMethod("CameraKey", Any).Invoke(null, null);

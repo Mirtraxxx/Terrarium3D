@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -52,6 +53,7 @@ namespace Terrarium3D
             BiomeBack, BiomeFront,              // BasicEffect, wrapped and two-sided
             BiomeBlendBack, BiomeBlendFront,    // BasicEffect, alpha-blended biome transition overlay
             WallBack, WallFront, Prop, Trunk, TreeTop, // AlphaTestEffect
+            Web,                                // AlphaTestEffect, see-through
             Count
         }
 
@@ -137,12 +139,15 @@ namespace Terrarium3D
             public int ChunkX, YBand;
             public Rectangle Core, Padded;  // tiles
             public ushort[] Grid;           // World3D.FillVoxels cells for Padded
+            public ulong[] SolidBits;       // 1-bit per voxel in Core for 3D light occlusion
+            public bool SolidsDirty;
             public readonly uint[] TileMarks = new uint[GridWidth * GridHeight]; // Main.tile when Grid was read
             public Rectangle Stale;         // part of Grid to read again
             public Rectangle Urgent;
             public bool NeedsMesh = true, HasMesh, Evicted;
             public bool RelightAfterEdit;
             public bool HadHeldLight;
+            public int HeldFieldVersion;
             // The layer each tree, plant and object of the core was last drawn on.
             public readonly List<(int Tx, int Ty, ushort Type, float Z)> Props = new();
             public ChunkMesh Job;
@@ -152,6 +157,11 @@ namespace Terrarium3D
             public bool IsDistant;
             public VertexBuffer Buffer;
             public VertexPositionColorTexture[] CpuVertices; // only without a GraphicsDevice
+            public VertexPositionColorTexture[] BaseVertices;
+            public Color[] StaticColors;
+            public Color[] LightScales;
+            public uint[] TriCells;
+            public int VertexCount;
             public DrawRange[] Ranges = Array.Empty<DrawRange>();
             public MovingPart[] Parts = Array.Empty<MovingPart>();
             public readonly VertexPositionColorTexture[][] Rest = new VertexPositionColorTexture[(int)Layer.Count][];
@@ -184,6 +194,9 @@ namespace Terrarium3D
             public short[] SkyRow = Array.Empty<short>(); // per core column and layer, see Relief3D
             public readonly int[] HomeCell = new int[GridWidth * GridHeight]; // vanilla tile type + 1
             public readonly short[] HomeFrameY = new short[GridWidth * GridHeight];
+            public readonly byte[] HomeLayer = new byte[GridWidth * GridHeight]; // World3D.Home(tx, ty)
+            public readonly byte[] HomeShape = new byte[GridWidth * GridHeight]; // bits 0..2: shape (0..5), bit 7: actuated
+            public readonly HashSet<long> ActuatedOffHome = new();
             public Color Daylight;
             public GrassStyle GrassLook;
             // Painted grass of a core column: its paint, top swatch and painted sheet.
@@ -191,41 +204,174 @@ namespace Terrarium3D
             public bool HoldingLight;
             public Vector3 LightOrigin;
             public readonly List<Vector3> PlacedLights = new();
+            public VoxelLight3D.SolidWindow SolidWindow;
+            public Rectangle PlacedBounds;
+            public int PlacedZ0, PlacedZ1;
+            public VoxelLight3D.LightField HeldField;
+            public int HeldFieldVersion;
+            public bool HadHeldLight;
             public CaveLight3D.WarmParams WarmParams;
             public CellInfo[] Cells; // by grid value; entries in use are complete before the worker starts
 
             public readonly List<MovingPart> Parts = new();
             public VertexPositionColorTexture[] Vertices = Array.Empty<VertexPositionColorTexture>();
+            public Color[] StaticColors = Array.Empty<Color>();
+            public Color[] LightScales = Array.Empty<Color>();
+            public uint[] TriCells = Array.Empty<uint>();
             public int VertexCount;
             public readonly List<DrawRange> Ranges = new();
             public BoundingBox Bounds;
 
-            private readonly SortedDictionary<long, (Texture2D Texture, List<VertexPositionColorTexture> Faces)> _buckets = new();
-            private readonly Stack<List<VertexPositionColorTexture>> _spare = new();
+            internal sealed class BucketData
+            {
+                public Texture2D Texture;
+                public readonly List<VertexPositionColorTexture> Faces = new();
+                public readonly List<Color> Scales = new();
+                public readonly List<uint> Cells = new();
+
+                public void Clear()
+                {
+                    Texture = null;
+                    Faces.Clear();
+                    Scales.Clear();
+                    Cells.Clear();
+                }
+
+                public void PadTo(int targetVerts)
+                {
+                    while (Scales.Count < targetVerts)
+                        Scales.Add(Color.Transparent);
+                    int targetTris = targetVerts / 3;
+                    while (Cells.Count < targetTris)
+                        Cells.Add(VoxelLight3D.NoCell);
+                }
+
+                public void AddQuadMeta(Color s0, Color s1, Color s2, Color s3, uint cell)
+                {
+                    int prevVerts = Faces.Count - 6;
+                    if (Scales.Count < prevVerts)
+                        PadTo(prevVerts);
+                    Scales.Add(s0); Scales.Add(s1); Scales.Add(s2);
+                    Scales.Add(s0); Scales.Add(s2); Scales.Add(s3);
+                    Cells.Add(cell);
+                    Cells.Add(cell);
+                }
+
+                // Same for a quad already in Faces, starting at `startVert`; call in order.
+                public void AddQuadMeta(int startVert, Color scale, uint cell)
+                {
+                    PadTo(startVert);
+                    for (int i = 0; i < 6; i++)
+                        Scales.Add(scale);
+                    Cells.Add(cell);
+                    Cells.Add(cell);
+                }
+
+                public void AddTriMeta(Color s0, Color s1, Color s2, uint cell)
+                {
+                    int prevVerts = Faces.Count - 3;
+                    if (Scales.Count < prevVerts)
+                        PadTo(prevVerts);
+                    Scales.Add(s0); Scales.Add(s1); Scales.Add(s2);
+                    Cells.Add(cell);
+                }
+
+                public void TagUniform(int startVert, Color scale, uint cell)
+                {
+                    if (Scales.Count < startVert)
+                        PadTo(startVert);
+                    int count = Faces.Count - startVert;
+                    for (int i = 0; i < count; i++)
+                        Scales.Add(scale);
+                    int tris = count / 3;
+                    for (int i = 0; i < tris; i++)
+                        Cells.Add(cell);
+                }
+            }
+
+            private readonly SortedDictionary<long, BucketData> _buckets = new();
+            private readonly Stack<BucketData> _spare = new();
 
             // `sheet` separates textures that share a tile type (tree crowns and
             // branches, painted grass).
-            public List<VertexPositionColorTexture> Bucket(Layer layer, ushort type = 0, Texture2D texture = null, int sheet = 0)
+            public BucketData BucketInfo(Layer layer, ushort type = 0, Texture2D texture = null, int sheet = 0)
             {
                 long key = (long)layer << 32 | (long)sheet << 16 | type;
                 if (!_buckets.TryGetValue(key, out var bucket))
-                    _buckets[key] = bucket = (texture, _spare.Count > 0 ? _spare.Pop() : new());
-                return bucket.Faces;
+                {
+                    bucket = _spare.Count > 0 ? _spare.Pop() : new BucketData();
+                    bucket.Texture = texture;
+                    _buckets[key] = bucket;
+                }
+                return bucket;
             }
 
+            public BucketData PropBucketInfo(ushort type)
+                => BucketInfo(World3D.IsTree(type) ? Layer.Trunk : Layer.Prop, type);
+
+            public List<VertexPositionColorTexture> Bucket(Layer layer, ushort type = 0, Texture2D texture = null, int sheet = 0)
+                => BucketInfo(layer, type, texture, sheet).Faces;
+
             public List<VertexPositionColorTexture> PropBucket(ushort type)
-                => Bucket(World3D.IsTree(type) ? Layer.Trunk : Layer.Prop, type);
+                => PropBucketInfo(type).Faces;
+
+            // Applies occluded placed-torch light to all tagged EmitColumn buckets (walls, props,
+            // doors, models, tracks, ropes, trees) on the worker thread before voxel meshing.
+            public void ApplyFieldToBuckets(VoxelLight3D.LightField field)
+            {
+                if (field == null || !field.HasAnyLight)
+                    return;
+                bool legacy = field.Params.LegacyAdditive;
+                foreach (var bucket in _buckets.Values)
+                {
+                    int triCount = Math.Min(bucket.Cells.Count, bucket.Faces.Count / 3);
+                    if (triCount == 0 || bucket.Scales.Count < triCount * 3)
+                        continue;
+                    var faces = bucket.Faces;
+                    var scales = bucket.Scales;
+                    var cells = bucket.Cells;
+                    for (int tri = 0; tri < triCount; tri++)
+                    {
+                        uint packed = cells[tri];
+                        if (packed == VoxelLight3D.NoCell)
+                            continue;
+                        VoxelLight3D.UnpackCell(packed, Core.Left, Core.Top, out int tx, out int ty, out int z);
+                        float w = field.SampleWeight(tx, ty, z);
+                        if (w <= 0f)
+                            continue;
+                        Vector3 warmRgb = field.WarmRgb(w);
+                        int v0 = tri * 3;
+                        for (int k = 0; k < 3; k++)
+                        {
+                            int vi = v0 + k;
+                            Color scale = scales[vi];
+                            if (scale.R == 0 && scale.G == 0 && scale.B == 0)
+                                continue;
+                            VertexPositionColorTexture v = faces[vi];
+                            Vector3 bv = v.Color.ToVector3();
+                            Vector3 sv = scale.ToVector3();
+                            Vector3 rgb = legacy ? bv + warmRgb * sv : Vector3.Max(bv, warmRgb * sv);
+                            v.Color = new Color(rgb.X, rgb.Y, rgb.Z, v.Color.A * (1f / 255f));
+                            faces[vi] = v;
+                        }
+                    }
+                }
+            }
 
             public void Clear()
             {
                 foreach (var bucket in _buckets.Values)
                 {
-                    bucket.Faces.Clear();
-                    _spare.Push(bucket.Faces);
+                    bucket.Clear();
+                    _spare.Push(bucket);
                 }
                 _buckets.Clear();
                 Parts.Clear();
                 PlacedLights.Clear();
+                SolidWindow = null;
+                HeldField = null;
+                HadHeldLight = false;
+                ActuatedOffHome.Clear();
                 Ranges.Clear();
                 VertexCount = 0;
                 Owner = null;
@@ -240,6 +386,17 @@ namespace Terrarium3D
                     VertexCount += bucket.Faces.Count;
                 if (Vertices.Length < VertexCount)
                     Vertices = new VertexPositionColorTexture[VertexCount + VertexCount / 4];
+                bool keepMeta = !IsDistant && VertexCount > 0;
+                int triTotal = VertexCount / 3;
+                if (keepMeta)
+                {
+                    if (StaticColors.Length < VertexCount)
+                        StaticColors = new Color[VertexCount + VertexCount / 4];
+                    if (LightScales.Length < VertexCount)
+                        LightScales = new Color[VertexCount + VertexCount / 4];
+                    if (TriCells.Length < triTotal)
+                        TriCells = new uint[triTotal + triTotal / 4];
+                }
                 int start = 0, layerStart = 0, layer = -1;
                 foreach (var (key, bucket) in _buckets)
                 {
@@ -255,6 +412,22 @@ namespace Terrarium3D
                             part.Bucket = null;
                         }
                     bucket.Faces.CopyTo(Vertices, start);
+                    if (keepMeta)
+                    {
+                        for (int i = 0; i < count; i++)
+                            StaticColors[start + i] = Vertices[start + i].Color;
+                        int scaled = Math.Min(bucket.Scales.Count, count);
+                        if (scaled > 0)
+                            bucket.Scales.CopyTo(0, LightScales, start, scaled);
+                        if (scaled < count)
+                            Array.Fill(LightScales, Color.Transparent, start + scaled, count - scaled);
+                        int triStart = start / 3, tris = count / 3;
+                        int celled = Math.Min(bucket.Cells.Count, tris);
+                        if (celled > 0)
+                            bucket.Cells.CopyTo(0, TriCells, triStart, celled);
+                        if (celled < tris)
+                            Array.Fill(TriCells, VoxelLight3D.NoCell, triStart + celled, tris - celled);
+                    }
                     Ranges.Add(new DrawRange((Layer)(key >> 32), (ushort)key, bucket.Texture, start, count));
                     start += count;
                 }
@@ -306,6 +479,7 @@ namespace Terrarium3D
         private bool _holdingLight;
         private Vector3 _lightOrigin;
         private readonly List<Vector3> _placedTorchLights = new();
+        private readonly List<Vector3> _prevPlacedTorchLights = new();
         private readonly List<Vector3> _chunkLights = new();
         private int _lastLightSettingsVersion;
         private BasicEffect _effect;
@@ -318,6 +492,9 @@ namespace Terrarium3D
         internal Func<UndergroundBackgroundStyle> WantedUndergroundBackground = () => TerrariumConfig.Instance?.UndergroundBackgroundMode ?? UndergroundBackgroundStyle.ReliefRock;
         internal readonly BiomeBackground3D BiomeBackground = new();
         private UndergroundBackgroundStyle _lastUndergroundBg = UndergroundBackgroundStyle.ReliefRock;
+        internal Func<WebStyle> WantedWebs = () => TerrariumConfig.Instance?.WebStyle ?? WebStyle.Tuft;
+        private WebStyle _webStyle;
+        private Texture2D _webTexture;
         private readonly HashSet<(Chunk Chunk, ushort Type, byte Paint)> _awaitingPaint = new();
         private Texture2D _biomeBg;
         private VertexPositionColorTexture[] _skyDomeVerts;
@@ -409,7 +586,7 @@ namespace Terrarium3D
                 UndergroundBackgroundStyle ugBgMode = WantedUndergroundBackground();
                 if (!_underground)
                 {
-                    if (surfBgMode is BackgroundStyle.HorizonAnchoredLayers or BackgroundStyle.TerracedBiomeRidges)
+                    if (surfBgMode == BackgroundStyle.TerracedBiomeRidges)
                         BiomeBackground.UpdateSurface((int)MathF.Floor(player.Position.X), depth);
                     DrawSkyDome(gd, eye, player.Position.X, diorama);
                 }
@@ -470,21 +647,14 @@ namespace Terrarium3D
                 // Biome picture walls: wrapped UVs, visible from both sides.
                 gd.SamplerStates[0] = SamplerState.PointWrap;
                 gd.RasterizerState = RasterizerState.CullNone;
-                if (ugBgMode != UndergroundBackgroundStyle.ParallaxLayers || !_underground)
+                DrawLayers(gd, _effect, Layer.BiomeBack, Layer.BiomeFront, diorama ? Layer.BiomeFront : null);
+                if (ugBgMode == UndergroundBackgroundStyle.ReliefRock)
                 {
-                    DrawLayers(gd, _effect, Layer.BiomeBack, Layer.BiomeFront, diorama ? Layer.BiomeFront : null);
-                    if (ugBgMode == UndergroundBackgroundStyle.ReliefRock)
-                    {
-                        gd.BlendState = BlendState.AlphaBlend;
-                        gd.DepthStencilState = DepthStencilState.DepthRead;
-                        DrawLayers(gd, _effect, Layer.BiomeBlendBack, Layer.BiomeBlendFront, diorama ? Layer.BiomeBlendFront : null);
-                        gd.BlendState = BlendState.Opaque;
-                        gd.DepthStencilState = DepthStencilState.Default;
-                    }
-                }
-                else
-                {
-                    BiomeBackground.DrawUndergroundParallax(gd, _effect, _propEffect, eye, depth, diorama, fogStart, fogEnd, fogVec);
+                    gd.BlendState = BlendState.AlphaBlend;
+                    gd.DepthStencilState = DepthStencilState.DepthRead;
+                    DrawLayers(gd, _effect, Layer.BiomeBlendBack, Layer.BiomeBlendFront, diorama ? Layer.BiomeBlendFront : null);
+                    gd.BlendState = BlendState.Opaque;
+                    gd.DepthStencilState = DepthStencilState.Default;
                 }
                 gd.SamplerStates[0] = SamplerState.PointClamp;
                 gd.RasterizerState = RasterizerState.CullCounterClockwise;
@@ -510,6 +680,7 @@ namespace Terrarium3D
                 }
 
                 DrawMiningCracks(gd);
+                DrawFallingBlocks(gd);
 
                 // Live NPCs & enemies as cutout 3D billboards.
                 DrawNpcs(gd, player, forward);
@@ -531,12 +702,21 @@ namespace Terrarium3D
                     _effect.FogStart, _effect.FogEnd, _effect.FogColor);
                 Grapple3D.Draw(gd, _effect.View, _effect.Projection, player, PropFloor, fogStart, fogEnd, fogVec, _underground);
 
+                // See-through, so after everything solid that may hang or walk behind them.
+                int cutoff = _propEffect.ReferenceAlpha;
+                _propEffect.ReferenceAlpha = 0;
+                gd.BlendState = BlendState.AlphaBlend;
+                gd.DepthStencilState = DepthStencilState.DepthRead;
+                gd.RasterizerState = RasterizerState.CullNone;
+                gd.SamplerStates[0] = SamplerState.PointClamp;
+                DrawLayers(gd, _propEffect, Layer.Web, Layer.Web);
+                _propEffect.ReferenceAlpha = cutoff;
+                gd.DepthStencilState = DepthStencilState.Default;
+
                 // Crystal-clear 3D water, lava, honey, and shimmer volumes.
                 if (_underground || inHell) Liquid3D.Prepare(player, diorama, _underground);
                 Liquid3D.DrawPrepared(gd, _effect.View, _effect.Projection, player, diorama, _underground, fogStart, fogEnd, fogVec);
                 Waterfall3D.Draw(gd, _effect.View, _effect.Projection, player.Position, _underground, fogStart, fogEnd, fogVec);
-                if (_underground && !inHell && ugBgMode == UndergroundBackgroundStyle.BiomeHaze)
-                    BiomeBackground.DrawUndergroundHaze(gd, _effect, eye, depth);
                 Weather3D.Draw(gd, _effect, eye, firstPerson ? eye : player.Position + Vector3.Up * 2f, _underground);
 
                 // Glass walls at z = 0 and z = Depth.
@@ -831,7 +1011,7 @@ namespace Terrarium3D
             Color sky = Weather3D.ViewSky(Main.ColorOfTheSkies);
             Color tint = new(Math.Max(34, (int)sky.R), Math.Max(34, (int)sky.G), Math.Max(48, (int)sky.B));
             BackgroundStyle mode = WantedSurfaceBackground();
-            bool spatialSurface = mode is BackgroundStyle.HorizonAnchoredLayers or BackgroundStyle.TerracedBiomeRidges;
+            bool spatialSurface = mode == BackgroundStyle.TerracedBiomeRidges;
             bool curved = mode == BackgroundStyle.CurvedHorizonMist || spatialSurface;
             bool classic = mode == BackgroundStyle.ElevatedClassicParallax;
             bool oneSide = curved || (diorama && !classic);
@@ -862,7 +1042,7 @@ namespace Terrarium3D
                 if (spatialSurface)
                 {
                     BiomeBackground.DrawSurfaceAnchoredLayers(gd, _effect, _whiteTexture, eye, playerX,
-                        World3D.Depth, tint, haze, withRidges: mode == BackgroundStyle.TerracedBiomeRidges);
+                        World3D.Depth, tint, haze);
                     continue;
                 }
                 if (curved)
@@ -1079,6 +1259,8 @@ namespace Terrarium3D
             _whiteTexture = null;
             _glassTexture?.Dispose();
             _glassTexture = null;
+            _webTexture?.Dispose();
+            _webTexture = null;
             GrassTops.Dispose();
             Enemy3D.DisposeModels();
             Enemy3D.DisposeHeadLights();
@@ -1123,6 +1305,11 @@ namespace Terrarium3D
                 _whiteTexture.SetData(new[] { Color.White });
             }
 
+            if (_webTexture == null && _webStyle == WebStyle.Round)
+            {
+                _webTexture = new Texture2D(gd, Cobweb3D.Size, Cobweb3D.Size);
+                _webTexture.SetData(Cobweb3D.Paint());
+            }
             if (_glassTexture == null && TerrariumConfig.Instance?.ShowGlassWalls == true)
             {
                 const int size = 128;
@@ -1176,6 +1363,7 @@ namespace Terrarium3D
 
         private void ClearChunks()
         {
+            WaitLightTasks();
             foreach (ChunkMesh job in _jobs)
             {
                 // Workers run mod code, so none may outlive the renderer.
@@ -1190,6 +1378,7 @@ namespace Terrarium3D
                 chunk.Buffer?.Dispose();
             }
             _chunks.Clear();
+            _prevPlacedTorchLights.Clear();
             _awaitingPaint.Clear();
             _surfaceBands.Clear();
             _idleMeshes.Clear();
@@ -1202,6 +1391,13 @@ namespace Terrarium3D
             chunk.Evicted = true;
             chunk.Buffer?.Dispose();
             chunk.Buffer = null;
+            chunk.SolidBits = null;
+            chunk.BaseVertices = null;
+            chunk.StaticColors = null;
+            chunk.LightScales = null;
+            chunk.TriCells = null;
+            chunk.CpuVertices = null;
+            chunk.VertexCount = 0;
             if (chunk.Grid != null)
                 _idleGrids.Push(chunk.Grid);
             chunk.Grid = null;
@@ -1228,6 +1424,11 @@ namespace Terrarium3D
                 GrassTops.Style = grassStyle;
                 Array.Clear(_cells);
             }
+            if (_webStyle != WantedWebs())
+            {
+                ClearChunks();
+                _webStyle = WantedWebs();
+            }
             int px = view.Px, py = view.Py;
             UndergroundBackgroundStyle ugBg = WantedUndergroundBackground();
             bool ugBgChanged = ugBg != _lastUndergroundBg;
@@ -1238,7 +1439,7 @@ namespace Terrarium3D
             bool relit = view.Underground != _underground
                 || (ugBg == UndergroundBackgroundStyle.Today && view.BiomeBg != _biomeBg)
                 || ugBgChanged
-                || (view.Underground && lightSettingsChanged);
+                || ((view.Underground || !Main.dayTime) && lightSettingsChanged);
             bool reshaped = depth != _lastDepth || World3D.RoomDepth != _lastRoomDepth;
             Color daylight = SurfaceDaylight();
             // Any channel: an eclipse or a Blood Moon changes the hue more than the red.
@@ -1248,18 +1449,12 @@ namespace Terrarium3D
             bool edited = World3D.Version != _lastVersion;
             // Terraria propagates light several ticks after a torch edit.
             // A conversion changes no light, so background edits schedule no relight.
-            float relightStep = CaveLight3D.TorchStrength > 1.5f ? 4f : 3.5f;
             if (relit || reshaped || World3D.UrgentVersion != _lastUrgent)
                 _refreshLightAt = Main.GameUpdateCount + 12;
             else if (_refreshLightAt != ulong.MaxValue && Main.GameUpdateCount >= _refreshLightAt)
             {
                 _refreshLightAt = ulong.MaxValue;
-                RelightNear(px, py, true);
-            }
-            if ((view.Underground || !Main.dayTime) && (view.HoldingLight != _holdingLight
-                || (view.HoldingLight && Vector3.DistanceSquared(view.LightOrigin, _lightOrigin) >= relightStep * relightStep)))
-            {
-                RelightNear(px, py, false);
+                RelightNear(px, py);
             }
 
             _lastUrgent = World3D.UrgentVersion;
@@ -1270,9 +1465,37 @@ namespace Terrarium3D
             _lastDepth = depth;
             _lastRoomDepth = World3D.RoomDepth;
             // Vanilla's light of every torch on screen.
+            _prevPlacedTorchLights.Clear();
+            _prevPlacedTorchLights.AddRange(_placedTorchLights);
             _placedTorchLights.Clear();
-            World3D.CollectNearbyLightProps(px, py, ViewRadiusX, _placedTorchLights);
+            World3D.CollectNearbyLightProps(px, py, ViewRadiusX + 48, _placedTorchLights);
             CaveLight3D.SetLiveLights(_holdingLight, _lightOrigin, _placedTorchLights);
+
+            // Any placed light added or removed marks chunks within its reach for rebuild.
+            if (!CollectionsMarshal.AsSpan(_placedTorchLights).SequenceEqual(CollectionsMarshal.AsSpan(_prevPlacedTorchLights)))
+            {
+                float r = CaveLight3D.WarmRadius + 2f;
+                void MarkLightDelta(List<Vector3> a, List<Vector3> b)
+                {
+                    for (int i = 0; i < a.Count; i++)
+                    {
+                        Vector3 l = a[i];
+                        bool found = false;
+                        for (int j = 0; j < b.Count; j++)
+                            if (b[j] == l) { found = true; break; }
+                        if (found)
+                            continue;
+                        int lx = (int)MathF.Floor(l.X), ly = (int)MathF.Floor(-l.Y);
+                        int ir = (int)MathF.Ceiling(r);
+                        Rectangle box = new(lx - ir, ly - ir, ir * 2 + 1, ir * 2 + 1);
+                        foreach (var chunk in _chunks.Values)
+                            if (!chunk.Core.IsEmpty && chunk.Core.Intersects(box))
+                                chunk.NeedsMesh = true;
+                    }
+                }
+                MarkLightDelta(_placedTorchLights, _prevPlacedTorchLights);
+                MarkLightDelta(_prevPlacedTorchLights, _placedTorchLights);
+            }
 
             int minChunkX = FloorDiv(px - ViewRadiusX, ChunkWidth);
             int maxChunkX = FloorDiv(px + ViewRadiusX, ChunkWidth);
@@ -1302,6 +1525,7 @@ namespace Terrarium3D
                 ApplyEdits(gd, px, py);
             CheckAwaitedPaint();
             Stream(gd, px, py, clock);
+            UpdateDynamicLights(gd, px, py, depth, view.Underground, view.HoldingLight, view.LightOrigin, lightSettingsVersion);
             if (!view.Underground && HorizonEnabled && py < World3D.UnderworldY)
             {
                 var window = CommittedWindow(px, minBand, maxBand);
@@ -1362,19 +1586,15 @@ namespace Terrarium3D
             return chunk;
         }
 
-        // Marks chunks within torch reach for a light refresh. Their mesh stays on
-        // screen until the new one is ready, so nothing flickers.
-        private void RelightNear(int px, int py, bool afterEdit)
+        // Marks chunks within vanilla's torch reach for a 2D light refresh after an edit.
+        // Their mesh stays on screen until the new one is ready, so nothing flickers.
+        private void RelightNear(int px, int py)
         {
-            int range = Math.Max(14, (int)MathF.Ceiling(CaveLight3D.WarmRadius) + 6);
             foreach (var chunk in _chunks.Values)
             {
-                if (TilesBetween(chunk.Core, px, py) <= range
-                    || (!afterEdit && chunk.HadHeldLight)
-                    || (afterEdit && chunk.RelightAfterEdit))
+                if (TilesBetween(chunk.Core, px, py) <= 14 || chunk.RelightAfterEdit)
                     chunk.NeedsMesh = !chunk.Core.IsEmpty;
-                if (afterEdit)
-                    chunk.RelightAfterEdit = false;
+                chunk.RelightAfterEdit = false;
             }
         }
 
@@ -1419,6 +1639,15 @@ namespace Terrarium3D
             // Opening or closing a tile also changes the daylight this far around it.
             Rectangle sunlit = !_underground && !region.Background && region.MinTy <= Main.worldSurface + 2 * SunReach
                 ? Inflate(region, SunReach, SunReach, SunReach) : Rectangle.Empty;
+            // Placing/removing a light prop or editing a wall near one changes occluded 3D light.
+            Rectangle placedLit = Rectangle.Empty;
+            if (!region.Background && (World3D.HasLightProps || _placedTorchLights.Count > 0))
+            {
+                int r = (int)MathF.Ceiling(CaveLight3D.WarmRadius) + 2;
+                Rectangle editRect = Inflate(region, 0, 0, 0);
+                if (HasPlacedLightNear(editRect, r))
+                    placedLit = Inflate(region, r, r, r);
+            }
             // Sky islands answer to edits much farther away.
             Rectangle footing = region.MinTy < Math.Max(40, Main.spawnTileY - 55) ? all : near;
             foreach (var chunk in _chunks.Values)
@@ -1427,6 +1656,8 @@ namespace Terrarium3D
                     continue;
                 if (!chunk.NeedsMesh && PropMoved(chunk, footing))
                     chunk.NeedsMesh = chunk.RelightAfterEdit = true;
+                if (!placedLit.IsEmpty && chunk.Core.Intersects(placedLit))
+                    chunk.NeedsMesh = true;
                 if (!chunk.Padded.Intersects(all))
                     continue;
                 chunk.Stale = Join(chunk.Stale, Rectangle.Intersect(chunk.Padded, all));
@@ -1488,6 +1719,8 @@ namespace Terrarium3D
                 ReadVoxels(chunk, urgent);
                 if (urgent.Contains(chunk.Stale))
                     chunk.Stale = Rectangle.Empty;
+                if (chunk.SolidsDirty || chunk.SolidBits == null)
+                    RebuildSolidBits(chunk);
                 if (chunk.NeedsMesh)
                     _work.Add(chunk);
             }
@@ -1509,6 +1742,10 @@ namespace Terrarium3D
             get
             {
                 int pending = _jobs.Count;
+                if (_heldLightTask != null || _heldDirty)
+                    pending++;
+                if (_livePlacedTask != null || _livePlacedDirty)
+                    pending++;
                 foreach (var chunk in _chunks.Values)
                     if (chunk.NeedsMesh || !chunk.Stale.IsEmpty)
                         pending++;
@@ -1576,6 +1813,8 @@ namespace Terrarium3D
                         chunk.Stale = strip.Height == chunk.Stale.Height ? Rectangle.Empty
                             : new Rectangle(strip.X, strip.Bottom, strip.Width, chunk.Stale.Bottom - strip.Bottom);
                     }
+                    if (chunk.Stale.IsEmpty && (chunk.SolidsDirty || chunk.SolidBits == null))
+                        RebuildSolidBits(chunk);
                     if (!chunk.NeedsMesh || chunk.Job != null || _jobs.Count >= MaxJobs)
                         break;
                     if (clock.Elapsed.TotalMilliseconds >= budget)
@@ -1586,6 +1825,10 @@ namespace Terrarium3D
                         MarkEdited(region, false);
                         continue;
                     }
+                    if ((World3D.HasLightProps || _placedTorchLights.Count > 0)
+                        && HasPlacedLightNear(chunk.Core, CaveLight3D.WarmRadius)
+                        && !SolidsReadyForLights(chunk.Core, CaveLight3D.WarmRadius))
+                        break;
                     ChunkMesh job = BeginMesh(chunk, px, py);
                     chunk.Job = job;
                     job.Task = Task.Run(() => BuildVoxels(job));
@@ -1601,7 +1844,10 @@ namespace Terrarium3D
                 return 0;
             Tile t = Main.tile[tx, ty];
             uint mark = (t.HasTile ? t.TileType + 1u : 0u) | (uint)(t.WallType & 0x7FFF) << 16 | (t.LiquidAmount > 0 ? 1u << 31 : 0u);
-            return t.HasTile ? mark ^ t.TileColor * 0x9E3779B1u : mark; // painting changes the mesh too
+            if (!t.HasTile)
+                return mark;
+            uint meta = t.TileColor | (uint)t.Slope << 8 | (t.IsHalfBlock ? 1u << 11 : 0u) | (t.IsActuated ? 1u << 12 : 0u);
+            return mark ^ meta * 0x9E3779B1u; // painting, sloping and actuation change the mesh too
         }
 
         private static bool FindUnreportedEdit(Chunk chunk, out World3D.EditRegion region)
@@ -1637,10 +1883,13 @@ namespace Terrarium3D
                 {
                     fresh.CopyTo(cached);
                     chunk.NeedsMesh = true;
+                    chunk.SolidsDirty = true;
                 }
                 for (int x = 0; x < tiles.Width; x++)
                     chunk.TileMarks[row + x] = TileMark(tiles.X + x, tiles.Y + y);
             }
+            if (chunk.SolidBits == null)
+                chunk.SolidsDirty = true;
         }
 
         // Puts a finished mesh on screen in place of the previous one.
@@ -1655,15 +1904,44 @@ namespace Terrarium3D
                     chunk.CpuVertices = mesh.Vertices.AsSpan(0, mesh.VertexCount).ToArray();
                 else if (mesh.VertexCount > 0)
                 {
-                    buffer = new VertexBuffer(gd, typeof(VertexPositionColorTexture), mesh.VertexCount, BufferUsage.WriteOnly);
-                    buffer.SetData(mesh.Vertices, 0, mesh.VertexCount);
+                    if (!mesh.IsDistant)
+                    {
+                        var dyn = new DynamicVertexBuffer(gd, typeof(VertexPositionColorTexture), mesh.VertexCount, BufferUsage.WriteOnly);
+                        dyn.SetData(mesh.Vertices, 0, mesh.VertexCount, SetDataOptions.Discard);
+                        buffer = dyn;
+                    }
+                    else
+                    {
+                        buffer = new VertexBuffer(gd, typeof(VertexPositionColorTexture), mesh.VertexCount, BufferUsage.WriteOnly);
+                        buffer.SetData(mesh.Vertices, 0, mesh.VertexCount);
+                    }
                 }
                 chunk.Buffer?.Dispose();
                 chunk.Buffer = buffer;
                 chunk.HasMesh = true;
                 chunk.MeshSerial = mesh.Serial;
                 chunk.IsDistant = mesh.IsDistant;
-                chunk.HadHeldLight = mesh.HoldingLight;
+                chunk.VertexCount = mesh.VertexCount;
+                chunk.HadHeldLight = mesh.HadHeldLight;
+                chunk.HeldFieldVersion = mesh.HeldFieldVersion;
+                if (!mesh.IsDistant && mesh.VertexCount > 0)
+                {
+                    int vc = mesh.VertexCount, tc = vc / 3;
+                    chunk.BaseVertices = mesh.Vertices.AsSpan(0, vc).ToArray();
+                    chunk.StaticColors = mesh.StaticColors.AsSpan(0, vc).ToArray();
+                    chunk.LightScales = mesh.LightScales.AsSpan(0, vc).ToArray();
+                    chunk.TriCells = mesh.TriCells.AsSpan(0, tc).ToArray();
+                    if (chunk.HeldFieldVersion != _heldFieldVersion
+                        && ((_heldLightField != null && _heldLightField.Overlaps(chunk.Core)) || chunk.HadHeldLight))
+                        _heldDirty = true;
+                }
+                else
+                {
+                    chunk.BaseVertices = null;
+                    chunk.StaticColors = null;
+                    chunk.LightScales = null;
+                    chunk.TriCells = null;
+                }
                 chunk.Ranges = mesh.Ranges.ToArray();
                 chunk.Parts = mesh.Parts.ToArray();
                 chunk.Bounds = mesh.Bounds;
@@ -1887,7 +2165,7 @@ namespace Terrarium3D
 
         // Same as EntityLight plus 3D warm light from held and placed torches at depth z.
         private Color SpriteLight(int tx, int ty, float z, float floor)
-            => Warm(EntityLight(tx, ty, floor, z), tx, ty, z);
+            => CaveLight3D.WarmLive(EntityLight(tx, ty, floor, z), tx + 0.5f, -ty - 0.5f, z);
 
         // Light at the player's hands in first person so the held item agrees with the cave or daylight.
         internal Color SampleHandLight(Player3D player)
@@ -1940,13 +2218,41 @@ namespace Terrarium3D
             BoundingBox box = new(new Vector3(chunk.Core.Left - reach, -chunk.Core.Bottom - reach, -reach),
                 new Vector3(chunk.Core.Right + reach, -chunk.Core.Top + reach, depth + reach));
             mesh.LightOrigin = _lightOrigin;
-            mesh.HoldingLight = _holdingLight && box.Contains(_lightOrigin) != ContainmentType.Disjoint;
+            mesh.HoldingLight = false;
+            mesh.HeldField = _heldLightField;
+            mesh.HeldFieldVersion = _heldFieldVersion;
             // Around the chunk, not around the player: a mesh built from afar is kept on arrival.
             _chunkLights.Clear();
             World3D.CollectNearbyLightProps(chunk.Core.Center.X, chunk.Core.Center.Y,
                 chunk.Core.Width + chunk.Core.Height + (int)MathF.Ceiling(reach), _chunkLights, addVanillaLight: false);
             _chunkLights.RemoveAll(light => box.Contains(light) == ContainmentType.Disjoint);
             mesh.PlacedLights.AddRange(_chunkLights);
+            if (mesh.PlacedLights.Count > 0)
+            {
+                int pad = (int)MathF.Ceiling(reach) + 1;
+                int minLx = int.MaxValue, maxLx = int.MinValue;
+                int minLy = int.MaxValue, maxLy = int.MinValue;
+                int minLz = int.MaxValue, maxLz = int.MinValue;
+                for (int li = 0; li < mesh.PlacedLights.Count; li++)
+                {
+                    Vector3 lp = mesh.PlacedLights[li];
+                    int lx = (int)MathF.Floor(lp.X), ly = (int)MathF.Floor(-lp.Y), lz = (int)MathF.Floor(lp.Z);
+                    if (lx < minLx) minLx = lx;
+                    if (lx > maxLx) maxLx = lx;
+                    if (ly < minLy) minLy = ly;
+                    if (ly > maxLy) maxLy = ly;
+                    if (lz < minLz) minLz = lz;
+                    if (lz > maxLz) maxLz = lz;
+                }
+                int bx0 = Math.Max(chunk.Core.Left - pad, minLx - pad);
+                int bx1 = Math.Min(chunk.Core.Right - 1 + pad, maxLx + pad);
+                int by0 = Math.Max(chunk.Core.Top - pad, minLy - pad);
+                int by1 = Math.Min(chunk.Core.Bottom - 1 + pad, maxLy + pad);
+                mesh.PlacedBounds = new Rectangle(bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1);
+                mesh.PlacedZ0 = Math.Max(0, minLz - pad);
+                mesh.PlacedZ1 = Math.Min(depth - 1, maxLz + pad);
+                mesh.SolidWindow = SnapshotSolids(bx0, by0, bx1, by1, depth);
+            }
 
             if (mesh.Grid.Length != chunk.Grid.Length)
                 mesh.Grid = new ushort[chunk.Grid.Length];
@@ -1963,6 +2269,27 @@ namespace Terrarium3D
                 }
             mesh.Cells = _cells;
             ReadTrees(mesh);
+            for (int ty = chunk.Padded.Top; ty < chunk.Padded.Bottom; ty++)
+                for (int tx = chunk.Padded.Left; tx < chunk.Padded.Right; tx++)
+                {
+                    int pt = (ty - chunk.Padded.Y) * GridWidth + tx - chunk.Padded.X;
+                    if ((uint)tx < Main.maxTilesX && (uint)ty < Main.maxTilesY)
+                    {
+                        Tile ptile = Main.tile[tx, ty];
+                        mesh.HomeLayer[pt] = (byte)Math.Clamp(World3D.Home(tx, ty), 0, depth - 1);
+                        mesh.HomeShape[pt] = !ptile.HasTile ? (byte)0
+                            : (byte)((ptile.IsHalfBlock ? 5 : (int)ptile.Slope) | (ptile.IsActuated ? 0x80 : 0));
+                    }
+                    else
+                    {
+                        mesh.HomeLayer[pt] = (byte)(depth / 2);
+                        mesh.HomeShape[pt] = 0;
+                    }
+                }
+            if (World3D.HasActuatedOffHome)
+                World3D.CopyActuatedOffHome(chunk.Core.Left, chunk.Core.Top, chunk.Core.Right - 1, chunk.Core.Bottom - 1, mesh.ActuatedOffHome);
+            else
+                mesh.ActuatedOffHome.Clear();
 
             for (int ty = chunk.Core.Top; ty < chunk.Core.Bottom; ty++)
                 for (int tx = chunk.Core.Left; tx < chunk.Core.Right; tx++)
@@ -1983,7 +2310,7 @@ namespace Terrarium3D
 
             Tile t = Main.tile[tx, ty];
             bool overridden = _overrideColumns.Contains((tx, ty));
-            bool flatBiome = chunk.UndergroundBg is UndergroundBackgroundStyle.Today or UndergroundBackgroundStyle.BiomeHaze;
+            bool flatBiome = chunk.UndergroundBg == UndergroundBackgroundStyle.Today;
             bool biome = flatBiome && biomeBg is { IsDisposed: false, Width: > 0, Height: > 0 } && ty >= (int)Main.worldSurface;
             bool reliefLit = chunk.UndergroundBg == UndergroundBackgroundStyle.ReliefRock && ty >= chunk.SurfaceY;
             chunk.HomeCell[tile] = t.HasTile ? t.TileType + 1 : 0;
@@ -2005,27 +2332,26 @@ namespace Terrarium3D
                 UVRect biomeUv = new(
                     tx * 16f / biomeBg.Width, ty * 16f / biomeBg.Height,
                     (tx + 1) * 16f / biomeBg.Width, (ty + 1) * 16f / biomeBg.Height);
-                float biomeDim = chunk.UndergroundBg == UndergroundBackgroundStyle.BiomeHaze ? 0.24f : 0.48f;
                 // On the glass, behind every block: caves reach any depth.
                 float zBackBiome = depth + 0.03f;
                 if (!IsSolid(depth - 1))
                 {
-                    Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * biomeDim;
-                    shade = Warm(shade, tx, ty, zBackBiome);
+                    Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * 0.48f;
                     shade.A = 255;
-                    EmitQuad(chunk.Bucket(Layer.BiomeBack), new(tx, -ty - 1, zBackBiome), new(tx + 1, -ty - 1, zBackBiome),
+                    EmitLitQuad(chunk.BucketInfo(Layer.BiomeBack), new(tx, -ty - 1, zBackBiome), new(tx + 1, -ty - 1, zBackBiome),
                         new(tx + 1, -ty, zBackBiome), new(tx, -ty, zBackBiome),
-                        Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, biomeUv);
+                        Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade,
+                        new Color(new Vector3(0.48f)), VoxelLight3D.PackCell(tx - chunk.Core.Left, ty - chunk.Core.Top, depth - 1), biomeUv);
                 }
                 const float zFrontBiome = -0.03f;
                 if (!IsSolid(0))
                 {
-                    Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * biomeDim;
-                    shade = Warm(shade, tx, ty, zFrontBiome);
+                    Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * 0.48f;
                     shade.A = 255;
-                    EmitQuad(chunk.Bucket(Layer.BiomeFront), new(tx + 1, -ty - 1, zFrontBiome), new(tx, -ty - 1, zFrontBiome),
+                    EmitLitQuad(chunk.BucketInfo(Layer.BiomeFront), new(tx + 1, -ty - 1, zFrontBiome), new(tx, -ty - 1, zFrontBiome),
                         new(tx, -ty, zFrontBiome), new(tx + 1, -ty, zFrontBiome),
-                        Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, shade, biomeUv);
+                        Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, shade,
+                        new Color(new Vector3(0.48f)), VoxelLight3D.PackCell(tx - chunk.Core.Left, ty - chunk.Core.Top, 0), biomeUv);
                 }
             }
             // DiscWall: the real Sunplate shell at HomeZ ± 6 encloses the house;
@@ -2069,28 +2395,31 @@ namespace Terrarium3D
                         backVoxel = depth - 1;
                     }
                     // No wall stands on the glass above land that slopes down to it.
+                    Color wallScale = new(0.72f, 0.72f, 0.72f);
                     if (!IsSolid(backVoxel) && (isRoom || !Relief3D.Uncovered(tx, ty, backVoxel, depth)))
                     {
-                        Color shade = Warm(chunk, wallLight, tx, ty, zBack);
+                        Color shade = wallLight;
                         shade.A = 255;
                         bool contactBack = !IsExposedBelow(backVoxel);
-                        EmitQuad(chunk.Bucket(Layer.WallBack, t.WallType, wall), new(tx, -ty - 1, zBack), new(tx + 1, -ty - 1, zBack),
+                        uint cell = VoxelLight3D.PackCell(tx - chunk.Core.Left, ty - chunk.Core.Top, backVoxel);
+                        EmitLitQuad(chunk.BucketInfo(Layer.WallBack, t.WallType, wall), new(tx, -ty - 1, zBack), new(tx + 1, -ty - 1, zBack),
                             new(tx + 1, -ty, zBack), new(tx, -ty, zBack),
-                            Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, wallUv, contactBack);
+                            Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, shade, wallScale, cell, wallUv, contactBack);
                     }
                     if (!IsSolid(frontVoxel) && (isRoom || !Relief3D.Uncovered(tx, ty, frontVoxel, depth)))
                     {
-                        Color shade = Warm(chunk, wallLight, tx, ty, zFront);
+                        Color shade = wallLight;
                         shade.A = 255;
                         bool contactFront = !IsExposedBelow(frontVoxel);
-                        EmitQuad(chunk.Bucket(Layer.WallFront, t.WallType, wall), new(tx + 1, -ty - 1, zFront), new(tx, -ty - 1, zFront),
+                        uint cell = VoxelLight3D.PackCell(tx - chunk.Core.Left, ty - chunk.Core.Top, frontVoxel);
+                        EmitLitQuad(chunk.BucketInfo(Layer.WallFront, t.WallType, wall), new(tx + 1, -ty - 1, zFront), new(tx, -ty - 1, zFront),
                             new(tx, -ty, zFront), new(tx + 1, -ty, zFront),
-                            Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, shade, wallUv, contactFront);
+                            Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, shade, wallScale, cell, wallUv, contactFront);
                     }
                 }
             }
 
-            var models = chunk.Bucket(Layer.Models);
+            var models = chunk.BucketInfo(Layer.Models);
             // 3D placed props on any Z layer (PlaceProp overrides).
             // HomeZ vanilla tiles are drawn below; skip only the exact
             // duplicate when the vanilla tile is the same prop.
@@ -2126,12 +2455,13 @@ namespace Terrarium3D
                 if (oz == World3D.HomeOf(tx, ty) && t.HasTile && t.TileType == propType)
                     continue;
                 int modelFx = Chest3D.TryGetPlaced(tx, ty, oz, out var placedChest) ? placedChest.Style * 36 : 0;
-                if (EmitModelAt(chunk, models, propType, modelFx, 0, tx, ty, oz + 0.5f, 0))
+                int modelFy = propType == TileID.Torches ? 22 * SmartTools3D.TorchStyle(tx, ty, oz) : 0;
+                if (EmitModelAt(chunk, models, propType, modelFx, modelFy, tx, ty, oz + 0.5f, 0))
                     continue;
                 if (!TryGetTileTextureCached(propType, out Texture2D overrideTex))
                     continue;
                 int frameSize = propType is TileID.Torches or TileID.Trees ? 20 : 16;
-                var overrideBucket = chunk.PropBucket(propType);
+                var overrideBucket = chunk.PropBucketInfo(propType);
                 // A recorded station is one override for its whole footprint.
                 Point size = new(1, 1), frame = Point.Zero;
                 Terraria.ObjectData.TileObjectData layout = null;
@@ -2141,6 +2471,12 @@ namespace Terrarium3D
                     layout = Terraria.ObjectData.TileObjectData.GetTileData(propType, station.Style);
                     frame = StyleFrame(layout, station.Style);
                 }
+                else if (placedChest != null && placedChest.Type == propType)
+                {
+                    size = new(placedChest.Width, placedChest.Height);
+                    layout = Terraria.ObjectData.TileObjectData.GetTileData(propType, placedChest.Style);
+                    frame = StyleFrame(layout, placedChest.Style);
+                }
                 for (int row = 0, frameY = frame.Y; row < size.Y; frameY += RowHeight(layout, row), row++)
                     for (int column = 0; column < size.X; column++)
                     {
@@ -2149,11 +2485,13 @@ namespace Terrarium3D
                         if (!Fits(overrideTex, source))
                             continue;
                         UVRect overrideRect = FrameUv(overrideTex, source);
-                        Color overrideLight = Warm(chunk, PropLight(chunk, cx, cy), cx, cy, oz + 0.5f);
+                        Color overrideLight = PropLight(chunk, cx, cy);
+                        uint cell = VoxelLight3D.PackCell(cx - chunk.Core.Left, cy - chunk.Core.Top, oz);
+                        int start = overrideBucket.Faces.Count;
                         if (IsFurniture(propType))
                         {
                             float fz = oz + 0.5f;
-                            EmitQuad(overrideBucket,
+                            EmitQuad(overrideBucket.Faces,
                                 new Vector3(cx, -(cy + 1), fz), new Vector3(cx + 1f, -(cy + 1), fz),
                                 new Vector3(cx + 1f, -cy, fz), new Vector3(cx, -cy, fz),
                                 new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f), new Vector2(0f, 0f),
@@ -2161,8 +2499,9 @@ namespace Terrarium3D
                         }
                         else
                         {
-                            EmitCrossedProp(overrideBucket, cx, cy, oz + 0.5f, overrideRect, overrideLight, propType == TileID.Trees);
+                            EmitCrossedProp(overrideBucket.Faces, cx, cy, oz + 0.5f, overrideRect, overrideLight, propType == TileID.Trees);
                         }
+                        overrideBucket.TagUniform(start, Color.White, cell);
                     }
             }
 
@@ -2174,7 +2513,7 @@ namespace Terrarium3D
                 bool left = open && tx > 0 && Main.tile[tx - 1, ty].HasTile
                     && Main.tile[tx - 1, ty].TileType == TileID.OpenDoor;
                 if (!below && !left)
-                    {
+                {
                     // A door that opens left has its hinge in the right column.
                     int frameX = t.TileFrameX % 72;
                     EmitDoor(chunk, models, open && frameX >= 36 ? tx + 1 : tx, ty, World3D.HomeOf(tx, ty),
@@ -2200,27 +2539,34 @@ namespace Terrarium3D
 
             float zCenter = World3D.GetPropZ(tx, ty, t.TileType, out int facingSign);
             chunk.Owner.Props.Add((tx, ty, t.TileType, zCenter));
+            if (t.TileType == TileID.Cobweb)
+            {
+                EmitWeb(chunk, tx, ty);
+                return;
+            }
             if (EmitModelAt(chunk, models, t.TileType, t.TileFrameX, t.TileFrameY, tx, ty, zCenter, facingSign))
                 return;
 
             if (TryGetTileTextureCached(t.TileType, out Texture2D propTex)
                 && ComputeFrameRect(propTex, t, tx, ty, out UVRect propRect))
             {
-                var propBucket = chunk.PropBucket(t.TileType);
-                Color propLight = Warm(chunk, PropLight(chunk, tx, ty), tx, ty, zCenter);
-                if (t.TileType == TileID.MushroomPlants)
-                    propLight = new Color(140, 195, 255);
-                else if (t.TileType == TileID.ManaCrystal)
-                    propLight = Color.White;
+                var propBucket = chunk.PropBucketInfo(t.TileType);
+                bool selfLit = t.TileType is TileID.MushroomPlants or TileID.ManaCrystal;
+                Color propLight = t.TileType == TileID.MushroomPlants ? new Color(140, 195, 255)
+                    : t.TileType == TileID.ManaCrystal ? Color.White
+                    : PropLight(chunk, tx, ty);
+                uint propCell = selfLit ? VoxelLight3D.NoCell
+                    : VoxelLight3D.PackCell(tx - chunk.Core.Left, ty - chunk.Core.Top, (int)MathF.Floor(zCenter));
                 if (t.TileType != TileID.Trees && World3D.IsTree(t.TileType))
                 {
-                    EmitTree(chunk, propBucket, t, tx, ty, zCenter, propRect, propLight);
+                    EmitTree(chunk, propBucket, t, tx, ty, zCenter, propRect, propLight, propCell);
                     return;
                 }
+                int start = propBucket.Faces.Count;
                 if (furniture)
                 {
                     float fz = zCenter;
-                    EmitQuad(propBucket,
+                    EmitQuad(propBucket.Faces,
                         new Vector3(tx, -(ty + 1), fz), new Vector3(tx + 1f, -(ty + 1), fz),
                         new Vector3(tx + 1f, -ty, fz), new Vector3(tx, -ty, fz),
                         new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f), new Vector2(0f, 0f),
@@ -2228,14 +2574,42 @@ namespace Terrarium3D
                 }
                 else
                 {
-                    int start = propBucket.Count;
-                    EmitCrossedProp(propBucket, tx, ty, zCenter, propRect, propLight, t.TileType == TileID.Trees);
+                    EmitCrossedProp(propBucket.Faces, tx, ty, zCenter, propRect, propLight, t.TileType == TileID.Trees);
                     if (t.TileType == TileID.Trees)
-                        Capture(chunk, propBucket, start, PartKind.Trunk, tx, ty);
+                        Capture(chunk, propBucket.Faces, start, PartKind.Trunk, tx, ty);
                 }
+                if (!selfLit)
+                    propBucket.TagUniform(start, Color.White, propCell);
 
                 if (t.TileType == TileID.Trees)
-                    EmitFoliage(chunk, t, tx, ty, propLight);
+                    EmitFoliage(chunk, t, tx, ty, propLight, propCell);
+            }
+        }
+
+        // A web is meshed once, by the tile its hub is on.
+        private void EmitWeb(ChunkMesh chunk, int tx, int ty)
+        {
+            Cobweb3D.Web web = Cobweb3D.Find(tx, ty);
+            if (web.HubX != tx || web.HubY != ty)
+                return;
+            Color shade = PropLight(chunk, tx, ty);
+            Color Light(Vector3 at) => shade;
+            var info = chunk.BucketInfo(Layer.Web, TileID.Cobweb);
+            var bucket = info.Faces;
+            int start = bucket.Count;
+            if (_webStyle == WebStyle.Round)
+                Cobweb3D.EmitRound(bucket, web, Light);
+            else if (TryGetTileTextureCached(TileID.Cobweb, out Texture2D sheet))
+                Cobweb3D.EmitTuft(bucket, web, (x, y) => ComputeFrameRect(sheet, Main.tile[x, y], x, y, out UVRect rect) ? rect : default, Light);
+            // Torches light it patch by patch; what hangs past the chunk takes the light at the edge.
+            Color scale = _webStyle == WebStyle.Round ? Color.White : Color.White * 0.5f;
+            for (int i = start; i + 6 <= bucket.Count; i += 6)
+            {
+                Vector3 mid = (bucket[i].Position + bucket[i + 2].Position) * 0.5f;
+                info.AddQuadMeta(i, scale, VoxelLight3D.PackCell(
+                    Math.Clamp((int)MathF.Floor(mid.X) - chunk.Core.Left, -1, ChunkWidth),
+                    Math.Clamp((int)MathF.Floor(-mid.Y) - chunk.Core.Top, -1, ChunkHeight),
+                    Math.Clamp((int)mid.Z, 0, chunk.Depth - 1)));
             }
         }
 
@@ -2281,12 +2655,32 @@ namespace Terrarium3D
                 mesh.Occluders = new byte[GridHeight * stepY];
             byte[] occ = mesh.Occluders;
             for (int tile = 0; tile < GridWidth * GridHeight; tile++)
+            {
                 for (int z = 0, from = tile * depth, to = tile * stepX + 1; z < depth; z++)
                     occ[to + z] = cells[grid[from + z]].Occ;
+                int tileHome = mesh.HomeLayer[tile];
+                if (tileHome < depth && (mesh.HomeShape[tile] & 0x7F) != 0)
+                    occ[tile * stepX + 1 + tileHome] = 0;
+            }
 
-            bool lights = mesh.HoldingLight || mesh.PlacedLights.Count > 0;
-            var grassTops = mesh.Bucket(Layer.GrassTop);
-            List<VertexPositionColorTexture> bucket = null;
+            if (mesh.UndergroundBg == UndergroundBackgroundStyle.ReliefRock && mesh.BiomeSlice != null)
+                BiomeBackground3D.EmitReliefChunk(mesh, mesh.BiomeSlice, mesh.SurfaceY);
+
+            VoxelLight3D.LightField placedField = null;
+            if (mesh.PlacedLights.Count > 0 && mesh.SolidWindow != null)
+            {
+                Rectangle pb = mesh.PlacedBounds;
+                placedField = VoxelLight3D.Propagate(mesh.SolidWindow, pb.Left, pb.Top, mesh.PlacedZ0,
+                    pb.Right - 1, pb.Bottom - 1, mesh.PlacedZ1,
+                    CollectionsMarshal.AsSpan(mesh.PlacedLights), in mesh.WarmParams, isHeld: false, copyOutput: false);
+                if (!placedField.HasAnyLight)
+                    placedField = null;
+                else
+                    mesh.ApplyFieldToBuckets(placedField);
+            }
+
+            var grassTops = mesh.BucketInfo(Layer.GrassTop);
+            ChunkMesh.BucketData bucket = null;
             ushort bucketCell = 0;
             byte bucketPaint = 0;
             for (int ty = mesh.Core.Top; ty < mesh.Core.Bottom; ty++)
@@ -2320,16 +2714,25 @@ namespace Terrarium3D
                         if (sky >= 0 && ty - sky < SunReach)
                             own = new Color(Vector3.Max(tileLight.ToVector3(),
                                 SurfaceLight(tileLight, mesh.Daylight, ty - sky + 1, 0).ToVector3()));
-                        Color lit = lights
-                            ? Warm(own, tx, ty, z + 0.5f,
-                                mesh.HoldingLight, mesh.LightOrigin, mesh.PlacedLights, in mesh.WarmParams)
-                            : own;
                         ushort type = (ushort)(cell - 1);
+                        float lightScale = 1f;
                         if (mesh.Trees != null)
-                            lit = TreeVoxel(mesh, lit, type, tx, ty, z, occ, i, stepX, stepY);
+                            own = TreeVoxel(mesh, own, type, tx, ty, z, occ, i, stepX, stepY, placedField, out lightScale);
+                        int tileHome = mesh.HomeLayer[tile];
+                        byte homeMeta = z == tileHome && mesh.HomeCell[tile] == cell ? mesh.HomeShape[tile] : (byte)0;
+                        bool actuated = (homeMeta & 0x80) != 0
+                            || (z != tileHome && mesh.ActuatedOffHome.Count != 0 && mesh.ActuatedOffHome.Contains(World3D.VoxelKey(tx, ty, z)));
+                        if (actuated)
+                        {
+                            own = new Color((byte)(own.R * 0.4f), (byte)(own.G * 0.4f), (byte)(own.B * 0.4f), own.A);
+                            lightScale *= 0.4f;
+                        }
                         if ((flags & CellFlags.Spikes) != 0)
                         {
-                            EmitSpikes(mesh.Bucket(Layer.Models), tx, ty, z, type == TileID.WoodenSpikes, lit,
+                            float w = placedField != null ? placedField.SampleWeight(tx, ty, z) : 0f;
+                            Color lit = w > 0f ? placedField.ApplyTo(own, w) : own;
+                            uint packed = VoxelLight3D.PackCell(tx - mesh.Core.Left, ty - mesh.Core.Top, z);
+                            EmitSpikes(mesh.BucketInfo(Layer.Models), tx, ty, z, type == TileID.WoodenSpikes, lit, packed,
                                 occ[i - stepY] == 0, occ[i + stepY] == 0, occ[i - stepX] == 0, occ[i + stepX] == 0,
                                 occ[i + 1] == 0, occ[i - 1] == 0);
                             continue;
@@ -2339,8 +2742,8 @@ namespace Terrarium3D
                         if (cell != bucketCell || paint != bucketPaint)
                         {
                             (bucketCell, bucketPaint) = (cell, paint);
-                            bucket = (flags & (CellFlags.Platform | CellFlags.Cutout)) != 0 ? mesh.PropBucket(type)
-                                : mesh.Bucket(Layer.Opaque, type, paint == 0 ? null : mesh.Paint[tile].Sheet, paint);
+                            bucket = (flags & (CellFlags.Platform | CellFlags.Cutout)) != 0 ? mesh.PropBucketInfo(type)
+                                : mesh.BucketInfo(Layer.Opaque, type, paint == 0 ? null : mesh.Paint[tile].Sheet, paint);
                         }
                         if ((flags & CellFlags.Platform) != 0)
                         {
@@ -2348,34 +2751,33 @@ namespace Terrarium3D
                             if (row < 0 || row + 8 > info.Height)
                                 row = 0;
                             if (info.Width >= 16 && info.Height >= 8)
-                                EmitPlatformSlab(bucket, tx, ty, z, FrameUv(info.Width, info.Height, new Rectangle(0, row, 16, 8)), lit);
+                            {
+                                float w = placedField != null ? placedField.SampleWeight(tx, ty, z) : 0f;
+                                Color lit = w > 0f ? placedField.ApplyTo(own, w) : own;
+                                uint packed = VoxelLight3D.PackCell(tx - mesh.Core.Left, ty - mesh.Core.Top, z);
+                                EmitPlatformSlab(bucket, tx, ty, z, FrameUv(info.Width, info.Height, new Rectangle(0, row, 16, 8)), lit, packed);
+                            }
                             continue;
                         }
                         // Sealed rock is solid out to the glass. Nothing inside can see
                         // its outermost faces, and they would block the diorama camera.
-                        EmitVoxelFaces(bucket, tx, ty, z, info, lit, grassTops,
-                            paint == 0 ? info.TopSlot : mesh.Paint[tile].Slot, mesh.GrassLook, occ, i, stepX, stepY,
-                            isSealed && z == 0, isSealed && z == depth - 1);
+                        byte shape = (byte)(homeMeta & 0x7F);
+                        if (shape != 0)
+                            EmitShapedVoxelFaces(bucket, tx, ty, z, shape, info, own,
+                                isSealed && z == 0, isSealed && z == depth - 1, placedField, mesh.Core, lightScale);
+                        else
+                            EmitVoxelFaces(bucket.Faces, tx, ty, z, info, own, grassTops.Faces,
+                                paint == 0 ? info.TopSlot : mesh.Paint[tile].Slot, mesh.GrassLook, occ, i, stepX, stepY,
+                                isSealed && z == 0, isSealed && z == depth - 1,
+                                bucket, grassTops, placedField, mesh.Core, lightScale);
                     }
                 }
             }
-            if (mesh.UndergroundBg == UndergroundBackgroundStyle.ReliefRock && mesh.BiomeSlice != null)
-                BiomeBackground3D.EmitReliefChunk(mesh, mesh.BiomeSlice, mesh.SurfaceY);
             mesh.Pack();
+            if (!mesh.IsDistant && mesh.VertexCount > 0 && mesh.HeldField != null && mesh.HeldField.Overlaps(mesh.Core))
+                mesh.HadHeldLight = VoxelLight3D.RecolorVertices(mesh.Vertices, mesh.StaticColors,
+                    mesh.LightScales, mesh.TriCells, mesh.VertexCount, mesh.Core, mesh.HeldField, mesh.Vertices);
         }
-
-        private Color Warm(Color shade, int x, int y, float z)
-        {
-            CaveLight3D.WarmParams p = CaveLight3D.CurrentWarm;
-            return CaveLight3D.Warm(shade, x + 0.5f, -y - 0.5f, z, _holdingLight, _lightOrigin, _placedTorchLights, in p);
-        }
-
-        private static Color Warm(ChunkMesh mesh, Color shade, int x, int y, float z)
-            => CaveLight3D.Warm(shade, x + 0.5f, -y - 0.5f, z, mesh.HoldingLight, mesh.LightOrigin, mesh.PlacedLights, in mesh.WarmParams);
-
-        private static Color Warm(Color shade, int x, int y, float z,
-            bool holdingLight, Vector3 lightOrigin, List<Vector3> placedLights, in CaveLight3D.WarmParams p)
-            => CaveLight3D.Warm(shade, x + 0.5f, -y - 0.5f, z, holdingLight, lightOrigin, placedLights, in p);
 
         private Texture2D TextureOf(Chunk chunk, in DrawRange range)
         {
@@ -2387,6 +2789,7 @@ namespace Terrarium3D
                     return range.Texture ?? chunk.BiomeBg;
                 case Layer.WallBack or Layer.WallFront: return range.Texture;
                 case Layer.TreeTop: return range.Texture;
+                case Layer.Web when _webStyle == WebStyle.Round: return _webTexture;
                 default: // painted grass brings its own sheet
                     if (range.Texture is { IsDisposed: false } painted)
                         return painted;
@@ -2464,16 +2867,46 @@ namespace Terrarium3D
             Face(b, c, c + up, b + up, 0.74f);
         }
 
-        private static void EmitSpikes(List<VertexPositionColorTexture> mesh, int tx, int ty, int z, bool wooden, Color lit,
+        private static void LitBox(ChunkMesh.BucketData bucket, Vector3 origin,
+            float x, float y, float z, float width, float height, float depth,
+            Color material, Vector3 light, uint cell,
+            float lean = 0f, float rise = 0f, float sideShade = 1f)
+        {
+            Vector3 mat = material.ToVector3();
+            Vector3 a = origin + new Vector3(x - width / 2, y, z - depth / 2);
+            Vector3 b = a + new Vector3(width, rise, 0f);
+            Vector3 d = a + Vector3.UnitZ * depth;
+            Vector3 c = d + new Vector3(width, rise, 0f);
+            Vector3 up = new(lean, height, 0f);
+            void Face(Vector3 p, Vector3 q, Vector3 r, Vector3 s, float brightness)
+            {
+                Vector3 sv = mat * brightness;
+                Color tint = new Color(sv * light);
+                Color sc = new Color(sv);
+                EmitQuad(bucket.Faces, p, q, r, s, Vector2.Zero, Vector2.Zero, Vector2.Zero, Vector2.Zero, tint, default);
+                bucket.AddQuadMeta(sc, sc, sc, sc, cell);
+            }
+            Face(a + up, b + up, c + up, d + up, 1f);
+            Face(d, c, b, a, 0.48f);
+            Face(a, b, b + up, a + up, 0.88f * sideShade);
+            Face(d, d + up, c + up, c, 0.81f * sideShade);
+            Face(a, a + up, d + up, d, 0.68f);
+            Face(b, c, c + up, b + up, 0.74f);
+        }
+
+        private static void EmitSpikes(ChunkMesh.BucketData bucket, int tx, int ty, int z, bool wooden, Color lit, uint cell,
             bool up, bool down, bool left, bool right, bool front, bool back)
         {
             if (!(up || down || left || right || front || back))
                 return;
 
+            var mesh = bucket.Faces;
             Vector3 center = new(tx + 0.5f, -ty - 0.5f, z + 0.5f);
             Vector3 light = lit.ToVector3();
-            Vector3 root = (wooden ? new Color(148, 102, 58) : new Color(72, 78, 86)).ToVector3() * light;
-            Vector3 tip = (wooden ? new Color(228, 189, 128) : new Color(175, 185, 195)).ToVector3() * light;
+            Vector3 rootMat = (wooden ? new Color(148, 102, 58) : new Color(72, 78, 86)).ToVector3();
+            Vector3 tipMat = (wooden ? new Color(228, 189, 128) : new Color(175, 185, 195)).ToVector3();
+            Vector3 root = rootMat * light;
+            Vector3 tip = tipMat * light;
 
             void Prong(Vector3 foot, Vector3 normal, Vector3 u, Vector3 v, float height)
             {
@@ -2485,6 +2918,8 @@ namespace Terrarium3D
                     mesh.Add(new(a, tint, Vector2.Zero));
                     mesh.Add(new(b, tint, Vector2.Zero));
                     mesh.Add(new(point, new Color(tip * shade), Vector2.Zero));
+                    Color rs = new(rootMat * shade), ts = new(tipMat * shade);
+                    bucket.AddTriMeta(rs, rs, ts, cell);
                 }
                 Facet(foot - u - v, foot + u - v, 1f);
                 Facet(foot + u - v, foot + u + v, 0.78f);
@@ -2495,11 +2930,11 @@ namespace Terrarium3D
             // A single exposed side gets a plate anchored against the supporting tile.
             Vector3 axis = new((right ? 1 : 0) - (left ? 1 : 0), (up ? 1 : 0) - (down ? 1 : 0),
                 (front ? 1 : 0) - (back ? 1 : 0));
-            Color metalOrWood = new(root * 0.76f);
+            Color metalOrWoodMat = new(rootMat * 0.76f);
             if (axis.LengthSquared() == 1f && !(left && right || up && down || front && back))
             {
                 Vector3 size = Vector3.One * 0.88f - axis * axis * 0.66f;
-                Box(mesh, center - axis * 0.39f, 0, -size.Y / 2, 0, size.X, size.Y, size.Z, metalOrWood);
+                LitBox(bucket, center - axis * 0.39f, 0, -size.Y / 2, 0, size.X, size.Y, size.Z, metalOrWoodMat, light, cell);
                 Vector3 u = axis.X == 0 ? Vector3.UnitX : Vector3.UnitY;
                 Vector3 v = Vector3.Cross(u, axis);
                 for (int i = 0; i < 4; i++)
@@ -2511,7 +2946,7 @@ namespace Terrarium3D
                 return;
             }
 
-            Box(mesh, center, 0, -0.275f, 0, 0.55f, 0.55f, 0.55f, metalOrWood);
+            LitBox(bucket, center, 0, -0.275f, 0, 0.55f, 0.55f, 0.55f, metalOrWoodMat, light, cell);
             void PointOut(Vector3 normal)
             {
                 Vector3 u = (normal.X == 0 ? Vector3.UnitX : Vector3.UnitY) * 0.20f;
@@ -2525,12 +2960,15 @@ namespace Terrarium3D
             if (back) PointOut(-Vector3.UnitZ);
         }
 
-        private static void EmitDoor(ChunkMesh chunk, List<VertexPositionColorTexture> mesh, int tx, int ty, int z,
+        private static void EmitDoor(ChunkMesh chunk, ChunkMesh.BucketData bucket, int tx, int ty, int z,
             bool open, int frameX, int style, Color tileLight, float widthZ = 3f)
         {
             // Local Z starts at the outer edge of the hinge jamb.
             Vector3 root = new(tx + 0.5f, -(ty + 1), widthZ > 1.5f ? z - 1f : z);
-            Vector3 light = Warm(chunk, tileLight, tx, ty, z + 0.5f).ToVector3();
+            Vector3 light = tileLight.ToVector3();
+            uint centerCell = VoxelLight3D.PackCell(tx - chunk.Core.Left, ty - chunk.Core.Top, z);
+            uint leftCell = open ? centerCell : VoxelLight3D.PackCell(tx - 1 - chunk.Core.Left, ty - chunk.Core.Top, z);
+            uint rightCell = open ? centerCell : VoxelLight3D.PackCell(tx + 1 - chunk.Core.Left, ty - chunk.Core.Top, z);
             bool MatchesStyle(string itemName) => ItemID.Search.TryGetId(itemName, out int id)
                 && ContentSamples.ItemsByType.TryGetValue(id, out var item) && item.placeStyle == style;
             Color wood = style switch
@@ -2550,15 +2988,15 @@ namespace Terrarium3D
             };
             Color timber = new(wood.ToVector3() * 0.61f);
             Color panel = new(wood.ToVector3() * 0.79f);
-            void Part(float x, float y, float dz, float w, float h, float d, Color color) =>
-                Box(mesh, root, x, y, dz, w, h, d, new Color(color.ToVector3() * light));
+            void Part(float x, float y, float dz, float w, float h, float d, Color color, uint cell) =>
+                LitBox(bucket, root, x, y, dz, w, h, d, color, light, cell);
 
             float jamb = widthZ > 1.5f ? 0.22f : 0.12f;
-            Part(0, 0, jamb * 0.5f, 0.48f, 2.78f, jamb, timber);
-            Part(0, 0, widthZ - jamb * 0.5f, 0.48f, 2.78f, jamb, timber);
-            Part(0, 2.78f, widthZ * 0.5f, 0.48f, 0.22f, widthZ, timber);
+            Part(0, 0, jamb * 0.5f, 0.48f, 2.78f, jamb, timber, centerCell);
+            Part(0, 0, widthZ - jamb * 0.5f, 0.48f, 2.78f, jamb, timber, centerCell);
+            Part(0, 2.78f, widthZ * 0.5f, 0.48f, 0.22f, widthZ, timber, centerCell);
             if (style == 7)
-                Part(0, 2.91f, widthZ * 0.5f, 0.51f, 0.07f, widthZ - 0.06f, new(109, 144, 64));
+                Part(0, 2.91f, widthZ * 0.5f, 0.51f, 0.07f, widthZ - 0.06f, new(109, 144, 64), centerCell);
 
             // Rotate the leaf and all its fittings together about the left post.
             float span = open ? widthZ - 0.6f : widthZ - 0.4f;
@@ -2566,37 +3004,41 @@ namespace Terrarium3D
                 span = open ? 0.85f : 0.8f;
             float thickness = open ? 0.22f : 0.24f;
             float swing = frameX >= 36 ? -1f : 1f;
-            void Leaf(float along, float y, float normal, float width, float height, float depth, Color color)
+            void Leaf(float along, float y, float normal, float width, float height, float depth, Color color, uint cell)
             {
                 if (open)
-                    Part(swing * along, y, jamb + normal, width, height, depth, color);
+                    Part(swing * along, y, jamb + normal, width, height, depth, color, cell);
                 else
-                    Part(normal, y, jamb + along, depth, height, width, color);
+                    Part(normal, y, jamb + along, depth, height, width, color, cell);
             }
 
-            Leaf(span / 2, 0, 0, span, 2.8f, thickness, panel);
+            Leaf(span / 2, 0, 0, span, 2.8f, thickness, panel, centerCell);
             for (int side = -1; side <= 1; side += 2)
             {
+                uint sideCell = side < 0 ? leftCell : rightCell;
                 float face = side * thickness / 2;
                 float trim = face + side * 0.025f;
-                Leaf(0.12f, 0, trim, 0.24f, 2.78f, 0.05f, wood);
-                Leaf(span - 0.12f, 0, trim, 0.24f, 2.78f, 0.05f, wood);
-                Leaf(span / 2, 0, trim, span - 0.48f, 0.18f, 0.05f, wood);
-                Leaf(span / 2, 1.23f, trim, span - 0.48f, 0.24f, 0.05f, wood);
-                Leaf(span / 2, 2.6f, trim, span - 0.48f, 0.18f, 0.05f, wood);
+                Leaf(0.12f, 0, trim, 0.24f, 2.78f, 0.05f, wood, sideCell);
+                Leaf(span - 0.12f, 0, trim, 0.24f, 2.78f, 0.05f, wood, sideCell);
+                Leaf(span / 2, 0, trim, span - 0.48f, 0.18f, 0.05f, wood, sideCell);
+                Leaf(span / 2, 1.23f, trim, span - 0.48f, 0.24f, 0.05f, wood, sideCell);
+                Leaf(span / 2, 2.6f, trim, span - 0.48f, 0.18f, 0.05f, wood, sideCell);
                 for (int i = 1; i < 4; i++)
                 {
                     float seam = 0.24f + (span - 0.48f) * i / 4;
-                    Leaf(seam, 0.18f, face, 0.023f, 1.05f, 0.024f, timber);
-                    Leaf(seam, 1.47f, face, 0.023f, 1.13f, 0.024f, timber);
+                    Leaf(seam, 0.18f, face, 0.023f, 1.05f, 0.024f, timber, sideCell);
+                    Leaf(seam, 1.47f, face, 0.023f, 1.13f, 0.024f, timber, sideCell);
                 }
-                Leaf(span - 0.35f, 1.29f, face + side * 0.08f, 0.12f, 0.12f, 0.12f, new(174, 109, 34));
-                Leaf(span - 0.35f, 1.25f, face + side * 0.2f, 0.2f, 0.2f, 0.16f, new(255, 201, 76));
+                Leaf(span - 0.35f, 1.29f, face + side * 0.08f, 0.12f, 0.12f, 0.12f, new(174, 109, 34), sideCell);
+                Leaf(span - 0.35f, 1.25f, face + side * 0.2f, 0.2f, 0.2f, 0.16f, new(255, 201, 76), sideCell);
             }
         }
 
-        private bool EmitModelAt(ChunkMesh chunk, List<VertexPositionColorTexture> mesh, ushort type, int fx, int fy, int tx, int ty, float zCenter, int facingSign)
+        private bool EmitModelAt(ChunkMesh chunk, ChunkMesh.BucketData bucket, ushort type, int fx, int fy, int tx, int ty, float zCenter, int facingSign)
         {
+            var mesh = bucket.Faces;
+            int iz = (int)MathF.Floor(zCenter);
+            uint cell = VoxelLight3D.PackCell(tx - chunk.Core.Left, ty - chunk.Core.Top, iz);
             if (type is TileID.Rope or TileID.SilkRope or TileID.WebRope or TileID.VineRope)
             {
                 Vector3 axis = new(tx + 0.5f, -ty - 1, zCenter);
@@ -2605,14 +3047,16 @@ namespace Terrarium3D
                     TileID.VineRope => new(102, 166, 65), TileID.SilkRope => new(241, 220, 182),
                     TileID.WebRope => new(200, 210, 226), _ => new(194, 139, 75)
                 };
-                Vector3 shade = fiber.ToVector3() * Warm(chunk, PropLight(chunk, tx, ty), tx, ty, zCenter).ToVector3();
+                Vector3 ropeLight = PropLight(chunk, tx, ty).ToVector3();
+                Color brightStrand = new(fiber.ToVector3() * 1.12f);
+                Color dimStrand = new(fiber.ToVector3() * 0.72f);
                 for (int i = 0; i < 8; i++)
                 {
                     float phase = i * MathHelper.PiOver2;
                     for (int strand = -1; strand <= 1; strand += 2)
-                        Box(mesh, axis, strand * 0.045f * MathF.Cos(phase), i / 8f,
+                        LitBox(bucket, axis, strand * 0.045f * MathF.Cos(phase), i / 8f,
                             strand * 0.045f * MathF.Sin(phase), 0.13f, 0.125f, 0.13f,
-                            new Color(shade * (strand > 0 ? 1.12f : 0.72f)));
+                            strand > 0 ? brightStrand : dimStrand, ropeLight, cell);
                 }
                 return true;
             }
@@ -2637,9 +3081,9 @@ namespace Terrarium3D
                 return true;
 
             Vector3 root = new(tx + width * 0.5f, -ty - height, zCenter);
-            Vector3 light = Warm(chunk, PropLight(chunk, tx, ty), tx, ty, root.Z).ToVector3();
+            Vector3 light = PropLight(chunk, tx, ty).ToVector3();
             void Part(float x, float y, float z, float w, float h, float d, Color color, float lean = 0f) =>
-                Box(mesh, root, x, y, z, w, h, d, new Color(color.ToVector3() * light), lean);
+                LitBox(bucket, root, x, y, z, w, h, d, color, light, cell, lean);
             void Glow(float x, float y, float z, float w, float h, float d, Color color) =>
                 Box(mesh, root, x, y, z, w, h, d, color, glowing: true);
             Color wood = new(180, 106, 53), bark = new(98, 51, 32);
@@ -2707,6 +3151,14 @@ namespace Terrarium3D
                     Part(0, 0.64f, 0, 0.22f, 0.13f, 0.22f, bark);
                     if (fx < 66)
                     {
+                        if (fy >= 22)
+                        {
+                            // Ice, cursed, demon, gem and biome torches burn in their own colour.
+                            TorchID.TorchColor(fy / 22, out float r, out float g, out float b);
+                            Vector3 flame = new Vector3(r, g, b) / Math.Max(1f, Math.Max(r, Math.Max(g, b)));
+                            orange = new Color(flame);
+                            yellow = Color.Lerp(orange, Color.White, 0.6f);
+                        }
                         Glow(0, 0.77f, 0, 0.27f, 0.2f, 0.27f, orange);
                         Glow(0, 0.92f, 0, 0.16f, 0.2f, 0.16f, yellow);
                     }
@@ -2776,42 +3228,45 @@ namespace Terrarium3D
             return true;
         }
 
-        private static void EmitTrack(ChunkMesh chunk, List<VertexPositionColorTexture> mesh, int tx, int ty, Color tileLight)
+        private static void EmitTrack(ChunkMesh chunk, ChunkMesh.BucketData bucket, int tx, int ty, Color tileLight)
         {
+            var mesh = bucket.Faces;
             int z = World3D.Home(tx, ty), first = mesh.Count;
+            uint cell = VoxelLight3D.PackCell(tx - chunk.Core.Left, ty - chunk.Core.Top, z);
             Minecart3D.RailEdges(tx, ty, out float leftY, out float rightY, out bool left, out bool right);
             float slope = rightY - leftY;
             Vector3 origin = new(tx, leftY, z + 0.5f);
-            Vector3 light = Warm(chunk, tileLight, tx, ty, origin.Z).ToVector3();
-            Color steel = new(new Color(231, 240, 249).ToVector3() * Vector3.Max(light, new Vector3(0.36f)));
-            Color timber = new(new Color(161, 103, 60).ToVector3() * light);
-            Color dark = new(new Color(99, 62, 40).ToVector3() * light);
-            void Beam(float x, float y, float depth, float width, float height, float span, Color tint, float shade = 1f)
-                => Box(mesh, origin, x, y + slope * (x - width / 2), depth, width, height, span,
-                    tint, rise: slope * width, sideShade: shade);
+            Vector3 light = tileLight.ToVector3();
+            Vector3 steelLight = Vector3.Max(light, new Vector3(0.36f));
+            Color steelMat = new(231, 240, 249);
+            Color timberMat = new(161, 103, 60);
+            Color darkMat = new(99, 62, 40);
+            void Beam(float x, float y, float depth, float width, float height, float span, Color mat, Vector3 lit, float shade = 1f)
+                => LitBox(bucket, origin, x, y + slope * (x - width / 2), depth, width, height, span,
+                    mat, lit, cell, rise: slope * width, sideShade: shade);
 
             bool bridge = !World3D.IsSolid(tx, ty + 1, z);
             for (int side = -1; side <= 1; side += 2)
             {
                 float rail = side * 0.28f;
-                Beam(0.5f, -0.11f, rail, 1f, 0.11f, 0.09f, steel, 0.57f);
+                Beam(0.5f, -0.11f, rail, 1f, 0.11f, 0.09f, steelMat, steelLight, 0.57f);
                 if (bridge)
                 {
-                    Beam(0.5f, -0.35f, rail, 1f, 0.15f, 0.16f, dark);
+                    Beam(0.5f, -0.35f, rail, 1f, 0.15f, 0.16f, darkMat, light);
                     float bottom = -ty - (World3D.IsSolid(tx, ty + 2, z) ? 2f : 3f);
                     float top = leftY + slope * 0.5f - 0.27f;
-                    Box(mesh, origin, 0.5f, Math.Max(bottom, top - 2f) - leftY, rail, 0.14f,
-                        Math.Min(2f, top - bottom), 0.14f, dark);
+                    LitBox(bucket, origin, 0.5f, Math.Max(bottom, top - 2f) - leftY, rail, 0.14f,
+                        Math.Min(2f, top - bottom), 0.14f, darkMat, light, cell);
                 }
                 if (side < 0 ? !left : !right)
                 {
                     float end = 0.5f + side * 0.42f;
-                    Beam(end, -0.11f, 0, 0.16f, 0.39f, 0.72f, dark);
-                    Beam(end, 0.28f, 0, 0.16f, 0.07f, 0.76f, steel, 0.52f);
+                    Beam(end, -0.11f, 0, 0.16f, 0.39f, 0.72f, darkMat, light);
+                    Beam(end, 0.28f, 0, 0.16f, 0.07f, 0.76f, steelMat, steelLight, 0.52f);
                 }
             }
             for (int i = -1; i <= 1; i++)
-                Beam(0.5f + 0.33f * i, -0.2f, 0, 0.15f, 0.09f, 0.8f, timber);
+                Beam(0.5f + 0.33f * i, -0.2f, 0, 0.15f, 0.09f, 0.8f, timberMat, light);
             for (int i = first; i < mesh.Count; i++)
             {
                 VertexPositionColorTexture v = mesh[i];
@@ -2925,7 +3380,9 @@ namespace Terrarium3D
         private static void EmitVoxelFaces(
             List<VertexPositionColorTexture> bucket, int tx, int ty, int z, in CellInfo info, Color tileLight,
             List<VertexPositionColorTexture> grassVerts, int slot, GrassStyle look,
-            byte[] occ, int i, int stepX, int stepY, bool hideFront, bool hideBack)
+            byte[] occ, int i, int stepX, int stepY, bool hideFront, bool hideBack,
+            ChunkMesh.BucketData bucketMeta = null, ChunkMesh.BucketData grassMeta = null,
+            VoxelLight3D.LightField placedField = null, Rectangle core = default, float lightScale = 1f)
         {
             float x0 = tx;
             float x1 = tx + 1f;
@@ -2946,19 +3403,52 @@ namespace Terrarium3D
 
             bool grass = (info.Flags & CellFlags.Grass) != 0;
             bool wild = grass && look == GrassStyle.Wild;
-            Color sides = wild ? GrassTop3D.Soil(tileLight, tx, ty, z) : tileLight;
-            Color xSide = sides * 0.85f;
-            Color zSide = sides * 0.66f;
-            Color bottom = tileLight * 0.57f;
+            float soilFactor = wild ? 0.84f + 0.32f * World3D.SmoothNoise(tx * 0.11f, ty * 0.16f, z * 0.11f) : 1f;
+            Vector3 topTint = wild ? GrassTop3D.Tint(Color.White, tx, ty, z).ToVector3() : Vector3.One;
+            Color topScale = new(topTint * lightScale);
+            Color xSideScale = new(Vector3.One * (soilFactor * 0.85f * lightScale));
+            Color zSideScale = new(Vector3.One * (soilFactor * 0.66f * lightScale));
+            Color bottomScale = new(Vector3.One * (0.57f * lightScale));
             UVRect rect = info.Rect;
             // Every face of grass comes from the grass atlas, its picture chosen by what
             // is round it: n points out of the face, du and dv along its texture's u and v.
             // As Stripes only the top does, and the rest is the tile's own sheet.
             bool joined = grass && look != GrassStyle.Stripes;
             var faces = joined ? grassVerts : bucket;
+            var facesMeta = joined ? grassMeta : bucketMeta;
+            var topFaces = grass ? grassVerts : bucket;
+            var topMeta = grass ? grassMeta : bucketMeta;
             UVRect sideRect = info.SideRect;
             UVRect Face(int n, int du, int dv, in UVRect plain)
                 => joined ? GrassTop3D.Face(look, occ, i, n, du, dv, slot, tx, ty, z) : plain;
+
+            Color FaceLight(int nx, int ny, int nz)
+            {
+                if (placedField == null)
+                    return tileLight;
+                float w = placedField.SampleWeight(tx + nx, ty + ny, z + nz);
+                if (w <= 0f)
+                    return tileLight;
+                Color warmed = placedField.ApplyTo(tileLight, w);
+                return lightScale < 1f ? new Color(Vector3.Max(tileLight.ToVector3(), warmed.ToVector3() * lightScale)) : warmed;
+            }
+
+            void EmitFaceQuad(List<VertexPositionColorTexture> target, ChunkMesh.BucketData meta,
+                Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3,
+                Vector2 uv0, Vector2 uv1, Vector2 uv2, Vector2 uv3,
+                Color shade, Color scale, int nx, int ny, int nz, UVRect uvRect, bool contact,
+                float ao0, float ao1, float ao2, float ao3)
+            {
+                if (meta != null)
+                {
+                    uint packed = VoxelLight3D.PackCell(tx + nx - core.Left, ty + ny - core.Top, z + nz);
+                    EmitLitQuad(meta, p0, p1, p2, p3, uv0, uv1, uv2, uv3, shade, scale, packed, uvRect, contact, ao0, ao1, ao2, ao3);
+                }
+                else
+                {
+                    EmitQuad(target, p0, p1, p2, p3, uv0, uv1, uv2, uv3, shade, uvRect, contact, ao0, ao1, ao2, ao3);
+                }
+            }
 
             // The cell outside each face; its in-plane neighbours give the corner AO.
             // Terraria +ty is DOWN, so stepY leads to yBot.
@@ -2966,55 +3456,164 @@ namespace Terrarium3D
             // Top (+Y): E,F,G,H.
             if (occ[up] == 0)
             {
-                if (wild) tileLight = GrassTop3D.Tint(tileLight, tx, ty, z);
-                EmitQuad(grass ? grassVerts : bucket, e, f, g, h,
+                Color upLight = FaceLight(0, -1, 0);
+                if (wild) upLight = new Color(upLight.ToVector3() * topTint);
+                EmitFaceQuad(topFaces, topMeta, e, f, g, h,
                     new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f),
-                    tileLight, wild ? GrassTop3D.WildTop(slot, tx, ty, z, info.Mowed)
+                    upLight, topScale, 0, -1, 0, wild ? GrassTop3D.WildTop(slot, tx, ty, z, info.Mowed)
                         : grass && look != GrassStyle.Skin ? GrassTop3D.Uv(slot, tx, ty, z)
                         : Face(-stepY, stepX, 1, rect), false,
                     CornerAo(occ, up, -stepX, -1), CornerAo(occ, up, stepX, -1),
                     CornerAo(occ, up, stepX, 1), CornerAo(occ, up, -stepX, 1));
-                if (wild && !info.Mowed) EmitBlades(grassVerts, tx, ty, z, slot, tileLight);
+                if (wild && !info.Mowed)
+                {
+                    uint upCell = grassMeta != null ? VoxelLight3D.PackCell(tx - core.Left, ty - 1 - core.Top, z) : VoxelLight3D.NoCell;
+                    EmitBlades(grassVerts, tx, ty, z, slot, upLight, grassMeta, topTint * lightScale, upCell);
+                }
             }
             // Bottom (-Y): D,C,B,A.
             if (occ[down] == 0)
-                EmitQuad(faces, d, c, b, a,
+            {
+                Color downLight = new Color(FaceLight(0, 1, 0).ToVector3() * 0.57f);
+                EmitFaceQuad(faces, facesMeta, d, c, b, a,
                     Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY,
-                    bottom, Face(stepY, stepX, -1, rect), false,
+                    downLight, bottomScale, 0, 1, 0, Face(stepY, stepX, -1, rect), false,
                     CornerAo(occ, down, -stepX, 1), CornerAo(occ, down, stepX, 1),
                     CornerAo(occ, down, stepX, -1), CornerAo(occ, down, -stepX, -1));
+            }
             // z = z0 (-Z): A,B,F,E.
             if (occ[front] == 0 && !hideFront)
-                EmitQuad(faces, a, b, f, e,
+            {
+                Color frontLight = new Color(FaceLight(0, 0, -1).ToVector3() * (soilFactor * 0.66f));
+                EmitFaceQuad(faces, facesMeta, a, b, f, e,
                     Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX,
-                    zSide, Face(-1, -stepX, stepY, sideRect), occ[front + stepY] != 0,
+                    frontLight, zSideScale, 0, 0, -1, Face(-1, -stepX, stepY, sideRect), occ[front + stepY] != 0,
                     CornerAo(occ, front, -stepX, stepY), CornerAo(occ, front, stepX, stepY),
                     CornerAo(occ, front, stepX, -stepY), CornerAo(occ, front, -stepX, -stepY));
+            }
             // z = z1 (+Z): D,H,G,C.
             if (occ[back] == 0 && !hideBack)
-                EmitQuad(faces, d, h, g, c,
+            {
+                Color backLight = new Color(FaceLight(0, 0, 1).ToVector3() * (soilFactor * 0.66f));
+                EmitFaceQuad(faces, facesMeta, d, h, g, c,
                     new Vector2(0f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f),
-                    zSide, Face(1, stepX, stepY, sideRect), occ[back + stepY] != 0,
+                    backLight, zSideScale, 0, 0, 1, Face(1, stepX, stepY, sideRect), occ[back + stepY] != 0,
                     CornerAo(occ, back, -stepX, stepY), CornerAo(occ, back, -stepX, -stepY),
                     CornerAo(occ, back, stepX, -stepY), CornerAo(occ, back, stepX, stepY));
+            }
             // West (-X): A,E,H,D.
             if (occ[west] == 0)
-                EmitQuad(faces, a, e, h, d,
+            {
+                Color westLight = new Color(FaceLight(-1, 0, 0).ToVector3() * (soilFactor * 0.85f));
+                EmitFaceQuad(faces, facesMeta, a, e, h, d,
                     new Vector2(0f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f),
-                    xSide, Face(-stepX, 1, stepY, sideRect), occ[west + stepY] != 0,
+                    westLight, xSideScale, -1, 0, 0, Face(-stepX, 1, stepY, sideRect), occ[west + stepY] != 0,
                     CornerAo(occ, west, stepY, -1), CornerAo(occ, west, -stepY, -1),
                     CornerAo(occ, west, -stepY, 1), CornerAo(occ, west, stepY, 1));
+            }
             // East (+X): B,C,G,F.
             if (occ[east] == 0)
-                EmitQuad(faces, b, c, g, f,
+            {
+                Color eastLight = new Color(FaceLight(1, 0, 0).ToVector3() * (soilFactor * 0.85f));
+                EmitFaceQuad(faces, facesMeta, b, c, g, f,
                     Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX,
-                    xSide, Face(stepX, -1, stepY, sideRect), occ[east + stepY] != 0,
+                    eastLight, xSideScale, 1, 0, 0, Face(stepX, -1, stepY, sideRect), occ[east + stepY] != 0,
                     CornerAo(occ, east, stepY, -1), CornerAo(occ, east, stepY, 1),
                     CornerAo(occ, east, -stepY, 1), CornerAo(occ, east, -stepY, -1));
+            }
+        }
+
+        // Half-blocks (shape 5) and sloped wedges (SlopeType 1..4) on the vanilla 2D layer.
+        private static void EmitShapedVoxelFaces(
+            ChunkMesh.BucketData bucket, int tx, int ty, int z, byte shape,
+            in CellInfo info, Color tileLight, bool hideFront, bool hideBack,
+            VoxelLight3D.LightField placedField, Rectangle core, float lightScale)
+        {
+            float x0 = tx, x1 = tx + 1f;
+            float yBot = -(ty + 1), yTop = shape == 5 ? yBot + 0.5f : -ty;
+            float z0 = z, z1 = z + 1f;
+            Vector3 a = new(x0, yBot, z0), b = new(x1, yBot, z0), c = new(x1, yBot, z1), d = new(x0, yBot, z1);
+            Vector3 e = new(x0, yTop, z0), f = new(x1, yTop, z0), g = new(x1, yTop, z1), h = new(x0, yTop, z1);
+            // Each face takes the light of the air it looks at; a slope, that of the cell above or below it.
+            Side(0, -1, 0, 1f, out var top); Side(0, 1, 0, 0.57f, out var bottom);
+            Side(0, 0, -1, 0.66f, out var front); Side(0, 0, 1, 0.66f, out var back);
+            Side(-1, 0, 0, 0.85f, out var west); Side(1, 0, 0, 0.85f, out var east);
+            Side(0, shape is (byte)SlopeType.SlopeUpLeft or (byte)SlopeType.SlopeUpRight ? 1 : -1, 0, 0.92f, out var diag);
+            UVRect rect = info.Rect;
+            UVRect sideRect = info.SideRect;
+
+            void Side(int nx, int ny, int nz, float bright, out (Color Shade, Color Scale, uint Cell) face)
+            {
+                float w = placedField?.SampleWeight(tx + nx, ty + ny, z + nz) ?? 0f;
+                Vector3 lit = tileLight.ToVector3();
+                if (w > 0f)
+                    lit = Vector3.Max(lit, placedField.ApplyTo(tileLight, w).ToVector3() * lightScale);
+                face = (new Color(lit * bright), new Color(Vector3.One * (bright * lightScale)),
+                    VoxelLight3D.PackCell(tx + nx - core.Left, ty + ny - core.Top, z + nz));
+            }
+
+            void Quad(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Vector2 uv0, Vector2 uv1, Vector2 uv2, Vector2 uv3,
+                in (Color Shade, Color Scale, uint Cell) face, in UVRect r)
+                => EmitLitQuad(bucket, p0, p1, p2, p3, uv0, uv1, uv2, uv3, face.Shade, face.Scale, face.Cell, r);
+
+            void Tri(Vector3 p0, Vector3 p1, Vector3 p2, Vector2 uv0, Vector2 uv1, Vector2 uv2,
+                in (Color Shade, Color Scale, uint Cell) face, in UVRect r)
+            {
+                bucket.Faces.Add(new VertexPositionColorTexture(p0, face.Shade, MapUv(uv0, r)));
+                bucket.Faces.Add(new VertexPositionColorTexture(p1, face.Shade, MapUv(uv1, r)));
+                bucket.Faces.Add(new VertexPositionColorTexture(p2, face.Shade, MapUv(uv2, r)));
+                bucket.AddTriMeta(face.Scale, face.Scale, face.Scale, face.Cell);
+            }
+
+            if (shape == 5)
+            {
+                Quad(e, f, g, h, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, top, rect);
+                Quad(d, c, b, a, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, bottom, rect);
+                if (!hideFront)
+                    Quad(a, b, f, e, Vector2.One, Vector2.UnitY, new(0f, 0.5f), new(1f, 0.5f), front, sideRect);
+                if (!hideBack)
+                    Quad(d, h, g, c, Vector2.UnitY, new(0f, 0.5f), new(1f, 0.5f), Vector2.One, back, sideRect);
+                Quad(a, e, h, d, Vector2.UnitY, new(0f, 0.5f), new(1f, 0.5f), Vector2.One, west, sideRect);
+                Quad(b, c, g, f, Vector2.One, Vector2.UnitY, new(0f, 0.5f), new(1f, 0.5f), east, sideRect);
+                return;
+            }
+
+            switch ((SlopeType)shape)
+            {
+                case SlopeType.SlopeDownLeft: // solid bottom + west
+                    Quad(d, c, b, a, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, bottom, rect);
+                    Quad(a, e, h, d, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, Vector2.One, west, sideRect);
+                    Quad(e, b, c, h, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, diag, rect);
+                    if (!hideFront) Tri(a, b, e, Vector2.UnitY, Vector2.One, Vector2.Zero, front, sideRect);
+                    if (!hideBack) Tri(d, h, c, Vector2.UnitY, Vector2.Zero, Vector2.One, back, sideRect);
+                    break;
+                case SlopeType.SlopeDownRight: // solid bottom + east
+                    Quad(d, c, b, a, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, bottom, rect);
+                    Quad(b, c, g, f, Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, east, sideRect);
+                    Quad(a, f, g, d, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, diag, rect);
+                    if (!hideFront) Tri(a, b, f, Vector2.UnitY, Vector2.One, Vector2.UnitX, front, sideRect);
+                    if (!hideBack) Tri(d, g, c, Vector2.UnitY, Vector2.UnitX, Vector2.One, back, sideRect);
+                    break;
+                case SlopeType.SlopeUpLeft: // solid top + west
+                    Quad(e, f, g, h, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, top, rect);
+                    Quad(a, e, h, d, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, Vector2.One, west, sideRect);
+                    Quad(d, g, f, a, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, diag, rect);
+                    if (!hideFront) Tri(a, f, e, Vector2.UnitY, Vector2.UnitX, Vector2.Zero, front, sideRect);
+                    if (!hideBack) Tri(d, h, g, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, back, sideRect);
+                    break;
+                case SlopeType.SlopeUpRight: // solid top + east
+                    Quad(e, f, g, h, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, top, rect);
+                    Quad(b, c, g, f, Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, east, sideRect);
+                    Quad(c, b, e, h, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, diag, rect);
+                    if (!hideFront) Tri(b, f, e, Vector2.One, Vector2.UnitX, Vector2.Zero, front, sideRect);
+                    if (!hideBack) Tri(c, h, g, Vector2.One, Vector2.Zero, Vector2.UnitX, back, sideRect);
+                    break;
+            }
         }
 
         // Blades of wild grass on top of a block: a triangle each, seen from both sides.
-        private static void EmitBlades(List<VertexPositionColorTexture> verts, int tx, int ty, int z, int slot, Color light)
+        private static void EmitBlades(List<VertexPositionColorTexture> verts, int tx, int ty, int z, int slot, Color light,
+            ChunkMesh.BucketData meta = null, Vector3 baseScale = default, uint cell = VoxelLight3D.NoCell)
         {
             int count = GrassTop3D.Blades(tx, z);
             if (count == 0) return;
@@ -3032,6 +3631,13 @@ namespace Terrarium3D
                     tip = new(foot + new Vector3(sin * 0.12f, tall, cos * 0.12f), high, MapUv(new Vector2(0.5f, 1f), lawn));
                 verts.Add(a); verts.Add(b); verts.Add(tip);
                 verts.Add(b); verts.Add(a); verts.Add(tip);
+                if (meta != null)
+                {
+                    Color lowS = new(baseScale * (bright * 0.75f));
+                    Color highS = new(baseScale * MathF.Min(1f, bright * 1.2f));
+                    meta.AddTriMeta(lowS, lowS, highS, cell);
+                    meta.AddTriMeta(lowS, lowS, highS, cell);
+                }
             }
         }
 
@@ -3043,6 +3649,22 @@ namespace Terrarium3D
             int s1 = occ[outside + u] & 1, s2 = occ[outside + v] & 1, c = occ[outside + u + v] & 1;
             int sum = s1 + s2 + c;
             return (s1 & s2) != 0 ? 0.68f : sum >= 2 ? 0.80f : sum == 1 ? 0.90f : 1f;
+        }
+
+        private static void EmitLitQuad(
+            ChunkMesh.BucketData bucket,
+            Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3,
+            Vector2 uv0, Vector2 uv1, Vector2 uv2, Vector2 uv3,
+            Color shade, Color scale, uint cell, UVRect rect, bool contact = false,
+            float ao0 = 1f, float ao1 = 1f, float ao2 = 1f, float ao3 = 1f)
+        {
+            EmitQuad(bucket.Faces, p0, p1, p2, p3, uv0, uv1, uv2, uv3, shade, rect, contact, ao0, ao1, ao2, ao3);
+            Vector3 sv = scale.ToVector3();
+            Color s0 = new Color(sv * ((contact ? 0.82f : 1f) * ao0));
+            Color s1 = contact && p1.Y == p0.Y ? s0 : new Color(sv * ao1);
+            Color s2 = new Color(sv * ao2);
+            Color s3 = contact && p3.Y == p0.Y ? s0 : new Color(sv * ao3);
+            bucket.AddQuadMeta(s0, s1, s2, s3, cell);
         }
 
         private static void EmitQuad(
@@ -3231,25 +3853,26 @@ namespace Terrarium3D
         }
 
         // Every tree except the common one: trunk tile, then the leaves vanilla draws with it.
-        private static void EmitTree(ChunkMesh chunk, List<VertexPositionColorTexture> trunk, Tile t,
-            int tx, int ty, float z, UVRect rect, Color light)
+        private static void EmitTree(ChunkMesh chunk, ChunkMesh.BucketData trunk, Tile t,
+            int tx, int ty, float z, UVRect rect, Color light, uint cell)
         {
             bool palm = t.TileType == TileID.PalmTree;
             if (!(palm && t.TileFrameX is >= 88 and <= 132)) // the palm crown brings its own piece of trunk
             {
                 float x = tx + 0.5f + World3D.TreeLean(tx, ty);
-                int start = trunk.Count;
+                int start = trunk.Faces.Count;
                 float overlap = palm || t.TileType is TileID.MushroomTrees or TileID.Cactus ? 0f : 2f / 16f;
-                EmitCrossedSprite(trunk, x, -ty - 1 - overlap, z, palm ? 20f / 16f : 1f, 1f + 2f * overlap,
+                EmitCrossedSprite(trunk.Faces, x, -ty - 1 - overlap, z, palm ? 20f / 16f : 1f, 1f + 2f * overlap,
                     2, t.TileType == TileID.Cactus ? 0f : MathHelper.PiOver4, rect, light);
-                Capture(chunk, trunk, start, PartKind.Trunk, tx, ty);
+                trunk.TagUniform(start, Color.White, cell);
+                Capture(chunk, trunk.Faces, start, PartKind.Trunk, tx, ty);
             }
-            EmitFoliage(chunk, t, tx, ty, light);
+            EmitFoliage(chunk, t, tx, ty, light, cell);
         }
 
         // The crown or branch vanilla draws over this tile (TileDrawing.DrawTrees), if any.
         // Only vanilla's pixels: without the sheet there are no leaves.
-        private static void EmitFoliage(ChunkMesh chunk, Tile t, int tx, int ty, Color light)
+        private static void EmitFoliage(ChunkMesh chunk, Tile t, int tx, int ty, Color light, uint cell)
         {
             int frameX = t.TileFrameX, frameY = t.TileFrameY;
             // A branch belongs to the trunk next to it: it takes that trunk's depth and shake.
@@ -3268,7 +3891,7 @@ namespace Terrarium3D
                 (x, leaves) = (x + World3D.TreeLean(tx, ty), 0.7f);
                 bottom -= oasis ? 2f / 16f : 0f;
                 EmitCrown(chunk, tex, new Rectangle(frame * (width + 2), oasis ? (palm - 4) * height : palm * 82, width, height),
-                    style, t.TileType, x, bottom, World3D.GetPropZ(tx, ty, t.TileType), leaves, trunk, ty, light);
+                    style, t.TileType, x, bottom, World3D.GetPropZ(tx, ty, t.TileType), leaves, trunk, ty, light, cell);
                 return;
             }
             if (t.TileType == TileID.MushroomTrees)
@@ -3277,7 +3900,7 @@ namespace Terrarium3D
                     return;
                 frame = frameY / 18 * 62;
                 EmitCrown(chunk, cap, new Rectangle(frame, 0, 60, 42), 0, t.TileType, x, bottom,
-                    World3D.GetPropZ(tx, ty, t.TileType), 0.7f, trunk, ty, light, new Rectangle(frame, 28, 60, 14));
+                    World3D.GetPropZ(tx, ty, t.TileType), 0.7f, trunk, ty, light, cell, new Rectangle(frame, 28, 60, 14));
                 return;
             }
             if (frameY is < 198 or > 242 || frameX is not (22 or 44 or 66))
@@ -3299,13 +3922,13 @@ namespace Terrarium3D
                 return;
             float z = World3D.GetPropZ(trunk, ty, t.TileType);
             if (branch)
-                EmitBranch(chunk, tex, frame, frameX == 44, style, t.TileType, tx, ty, z, trunk, light);
+                EmitBranch(chunk, tex, frame, frameX == 44, style, t.TileType, tx, ty, z, trunk, light, cell);
             else
             {
                 leaves = style is 2 or 11 or 13 ? 0.65f : style == 29 ? 0.75f : leaves; // jungle and sakura bare more wood
                 int left = frame * (width + 2);
                 EmitCrown(chunk, tex, new Rectangle(left, 0, width, height), style, t.TileType, x, bottom, z, leaves,
-                    trunk, ty, light, style == 14 ? new Rectangle(left, 56, width, 21) : null); // mushroom gills
+                    trunk, ty, light, cell, style == 14 ? new Rectangle(left, 56, width, 21) : null); // mushroom gills
             }
         }
 
@@ -3323,11 +3946,12 @@ namespace Terrarium3D
         // crown laid nearly level, a third of a turn apart, for the views from above and
         // below. A mushroom cap is domed instead, with its `underside` flat across the rim.
         private static void EmitCrown(ChunkMesh chunk, Texture2D tex, Rectangle source, int sheet, ushort type,
-            float x, float bottom, float z, float leaves, int trunkX, int ty, Color light, Rectangle? underside = null)
+            float x, float bottom, float z, float leaves, int trunkX, int ty, Color light, uint cell, Rectangle? underside = null)
         {
             if (tex == null || !Fits(tex, source))
                 return;
-            var bucket = chunk.Bucket(Layer.TreeTop, type, tex, sheet);
+            var info = chunk.BucketInfo(Layer.TreeTop, type, tex, sheet);
+            var bucket = info.Faces;
             int start = bucket.Count;
             float width = source.Width / 16f, height = source.Height / 16f;
             UVRect whole = FrameUv(tex, source);
@@ -3351,6 +3975,7 @@ namespace Terrarium3D
                         radius * 2f * fold * height / width, room, 0.5f + i * MathHelper.TwoPi / 3, fold, whole, light);
                 }
             }
+            info.TagUniform(start, Color.White, cell);
             Capture(chunk, bucket, start, PartKind.Crown, trunkX, ty);
         }
 
@@ -3394,13 +4019,14 @@ namespace Terrarium3D
         // Vanilla's 40x40 branch, where vanilla puts it, also turned about its own wood;
         // its leaf end is crossed so it keeps a body when seen along the branch.
         private static void EmitBranch(ChunkMesh chunk, Texture2D tex, int frame, bool left, int style, ushort type,
-            int tx, int ty, float z, int trunkX, Color light)
+            int tx, int ty, float z, int trunkX, Color light, uint cell)
         {
             const float Size = 40f / 16f, Leaves = 24f / 16f;
             var source = new Rectangle(left ? 0 : 42, frame * 42, 40, 40);
             if (!Fits(tex, source))
                 return;
-            var bucket = chunk.Bucket(Layer.TreeTop, type, tex, 1000 + style);
+            var info = chunk.BucketInfo(Layer.TreeTop, type, tex, 1000 + style);
+            var bucket = info.Faces;
             int start = bucket.Count;
             float x0 = left ? tx + 1 - Size : tx, x1 = x0 + Size;
             float top = -ty + 12f / 16f, bottom = top - Size, wood = top - 27f / 16f;
@@ -3417,6 +4043,7 @@ namespace Terrarium3D
                 new(end, top, z + Leaves / 2), new(end, top, z - Leaves / 2),
                 Vector2.UnitY, Vector2.One, Vector2.UnitX, Vector2.Zero, light,
                 FrameUv(tex, new Rectangle(left ? 0 : source.Right - 24, source.Y, 24, 40)));
+            info.TagUniform(start, Color.White, cell);
             Capture(chunk, bucket, start, PartKind.Crown, trunkX, ty);
         }
 
@@ -3439,15 +4066,15 @@ namespace Terrarium3D
         // open gap (z+0.38..z+0.62) and thin seam gaps at both ends, so looking
         // straight down a shaft shows through. Top stays at -ty (feet on planks).
         private static void EmitPlatformSlab(
-            List<VertexPositionColorTexture> bucket, int tx, int ty, int z, UVRect rect, Color tileLight)
+            ChunkMesh.BucketData bucket, int tx, int ty, int z, UVRect rect, Color tileLight, uint cell)
         {
-            EmitPlatformSlat(bucket, tx, ty, z, z + 0.08f, z + 0.38f, rect, tileLight);
-            EmitPlatformSlat(bucket, tx, ty, z, z + 0.62f, z + 0.92f, rect, tileLight);
+            EmitPlatformSlat(bucket, tx, ty, z, z + 0.08f, z + 0.38f, rect, tileLight, cell);
+            EmitPlatformSlat(bucket, tx, ty, z, z + 0.62f, z + 0.92f, rect, tileLight, cell);
         }
 
         private static void EmitPlatformSlat(
-            List<VertexPositionColorTexture> bucket, int tx, int ty, int z,
-            float zStart, float zEnd, UVRect rect, Color tileLight)
+            ChunkMesh.BucketData bucket, int tx, int ty, int z,
+            float zStart, float zEnd, UVRect rect, Color tileLight, uint cell)
         {
             float x0 = tx;
             float x1 = tx + 1f;
@@ -3466,24 +4093,26 @@ namespace Terrarium3D
             Color top = tileLight;
             Color bottom = tileLight * 0.57f;
             Color side = tileLight * 0.72f;
+            Color bottomScale = new(0.57f, 0.57f, 0.57f);
+            Color sideScale = new(0.72f, 0.72f, 0.72f);
 
             // Same outward winding as EmitVoxelFaces / the old slab.
-            EmitQuad(bucket, e, f, g, h,
-                Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, top, rect);
-            EmitQuad(bucket, d, c, b, a,
-                Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, bottom, rect);
+            EmitLitQuad(bucket, e, f, g, h,
+                Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, top, Color.White, cell, rect);
+            EmitLitQuad(bucket, d, c, b, a,
+                Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, bottom, bottomScale, cell, rect);
             // Front (-Z): A,B,F,E
-            EmitQuad(bucket, a, b, f, e,
+            EmitLitQuad(bucket, a, b, f, e,
                 Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX,
-                side, rect);
+                side, sideScale, cell, rect);
             // Back (+Z): D,H,G,C
-            EmitQuad(bucket, d, h, g, c,
+            EmitLitQuad(bucket, d, h, g, c,
                 new Vector2(0f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f),
-                side, rect);
+                side, sideScale, cell, rect);
             // West (-X): A,E,H,D
-            EmitQuad(bucket, a, e, h, d, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, Vector2.One, side, rect);
+            EmitLitQuad(bucket, a, e, h, d, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, Vector2.One, side, sideScale, cell, rect);
             // East (+X): B,C,G,F
-            EmitQuad(bucket, b, c, g, f, Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, side, rect);
+            EmitLitQuad(bucket, b, c, g, f, Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, side, sideScale, cell, rect);
         }
 
         internal static Rectangle ItemFrame(int type, Texture2D tex)
@@ -3758,6 +4387,8 @@ namespace Terrarium3D
                     Enemy3D.DrawQueenSlime(gd, _propEffect, npc, tex, right, shade);
                 else if (Enemy3D.IsDestroyer(npc))
                     Enemy3D.DrawDestroyer(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                else if (Enemy3D.IsRegularWorm(npc))
+                    Enemy3D.DrawRegularWorm(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
                 else if (npc.type == NPCID.Deerclops)
                     Enemy3D.DrawDeerclops(gd, _propEffect, npc, tex, right, shade);
                 else if (Enemy3D.IsHive(npc))
@@ -3850,8 +4481,15 @@ namespace Terrarium3D
                     || Enemy3D.DrawBossShot(gd, _propEffect, proj, right, SpriteLight((int)ix, (int)-iy, pz, MathF.Max(PropFloor, 0.6f))))
                     continue;
 
+                if (proj.alpha >= 255 && proj.GetAlpha(Color.White).PackedValue == 0)
+                    continue; // hitboxes without a picture, like explosion bursts
+
                 var asset = TextureAssets.Projectile[proj.type];
-                if (asset == null || !asset.IsLoaded || asset.Value == null)
+                if (asset == null)
+                    continue;
+                if (!asset.IsLoaded)
+                    try { Main.instance?.LoadProjectile(proj.type); } catch { }
+                if (!asset.IsLoaded || asset.Value == null || asset.Value.IsDisposed)
                     continue;
                 Texture2D tex = asset.Value;
 
@@ -3987,6 +4625,47 @@ namespace Terrarium3D
             gd.BlendState = blend;
         }
 
+        private readonly VertexPositionColorTexture[] _fallingVerts = new VertexPositionColorTexture[36];
+
+        private void DrawFallingBlocks(GraphicsDevice gd)
+        {
+            if (FallingBlocks3D.ActiveCount == 0)
+                return;
+            var blocks = FallingBlocks3D.Active;
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                FallingBlocks3D.Block b = blocks[i];
+                if (!TryGetTileTextureCached(b.TileType, out Texture2D tex))
+                    continue;
+                UVRect rect = ComputeTileRect(tex);
+                float x0 = b.Tx, x1 = b.Tx + 1f;
+                float cy = -b.Y / 16f, yBot = cy - 0.5f, yTop = cy + 0.5f;
+                float z0 = b.Z, z1 = b.Z + 1f;
+                Color light = EntityLight(b.Tx, Math.Clamp((int)(b.Y / 16f), 0, Main.maxTilesY - 1), PropFloor, b.Z + 0.5f);
+                Color xSide = light * 0.85f, zSide = light * 0.66f, bottom = light * 0.57f;
+                Vector3 a = new(x0, yBot, z0), c0 = new(x1, yBot, z0), c1 = new(x1, yBot, z1), d = new(x0, yBot, z1);
+                Vector3 e = new(x0, yTop, z0), f = new(x1, yTop, z0), g = new(x1, yTop, z1), h = new(x0, yTop, z1);
+                int n = 0;
+                void Quad(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Color shade)
+                {
+                    _fallingVerts[n++] = new(p0, shade, MapUv(Vector2.Zero, rect));
+                    _fallingVerts[n++] = new(p1, shade, MapUv(Vector2.UnitX, rect));
+                    _fallingVerts[n++] = new(p2, shade, MapUv(Vector2.One, rect));
+                    _fallingVerts[n++] = new(p0, shade, MapUv(Vector2.Zero, rect));
+                    _fallingVerts[n++] = new(p2, shade, MapUv(Vector2.One, rect));
+                    _fallingVerts[n++] = new(p3, shade, MapUv(Vector2.UnitY, rect));
+                }
+                Quad(e, f, g, h, light);
+                Quad(d, c1, c0, a, bottom);
+                Quad(a, c0, f, e, zSide);
+                Quad(d, h, g, c1, zSide);
+                Quad(a, e, h, d, xSide);
+                Quad(c0, c1, g, f, xSide);
+                _effect.Texture = tex;
+                DrawBoxes(gd, _fallingVerts, n);
+            }
+        }
+
         // HitTile.DrawFreshAnimations: for 10 ticks after a hit that leaves the block at
         // least a fifth broken, it swells to 1.2 and back.
         internal static float MiningSwell(uint ticks, float progress)
@@ -4049,7 +4728,8 @@ namespace Terrarium3D
                 slot = GrassTops.Slot(type, sheet, tile.TileColor, painted);
                 sheet = painted;
             }
-            Color light = SpriteLight(tx, ty, z + 0.5f, _underground ? CaveLight3D.OldBlockFloor : 0.35f);
+            Color light = CaveLight3D.WarmLive(EntityLight(tx, ty, _underground ? CaveLight3D.OldBlockFloor : 0.35f, z + 0.5f),
+                tx + 0.5f, -ty - 0.5f, z + 0.5f, allowAdjacent: true);
             light = new Color(light.ToVector3() * 0.8f);
             void Emit() => EmitVoxelFaces(plain, tx, ty, z, info, light, grass, slot, GrassTops.Style,
                 occ, at, stepX, stepY, false, false);

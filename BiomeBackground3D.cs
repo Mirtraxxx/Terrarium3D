@@ -8,9 +8,9 @@ using Terraria.ID;
 
 namespace Terrarium3D;
 
-// Spatial biome background prototypes for underground (ReliefRock, BiomeHaze, ParallaxLayers)
-// and surface (HorizonAnchoredLayers, TerracedBiomeRidges). All biome transitions blend
-// smoothly across world space rather than switching globally on Main.LocalPlayer.Zone*.
+// Backgrounds that follow the land: sculpted rock behind the glass of caves (ReliefRock) and
+// ridges with vanilla's art on the horizon (TerracedBiomeRidges). Biomes blend across the
+// world instead of switching on the player's zone.
 internal sealed class BiomeBackground3D : IDisposable
 {
     internal enum BiomeKind : byte
@@ -565,7 +565,7 @@ internal sealed class BiomeBackground3D : IDisposable
     }
 
     // =========================================================================
-    // UNDERGROUND DIRECTION U1: Sculpted 3D Biome Relief Rock Wall
+    // UNDERGROUND: sculpted relief rock behind the glass
     // =========================================================================
 
     private static float ReliefDepth(BiomeKind kind, float x, float y, int side)
@@ -602,7 +602,6 @@ internal sealed class BiomeBackground3D : IDisposable
         ushort[] grid = mesh.Grid;
         var cells = mesh.Cells;
         int gridW = Renderer3D.GridWidth;
-        bool hasLights = mesh.HoldingLight || mesh.PlacedLights.Count > 0;
 
         bool IsSolidCell(int tx, int ty, int z)
         {
@@ -638,12 +637,12 @@ internal sealed class BiomeBackground3D : IDisposable
                 for (int tx = mesh.Core.Left; tx < mesh.Core.Right; tx += step)
                 {
                     int x1 = Math.Min(tx + step, mesh.Core.Right);
-                    bool anyOpen = false;
-                    for (int sy = y0; sy < y1 && !anyOpen; sy++)
-                        for (int sx = tx; sx < x1 && !anyOpen; sx++)
+                    int lightTx = -1, lightTy = 0; // an open cell in front, the one its light comes from
+                    for (int sy = y0; sy < y1 && lightTx < 0; sy++)
+                        for (int sx = tx; sx < x1 && lightTx < 0; sx++)
                             if (!IsSolidCell(sx, sy, edgeZ))
-                                anyOpen = true;
-                    if (!anyOpen)
+                                (lightTx, lightTy) = (sx, sy);
+                    if (lightTx < 0)
                         continue;
 
                     slice.Sample(tx + 1f, (y0 + y1) * 0.5f, out BiomeKind primary, out BiomeKind secondary,
@@ -679,12 +678,10 @@ internal sealed class BiomeBackground3D : IDisposable
                     Vector3 p11 = new(x1, -y1, z11);
                     Vector3 p01 = new(tx, -y1, z01);
 
-                    // Exact cave light from the tile beside the relief (no artificial glow floor or multiplier).
-                    int lightTx = Math.Clamp((tx + x1) / 2, mesh.Core.Left, mesh.Core.Right - 1);
-                    int lightTy = Math.Clamp((y0 + y1) / 2, mesh.Core.Top, mesh.Core.Bottom - 1);
                     int tileIdx = (lightTy - mesh.Padded.Y) * gridW + lightTx - mesh.Padded.X;
                     Color rawLight = mesh.TileLight[tileIdx];
                     Vector3 baseLight = rawLight.ToVector3();
+                    uint cell = VoxelLight3D.PackCell(lightTx - mesh.Core.Left, lightTy - mesh.Core.Top, edgeZ);
 
                     Vector3 tintA = ReliefRockTint(primary).ToVector3();
                     Vector3 tintB = ReliefRockTint(secondary).ToVector3();
@@ -692,7 +689,7 @@ internal sealed class BiomeBackground3D : IDisposable
 
                     // Subtle facet shading bounded strictly to <= 1.0 so unlit rock never glows.
                     Vector3 lightDir = Vector3.Normalize(new Vector3(0.28f, 0.62f, back ? -0.73f : 0.73f));
-                    Color ShadeTri(Vector3 a, Vector3 b, Vector3 c, float avgRecede)
+                    Vector3 ShadeTri(Vector3 a, Vector3 b, Vector3 c, float avgRecede)
                     {
                         Vector3 n = Vector3.Cross(b - a, c - a);
                         float len = n.Length();
@@ -704,14 +701,7 @@ internal sealed class BiomeBackground3D : IDisposable
                         float recedeFrac = Math.Clamp(avgRecede / maxProtrude, 0f, 1f);
                         float ao = 1f - 0.22f * recedeFrac;
                         float shade = (0.78f + 0.22f * ndl) * ao;
-                        Vector3 col = baseLight * rockTint * shade;
-                        Color baseCol = new(Math.Clamp(col.X, 0f, 1f), Math.Clamp(col.Y, 0f, 1f), Math.Clamp(col.Z, 0f, 1f));
-                        if (!hasLights)
-                            return baseCol;
-                        // Apply the exact same 3D held/placed torch lighting as adjacent blocks.
-                        Vector3 mid = (a + b + c) * (1f / 3f);
-                        return CaveLight3D.Warm(baseCol, mid.X, mid.Y, mid.Z,
-                            mesh.HoldingLight, mesh.LightOrigin, mesh.PlacedLights, in mesh.WarmParams);
+                        return rockTint * shade;
                     }
 
                     // World-locked UVs shifted gently by relief depth so facets avoid stretching.
@@ -722,18 +712,20 @@ internal sealed class BiomeBackground3D : IDisposable
                     Vector2 uv00 = Uv(tx, y0, r00), uv10 = Uv(x1, y0, r10);
                     Vector2 uv11 = Uv(x1, y1, r11), uv01 = Uv(tx, y1, r01);
 
-                    Color c1 = ShadeTri(p00, p10, p11, (r00 + r10 + r11) / 3f);
-                    Color c2 = ShadeTri(p00, p11, p01, (r00 + r11 + r01) / 3f);
+                    Vector3 c1 = ShadeTri(p00, p10, p11, (r00 + r10 + r11) / 3f);
+                    Vector3 c2 = ShadeTri(p00, p11, p01, (r00 + r11 + r01) / 3f);
 
-                    static void AddTri(List<VertexPositionColorTexture> dst, Vector3 a, Vector3 b, Vector3 c,
-                        Vector2 ua, Vector2 ub, Vector2 uc, Color col)
+                    void AddTri(Renderer3D.ChunkMesh.BucketData dst, Vector3 a, Vector3 b, Vector3 c,
+                        Vector2 ua, Vector2 ub, Vector2 uc, Vector3 tint, float opacity = 1f)
                     {
-                        dst.Add(new(a, col, ua));
-                        dst.Add(new(b, col, ub));
-                        dst.Add(new(c, col, uc));
+                        Color col = new Color(baseLight * tint) * opacity, scale = new Color(tint) * opacity;
+                        dst.Faces.Add(new(a, col, ua));
+                        dst.Faces.Add(new(b, col, ub));
+                        dst.Faces.Add(new(c, col, uc));
+                        dst.AddTriMeta(scale, scale, scale, cell);
                     }
 
-                    var bucketA = mesh.Bucket(baseLayer, (ushort)primary, texA);
+                    var bucketA = mesh.BucketInfo(baseLayer, (ushort)primary, texA);
                     if (back)
                     {
                         AddTri(bucketA, p00, p10, p11, uv00, uv10, uv11, c1);
@@ -752,55 +744,21 @@ internal sealed class BiomeBackground3D : IDisposable
                         float invWb = 16f / Math.Max(1, texB.Width);
                         float invHb = 16f / Math.Max(1, texB.Height);
                         Vector2 UvB(float vx, float vy, float vz) => new((vx + vz * 0.20f) * invWb, (vy + vz * 0.12f) * invHb);
-                        var bucketB = mesh.Bucket(blendLayer, (ushort)secondary, texB);
-                        Color b1 = c1 * secW;
-                        Color b2 = c2 * secW;
+                        var bucketB = mesh.BucketInfo(blendLayer, (ushort)secondary, texB);
                         if (back)
                         {
-                            AddTri(bucketB, p00 + nudge, p10 + nudge, p11 + nudge, UvB(tx, y0, r00), UvB(x1, y0, r10), UvB(x1, y1, r11), b1);
-                            AddTri(bucketB, p00 + nudge, p11 + nudge, p01 + nudge, UvB(tx, y0, r00), UvB(x1, y1, r11), UvB(tx, y1, r01), b2);
+                            AddTri(bucketB, p00 + nudge, p10 + nudge, p11 + nudge, UvB(tx, y0, r00), UvB(x1, y0, r10), UvB(x1, y1, r11), c1, secW);
+                            AddTri(bucketB, p00 + nudge, p11 + nudge, p01 + nudge, UvB(tx, y0, r00), UvB(x1, y1, r11), UvB(tx, y1, r01), c2, secW);
                         }
                         else
                         {
-                            AddTri(bucketB, p10 + nudge, p00 + nudge, p01 + nudge, UvB(x1, y0, r10), UvB(tx, y0, r00), UvB(tx, y1, r01), b1);
-                            AddTri(bucketB, p10 + nudge, p01 + nudge, p11 + nudge, UvB(x1, y0, r10), UvB(tx, y1, r01), UvB(x1, y1, r11), b2);
+                            AddTri(bucketB, p10 + nudge, p00 + nudge, p01 + nudge, UvB(x1, y0, r10), UvB(tx, y0, r00), UvB(tx, y1, r01), c1, secW);
+                            AddTri(bucketB, p10 + nudge, p01 + nudge, p11 + nudge, UvB(x1, y0, r10), UvB(tx, y1, r01), UvB(x1, y1, r11), c2, secW);
                         }
                     }
                 }
             }
         }
-    }
-
-    // =========================================================================
-    // UNDERGROUND DIRECTION U2: Biome-Tinted Atmospheric Haze & Spatial Veils
-    // =========================================================================
-
-    private Texture2D _mistTexture;
-    private VertexPositionColorTexture[] _scratch = new VertexPositionColorTexture[4096];
-
-    private void EnsureMistTexture(GraphicsDevice gd)
-    {
-        if (_mistTexture is { IsDisposed: false })
-            return;
-        const int sz = 64;
-        var px = new Color[sz * sz];
-        for (int y = 0; y < sz; y++)
-        {
-            float v = (y + 0.5f) / sz * 2f - 1f;
-            for (int x = 0; x < sz; x++)
-            {
-                float u = (x + 0.5f) / sz * 2f - 1f;
-                float r2 = u * u + v * v;
-                float soft = MathF.Max(0f, 1f - r2);
-                soft = soft * soft; // smooth Gaussian-like radial falloff, zero hard box edges
-                // Subtle wispy organic modulation
-                float wisp = 0.85f + 0.15f * MathF.Sin(u * 3.1f + v * 2.3f) * MathF.Cos(v * 2.7f - u * 1.9f);
-                byte a = (byte)Math.Clamp(soft * wisp * 255f, 0f, 255f);
-                px[y * sz + x] = new Color(a, a, a, a); // premultiplied white for AlphaBlend
-            }
-        }
-        _mistTexture = new Texture2D(gd, sz, sz);
-        _mistTexture.SetData(px);
     }
 
     // CaveLight3D.UndergroundFog owns fog distance (fogStart/fogEnd) and brightness.
@@ -826,346 +784,7 @@ internal sealed class BiomeBackground3D : IDisposable
             fogColor = tinted * (baseLum / tintedPeak);
     }
 
-    internal void DrawUndergroundHaze(GraphicsDevice gd, BasicEffect effect, Vector3 eye, int depth)
-    {
-        float mistScale = Math.Clamp(CaveLight3D.CaveBrightness * 1.4f, 0f, 1f);
-        if (mistScale <= 0.01f)
-            return;
-        EnsureMistTexture(gd);
-        int count = 0;
-        void AddQuad(Vector3 center, Vector3 right, Vector3 up, Color color)
-        {
-            if (count + 6 > _scratch.Length) Array.Resize(ref _scratch, _scratch.Length * 2);
-            Vector3 a = center - right + up, b = center + right + up;
-            Vector3 c = center + right - up, d = center - right - up;
-            _scratch[count++] = new(a, color, new(0f, 0f));
-            _scratch[count++] = new(b, color, new(1f, 0f));
-            _scratch[count++] = new(c, color, new(1f, 1f));
-            _scratch[count++] = new(a, color, new(0f, 0f));
-            _scratch[count++] = new(c, color, new(1f, 1f));
-            _scratch[count++] = new(d, color, new(0f, 1f));
-        }
-
-        int homeZ = depth / 2;
-        int minX = ((int)MathF.Floor(eye.X) - 64) / 16 * 16;
-        int maxX = ((int)MathF.Floor(eye.X) + 64) / 16 * 16;
-        int minY = ((int)MathF.Floor(-eye.Y) - 32) / 16 * 16;
-        int maxY = ((int)MathF.Floor(-eye.Y) + 32) / 16 * 16;
-
-        // 1) Depth mist veils along Z (softly enveloping distant cave walls and outer boundary).
-        Span<float> zPlanes = stackalloc float[] { 4f, homeZ - 28f, homeZ - 16f, homeZ + 16f, homeZ + 28f, depth - 4f };
-        for (int p = 0; p < zPlanes.Length; p++)
-        {
-            float pz = zPlanes[p];
-            if (pz <= 1f || pz >= depth - 1f) continue;
-            float zDist = MathF.Abs(pz - eye.Z);
-            if (zDist < 9f) continue;
-            float distFade = Math.Clamp((zDist - 9f) / 14f, 0f, 1f);
-            float baseAlpha = p is 0 or 5 ? 0.62f : p is 1 or 4 ? 0.36f : 0.22f;
-            float alpha = baseAlpha * distFade * mistScale;
-            for (int wx = minX; wx <= maxX; wx += 14)
-            {
-                for (int wy = minY; wy <= maxY; wy += 14)
-                {
-                    var sample = SampleUnderground(wx, wy);
-                    Color col = sample.HazeColor * alpha;
-                    AddQuad(new(wx, -wy, pz), Vector3.UnitX * 15f, Vector3.Up * 14f, col);
-                }
-            }
-        }
-
-        // 2) Cross-corridor spatial mist curtains along X so approaching biomes glow ahead down tunnels.
-        int startX = ((int)MathF.Floor(eye.X) - 60) / 18 * 18;
-        int endX = ((int)MathF.Floor(eye.X) + 60) / 18 * 18;
-        for (int wx = startX; wx <= endX; wx += 18)
-        {
-            float dx = MathF.Abs(wx - eye.X);
-            if (dx < 14f || dx > 56f) continue;
-            float fade = Math.Clamp((dx - 14f) / 14f, 0f, 1f) * Math.Clamp((58f - dx) / 16f, 0f, 1f);
-            for (int wy = minY; wy <= maxY; wy += 16)
-            {
-                var sample = SampleUnderground(wx, wy);
-                Color col = sample.HazeColor * (0.28f * fade * mistScale);
-                AddQuad(new(wx, -wy, homeZ), Vector3.UnitZ * (depth * 0.42f), Vector3.Up * 14f, col);
-            }
-        }
-
-        if (count == 0)
-            return;
-        var prevBlend = gd.BlendState;
-        var prevDepth = gd.DepthStencilState;
-        var prevRast = gd.RasterizerState;
-        var prevSamp = gd.SamplerStates[0];
-        var prevTex = effect.Texture;
-        bool prevFog = effect.FogEnabled;
-        try
-        {
-            gd.BlendState = BlendState.AlphaBlend;
-            gd.DepthStencilState = DepthStencilState.DepthRead;
-            gd.RasterizerState = RasterizerState.CullNone;
-            gd.SamplerStates[0] = SamplerState.LinearClamp;
-            effect.FogEnabled = false;
-            effect.Texture = _mistTexture;
-            foreach (var pass in effect.CurrentTechnique.Passes)
-            {
-                pass.Apply();
-                gd.DrawUserPrimitives(PrimitiveType.TriangleList, _scratch, 0, count / 3);
-            }
-        }
-        finally
-        {
-            gd.BlendState = prevBlend;
-            gd.DepthStencilState = prevDepth;
-            gd.RasterizerState = prevRast;
-            gd.SamplerStates[0] = prevSamp;
-            effect.Texture = prevTex;
-            effect.FogEnabled = prevFog;
-        }
-    }
-
-    // =========================================================================
-    // UNDERGROUND DIRECTION U3: Closer Multi-Layer Vanilla Cave Art Parallax
-    // =========================================================================
-
-    private readonly Dictionary<Texture2D, Texture2D> _archTextures = new();
-
-    // Builds an organic cavern-arch & stalactite framing texture (2x2 tiled source)
-    // so Layer 1 opens wide irregular rock arches into deeper parallax layers instead of a grid.
-    private Texture2D GetArchFrameTexture(GraphicsDevice gd, Texture2D source)
-    {
-        if (source == null || source.IsDisposed)
-            return null;
-        if (_archTextures.TryGetValue(source, out var cached) && cached is { IsDisposed: false })
-            return cached;
-        int sw = source.Width, sh = source.Height;
-        var pixels = new Color[sw * sh];
-        source.GetData(pixels);
-        int w = sw * 2, h = sh * 2;
-        var arch = new Color[w * h];
-        for (int y = 0; y < h; y++)
-        {
-            float ny = y / (float)h;
-            for (int x = 0; x < w; x++)
-            {
-                float nx = x / (float)w;
-                // Wide irregular cavern archway opening with organic rocky rim and stalactite teeth:
-                // periodic in [0..1) so PointWrap tiles seamlessly without a square waffle pattern.
-                float ax = MathF.Cos(nx * MathF.Tau);
-                float ax2 = MathF.Sin(nx * MathF.Tau * 2f + 0.9f);
-                float ax3 = MathF.Cos(nx * MathF.Tau * 3f - 1.4f);
-                float ay = MathF.Cos(ny * MathF.Tau);
-                float ay2 = MathF.Sin(ny * MathF.Tau * 2f + 0.5f);
-                // Arch opening centered around ny ~ 0.5, rock roof overhangs near ny ~ 0/1,
-                // staggered rock pillars at ax ~ 1 with jagged rocky edges.
-                float pillar = ax * 0.48f + ax2 * 0.24f + ax3 * 0.14f;
-                float roof = ay * 0.46f + ay2 * 0.16f + MathF.Sin(nx * MathF.Tau * 7f + ny * 4f) * 0.12f;
-                float jag = MathF.Sin(nx * MathF.Tau * 11f - ny * MathF.Tau * 5f) * 0.08f
-                    + MathF.Cos(nx * MathF.Tau * 5f + ny * MathF.Tau * 9f) * 0.07f;
-                float rock = MathF.Max(pillar, roof) + jag;
-                if (rock > 0.16f)
-                {
-                    Color c = pixels[(y % sh) * sw + (x % sw)];
-                    float edge = Math.Clamp((rock - 0.16f) / 0.22f, 0f, 1f);
-                    float shade = 0.55f + 0.45f * edge;
-                    arch[y * w + x] = new Color((byte)(c.R * shade), (byte)(c.G * shade), (byte)(c.B * shade), (byte)255);
-                }
-                else
-                {
-                    arch[y * w + x] = Color.Transparent;
-                }
-            }
-        }
-        var tex = new Texture2D(gd, w, h);
-        tex.SetData(arch);
-        _archTextures[source] = tex;
-        return tex;
-    }
-
-    private readonly Dictionary<(Texture2D Tex, bool Cutout, bool Blend), List<VertexPositionColorTexture>> _u3Batches = new();
-
-    internal void DrawUndergroundParallax(GraphicsDevice gd, BasicEffect effect, AlphaTestEffect alphaEffect,
-        Vector3 eye, int depth, bool diorama, float fogStart, float fogEnd, Vector3 fogColor)
-    {
-        foreach (var list in _u3Batches.Values)
-            list.Clear();
-
-        void AddBatchQuad(Texture2D tex, bool cutout, bool blend,
-            Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3,
-            Vector2 uv0, Vector2 uv1, Vector2 uv2, Vector2 uv3, Color col)
-        {
-            var key = (tex, cutout, blend);
-            if (!_u3Batches.TryGetValue(key, out var list))
-                _u3Batches[key] = list = new List<VertexPositionColorTexture>(256);
-            list.Add(new(p0, col, uv0));
-            list.Add(new(p1, col, uv1));
-            list.Add(new(p2, col, uv2));
-            list.Add(new(p0, col, uv0));
-            list.Add(new(p2, col, uv2));
-            list.Add(new(p3, col, uv3));
-        }
-
-        int surfaceY = (int)Main.worldSurface;
-        int minX = ((int)MathF.Floor(eye.X) - 72) / 8 * 8;
-        int maxX = ((int)MathF.Floor(eye.X) + 72) / 8 * 8;
-        int minY = Math.Max(surfaceY, ((int)MathF.Floor(-eye.Y) - 40) / 8 * 8);
-        int maxY = ((int)MathF.Floor(-eye.Y) + 40) / 8 * 8;
-
-        // Three receding parallax layers behind each open side:
-        // L0: near vanilla rock-arch cutout (closer than glass, stays behind open camera span)
-        // L1: mid vanilla biome art (1.28x scale, parallax shift)
-        // L2: deep recessed biome art (1.8x scale, stronger parallax & biome tint)
-        for (int side = 0; side < (diorama ? 1 : 2); side++)
-        {
-            bool back = side == 0;
-            // Push near arch layer closer to the cave, but keep >= 12 tiles from camera eye.
-            float zNear = back ? MathF.Max(depth - 7f, eye.Z + 12f) : MathF.Min(7f, eye.Z - 12f);
-            float zMid = back ? MathF.Max(depth + 2f, zNear + 8f) : MathF.Min(-2f, zNear - 8f);
-            float zFar = back ? zMid + 14f : zMid - 14f;
-
-            // Value separation: darkest shadowed foreground arch frame, readable mid biome art,
-            // deep misty recess behind it so parallax layers read as receding cavern chambers.
-            Span<(float Z, float Scale, float Parallax, float Bright, float TintMix, bool Cutout)> planes = stackalloc[]
-            {
-                (zFar,  1.95f, 0.30f, 0.52f, 0.46f, false),
-                (zMid,  1.35f, 0.15f, 0.72f, 0.18f, false),
-                (zNear, 1.35f, 0.04f, 0.48f, 0.10f, true),
-            };
-
-            for (int p = 0; p < planes.Length; p++)
-            {
-                var pl = planes[p];
-                for (int wy = minY; wy < maxY; wy += 8)
-                {
-                    int wy1 = wy + 8;
-                    for (int wx = minX; wx < maxX; wx += 8)
-                    {
-                        int wx1 = wx + 8;
-                        var sample = SampleUnderground(wx + 4f, wy + 4f);
-                        Texture2D rawA = LoadBg(UndergroundTextureId(sample.Primary));
-                        if (rawA == null) continue;
-                        Texture2D texA = pl.Cutout ? GetArchFrameTexture(gd, rawA) : rawA;
-                        if (texA == null) continue;
-
-                        Vector3 baseCol = Vector3.Lerp(new Vector3(pl.Bright), sample.HazeColor.ToVector3() * 1.45f, pl.TintMix);
-                        Color colA = new(Math.Clamp(baseCol.X, 0f, 1f), Math.Clamp(baseCol.Y, 0f, 1f), Math.Clamp(baseCol.Z, 0f, 1f));
-
-                        float pxOff = (eye.X - (wx + 4f)) * pl.Parallax;
-                        float pyOff = (-eye.Y - (wy + 4f)) * pl.Parallax * 0.7f;
-                        float uScale = 16f / (texA.Width * pl.Scale);
-                        float vScale = 16f / (texA.Height * pl.Scale);
-                        float u0 = (wx + pxOff) * uScale, u1 = (wx1 + pxOff) * uScale;
-                        float v0 = (wy + pyOff) * vScale, v1 = (wy1 + pyOff) * vScale;
-
-                        Vector3 a = new(wx, -wy, pl.Z), b = new(wx1, -wy, pl.Z);
-                        Vector3 c = new(wx1, -wy1, pl.Z), d = new(wx, -wy1, pl.Z);
-                        AddBatchQuad(texA, pl.Cutout, false, a, b, c, d,
-                            new(u0, v0), new(u1, v0), new(u1, v1), new(u0, v1), colA);
-
-                        // Smooth spatial biome crossfade on non-cutout parallax layers.
-                        if (!pl.Cutout && sample.SecondaryWeight > 0.04f && sample.Secondary != sample.Primary)
-                        {
-                            Texture2D rawB = LoadBg(UndergroundTextureId(sample.Secondary));
-                            if (rawB != null && rawB != rawA)
-                            {
-                                float uScaleB = 16f / (rawB.Width * pl.Scale);
-                                float vScaleB = 16f / (rawB.Height * pl.Scale);
-                                float ub0 = (wx + pxOff) * uScaleB, ub1 = (wx1 + pxOff) * uScaleB;
-                                float vb0 = (wy + pyOff) * vScaleB, vb1 = (wy1 + pyOff) * vScaleB;
-                                Vector3 nudge = new(0f, 0f, back ? -0.05f : 0.05f);
-                                AddBatchQuad(rawB, false, true, a + nudge, b + nudge, c + nudge, d + nudge,
-                                    new(ub0, vb0), new(ub1, vb0), new(ub1, vb1), new(ub0, vb1), colA * sample.SecondaryWeight);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        var prevBlend = gd.BlendState;
-        var prevDepth = gd.DepthStencilState;
-        var prevRast = gd.RasterizerState;
-        var prevSamp = gd.SamplerStates[0];
-        bool prevFog = effect.FogEnabled;
-        float prevFs = effect.FogStart, prevFe = effect.FogEnd;
-        Vector3 prevFc = effect.FogColor;
-        var prevTex = effect.Texture;
-        try
-        {
-            gd.RasterizerState = RasterizerState.CullNone;
-            gd.SamplerStates[0] = SamplerState.PointWrap;
-            effect.FogEnabled = true;
-            effect.FogStart = fogStart;
-            effect.FogEnd = fogEnd;
-            effect.FogColor = fogColor;
-
-            // Pass 1: Opaque far & mid layers (back-to-front depth tested against cave geometry).
-            gd.BlendState = BlendState.Opaque;
-            gd.DepthStencilState = DepthStencilState.Default;
-            foreach (var ((tex, cutout, blend), list) in _u3Batches)
-            {
-                if (cutout || blend || list.Count == 0) continue;
-                CopyToScratch(list);
-                effect.Texture = tex;
-                foreach (var pass in effect.CurrentTechnique.Passes)
-                {
-                    pass.Apply();
-                    gd.DrawUserPrimitives(PrimitiveType.TriangleList, _scratch, 0, list.Count / 3);
-                }
-            }
-
-            // Pass 2: Smooth spatial biome crossfades on far & mid layers.
-            gd.BlendState = BlendState.AlphaBlend;
-            gd.DepthStencilState = DepthStencilState.DepthRead;
-            foreach (var ((tex, cutout, blend), list) in _u3Batches)
-            {
-                if (cutout || !blend || list.Count == 0) continue;
-                CopyToScratch(list);
-                effect.Texture = tex;
-                foreach (var pass in effect.CurrentTechnique.Passes)
-                {
-                    pass.Apply();
-                    gd.DrawUserPrimitives(PrimitiveType.TriangleList, _scratch, 0, list.Count / 3);
-                }
-            }
-
-            // Pass 3: Near cavern arch cutout frame (AlphaTestEffect).
-            if (alphaEffect != null)
-            {
-                gd.BlendState = BlendState.Opaque;
-                gd.DepthStencilState = DepthStencilState.Default;
-                alphaEffect.World = Matrix.Identity;
-                alphaEffect.View = effect.View;
-                alphaEffect.Projection = effect.Projection;
-                alphaEffect.FogEnabled = true;
-                alphaEffect.FogStart = fogStart;
-                alphaEffect.FogEnd = fogEnd;
-                alphaEffect.FogColor = fogColor;
-                foreach (var ((tex, cutout, blend), list) in _u3Batches)
-                {
-                    if (!cutout || list.Count == 0) continue;
-                    CopyToScratch(list);
-                    alphaEffect.Texture = tex;
-                    foreach (var pass in alphaEffect.CurrentTechnique.Passes)
-                    {
-                        pass.Apply();
-                        gd.DrawUserPrimitives(PrimitiveType.TriangleList, _scratch, 0, list.Count / 3);
-                    }
-                }
-            }
-        }
-        finally
-        {
-            gd.BlendState = prevBlend;
-            gd.DepthStencilState = prevDepth;
-            gd.RasterizerState = prevRast;
-            gd.SamplerStates[0] = prevSamp;
-            effect.FogEnabled = prevFog;
-            effect.FogStart = prevFs;
-            effect.FogEnd = prevFe;
-            effect.FogColor = prevFc;
-            effect.Texture = prevTex;
-        }
-    }
+    private VertexPositionColorTexture[] _scratch = new VertexPositionColorTexture[4096];
 
     private void CopyToScratch(List<VertexPositionColorTexture> list)
     {
@@ -1175,7 +794,7 @@ internal sealed class BiomeBackground3D : IDisposable
     }
 
     // =========================================================================
-    // SURFACE DIRECTIONS S1 & S2: Spatially Blended Horizon-Anchored Vanilla Art
+    // SURFACE: vanilla art on the horizon, blended across biomes
     // =========================================================================
 
     private readonly List<VertexPositionColorTexture>[] _surfKindBatches = InitKindBatches();
@@ -1237,7 +856,7 @@ internal sealed class BiomeBackground3D : IDisposable
     // Transitions biomes by sinking outgoing trees/mountains behind the hills while keeping them
     // solid opaque — zero ghost transparency and zero vertical sky cutoff edges.
     internal void DrawSurfaceAnchoredLayers(GraphicsDevice gd, BasicEffect effect, Texture2D white,
-        Vector3 eye, float playerX, int depth, Color skyTint, Color haze, bool withRidges)
+        Vector3 eye, float playerX, int depth, Color skyTint, Color haze)
     {
         // Keep warm sunset orange, Blood Moon crimson, rain overcast, and night indigo intact
         // instead of washing colored skies back to pure white.
@@ -1245,18 +864,9 @@ internal sealed class BiomeBackground3D : IDisposable
         float whiteMix = Main.dayTime ? 0.44f * Weather3D.Clearness * (1f - 0.85f * warmth) : 0f;
         Color mountainTint = Color.Lerp(skyTint, Color.White, whiteMix);
 
-        if (withRidges)
-        {
-            DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 0, 270f, 520f, 205f, 0.30f, 0.05f, mountainTint, haze, true, 0f);
-            DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 1, 195f, 440f, 145f, 0.16f, 0.10f, mountainTint, haze, false, 2f);
-            DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 2, 132f, 365f, 96f, 0.06f, 0.16f, mountainTint, haze, false, 6f);
-        }
-        else
-        {
-            DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 0, 248f, 500f, 196f, 0.30f, 0.05f, mountainTint, haze, true, 0f);
-            DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 1, 162f, 415f, 130f, 0.16f, 0.11f, mountainTint, haze, false, 0f);
-            DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 2, 92f, 330f, 84f, 0.06f, 0.17f, mountainTint, haze, false, 0f);
-        }
+        DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 0, 270f, 520f, 205f, 0.30f, 0.05f, mountainTint, haze, true, 0f);
+        DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 1, 195f, 440f, 145f, 0.16f, 0.10f, mountainTint, haze, false, 2f);
+        DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 2, 132f, 365f, 96f, 0.06f, 0.16f, mountainTint, haze, false, 6f);
     }
 
     private void DrawBiomeLayer(GraphicsDevice gd, BasicEffect effect, Texture2D white,
@@ -1425,7 +1035,7 @@ internal sealed class BiomeBackground3D : IDisposable
     }
 
     // =========================================================================
-    // SURFACE DIRECTION S2: Cached 3D Biome Foothill & Mountain Ridges
+    // SURFACE: cached 3D foothills and ridges
     // =========================================================================
 
     private VertexPositionColorTexture[] _ridgeVerts = Array.Empty<VertexPositionColorTexture>();
@@ -1587,11 +1197,6 @@ internal sealed class BiomeBackground3D : IDisposable
 
     public void Dispose()
     {
-        _mistTexture?.Dispose();
-        _mistTexture = null;
-        foreach (var tex in _archTextures.Values)
-            tex?.Dispose();
-        _archTextures.Clear();
         _ridgeValid = false;
     }
 }

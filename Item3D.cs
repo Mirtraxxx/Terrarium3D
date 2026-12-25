@@ -46,6 +46,19 @@ public static class Item3D
         return item != null ? World3D.HomeZAt(item.Center) : World3D.HomeZ + 0.5f;
     }
 
+    internal static void NudgeZ(int slot, float targetZ, float frac)
+    {
+        if (slot < 0 || slot >= _tracked.Length)
+            return;
+        if (!_tracked[slot])
+        {
+            Item it = Main.item[slot];
+            _z[slot] = it != null ? World3D.HomeZAt(it.Center) : World3D.HomeZ + 0.5f;
+            _tracked[slot] = true;
+        }
+        _z[slot] += (Math.Clamp(targetZ, 0.5f, World3D.Depth - 0.5f) - _z[slot]) * Math.Clamp(frac, 0f, 1f);
+    }
+
     public static void Update(float dt, Player3D player)
     {
         _time += dt;
@@ -100,7 +113,8 @@ public static class Item3D
             {
                 float dx = ix - player.Position.X;
                 float dy = iy - player.Position.Y;
-                if (dx * dx + dy * dy <= 20.25f) // within ~4.5 tiles: magnet / close pickup
+                float dz = _z[i] - player.Position.Z;
+                if (dx * dx + dy * dy + dz * dz <= 20.25f) // within ~4.5 tiles in 3D: close pickup
                 {
                     float t = Math.Min(1f, dt * 8f);
                     _z[i] += (Math.Clamp(player.Position.Z, 0.5f, World3D.Depth - 0.5f) - _z[i]) * t;

@@ -60,11 +60,11 @@ public class TerrariumConfig : ModConfig
     [DefaultValue(GrassStyle.Skin)]
     public GrassStyle GrassStyle { get; set; } = GrassStyle.Skin;
 
+    [DefaultValue(WebStyle.Tuft)]
+    public WebStyle WebStyle { get; set; } = WebStyle.Tuft;
+
     [DefaultValue(CaveWidth.Larga)]
     public CaveWidth CaveWidth { get; set; } = CaveWidth.Larga;
-
-    [DefaultValue(LandShape.Round)]
-    public LandShape LandShape { get; set; } = LandShape.Round;
 
     [DefaultValue(CaveLight3D.DefaultTorchStrength)]
     [Range(CaveLight3D.OldTorchStrength, CaveLight3D.MaxTorchStrength)]
@@ -76,9 +76,13 @@ public class TerrariumConfig : ModConfig
     [Increment(0.1f)]
     public float CaveBrightness { get; set; } = CaveLight3D.DefaultCaveBrightness;
 
+    [DefaultValue(LandShape.Round)]
+    public LandShape LandShape { get; set; } = LandShape.Round;
+
     public override void OnChanged()
     {
         CaveDepth3D.SetWidth(CaveWidth);
+        CaveLight3D.Apply(TorchStrength, CaveBrightness);
         Relief3D.SetShape(LandShape);
         CaveLight3D.Apply(TorchStrength, CaveBrightness);
     }

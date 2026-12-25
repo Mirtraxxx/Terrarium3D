@@ -5,23 +5,27 @@ public enum BackgroundStyle
     CloseDiorama = 0,
     CurvedHorizonMist = 1,
     ElevatedClassicParallax = 2,
-    HorizonAnchoredLayers = 3,
-    TerracedBiomeRidges = 4
+    TerracedBiomeRidges = 3
 }
 
 // Underground biome backdrop style. Today keeps the flat picture on the outer glass.
 public enum UndergroundBackgroundStyle : byte
 {
     Today = 0,
-    ReliefRock = 1,
-    BiomeHaze = 2,
-    ParallaxLayers = 3
+    ReliefRock = 1
 }
 
 public enum WeaponVfxStyle
 {
     TerrariaOriginal3D = 0,
     AstraCreative3D = 1
+}
+
+// Tuft: the game's own web picture. Round: webs spun like real ones.
+public enum WebStyle : byte
+{
+    Tuft = 0,
+    Round = 1
 }
 
 // Skin: every face is grass, with a ragged dirt edge against other blocks.

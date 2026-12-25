@@ -268,10 +268,11 @@ internal static class DaylightChecks
             RendererChecks.Settle(renderer, view);
 
             // At Old dark with no torch: blocks, hands, entities, and water all stay dark (nothing glows!).
+            int home = World3D.Home(1045, 154);
             Color oldBlock = Brightest(renderer, 1045, 155.5f, 1, 1, Layer.Opaque);
-            var player = new Player3D { Position = new Vector3(1045.5f, -154f, World3D.HomeZ + 0.5f) };
+            var player = new Player3D { Position = new Vector3(1045.5f, -154f, home + 0.5f) };
             Color oldHand = renderer.SampleHandLight(player);
-            Color oldMob = Sprite(renderer, 1045, 154, World3D.HomeZ + 0.5f);
+            Color oldMob = Sprite(renderer, 1045, 154, home + 0.5f);
             Color oldWaterLight = World3D.GetTileLight(1044, 155, CaveLight3D.OldBlockFloor, underground: true);
             Assert(oldBlock.R <= 10 && oldHand.R <= 10 && oldMob.R <= 10 && oldWaterLight.R <= 10,
                 $"something glows in old dark cave: block {oldBlock}, hand {oldHand}, mob {oldMob}, water {oldWaterLight}");
@@ -285,7 +286,7 @@ internal static class DaylightChecks
             Color defWall = Brightest(renderer, 1045, 148, 1, 1, Layer.WallBack, Layer.WallFront);
             Color defProp = Brightest(renderer, 1040, 155, 1, 1, Layer.Prop);
             Color defHand = renderer.SampleHandLight(player);
-            Color defMob = Sprite(renderer, 1045, 154, World3D.HomeZ + 0.5f);
+            Color defMob = Sprite(renderer, 1045, 154, home + 0.5f);
             Color defWater = World3D.GetTileLight(1044, 155, CaveLight3D.OldBlockFloor, underground: true);
             Assert(defBlock.B > oldBlock.B + 25, $"live setting change did not relight blocks: {oldBlock} -> {defBlock}");
             Assert(Math.Abs(defBlock.B - defHand.B) <= 5 && Math.Abs(defBlock.B - defMob.B) <= 5
@@ -294,7 +295,7 @@ internal static class DaylightChecks
             Assert(defWall.B > 25 && defWall.B < defBlock.B, $"wall should sit slightly recessed behind block: wall {defWall}, block {defBlock}");
 
             // Place a 3D torch off HomeZ inside the room and verify reach in X, Y, Z AND agreement of mob/hand/water/blocks!
-            int tz = World3D.HomeZ + 3;
+            int tz = home + 3;
             Assert(World3D.PlaceProp(1045, 155, tz, TileID.Torches), "failed to place 3D torch");
             RendererChecks.Settle(renderer, view);
 
@@ -326,13 +327,118 @@ internal static class DaylightChecks
 
             // Remove the placed torch, then verify a held torch lights chunks and cleans up completely when put away!
             Assert(World3D.MineOverrideProp(1045, 155, tz), "failed to remove 3D torch");
-            var heldView = new Renderer3D.ChunkView(1032, 148, new Vector3(1032.5f, -148f, World3D.HomeZ + 0.5f), true, true, null);
+            int heldHome = World3D.Home(1032, 148);
+            var heldView = new Renderer3D.ChunkView(1032, 148, new Vector3(1032.5f, -148f, heldHome + 0.5f), true, true, null);
             RendererChecks.Settle(renderer, heldView);
             Color withHeld = Brightest(renderer, 1032, 155.5f, 1, 1, Layer.Opaque);
             RendererChecks.Settle(renderer, heldView with { HoldingLight = false });
             Color withoutHeld = Brightest(renderer, 1032, 155.5f, 1, 1, Layer.Opaque);
             Assert(withHeld.R > withoutHeld.R + 80 && Math.Abs(withoutHeld.B - defBlock.B) <= 2,
                 $"held torch did not light and clear cleanly: on {withHeld}, off {withoutHeld}, ambient {defBlock}");
+
+            // 5. 3D light stops at solid 2-tile walls in X, Y, and Z (both placed and held) while keeping open-hall reach.
+            // Build two separate chambers in X (wall at x=1050..1051), a lower chamber in Y (floor at y=156..157),
+            // and a separate pocket in Z (2-tile Z wall carved via overrides).
+            mockLight = Color.Black;
+            Flat();
+            // Left open hall: x=1025..1049, y=144..155 (25 tiles wide)
+            Air(1025, 144, 1049, 155, WallID.Wood);
+            // Solid 2-tile dividing wall at x=1050..1051 (left solid across all Z)
+            Stone(1050, 142, 1051, 158);
+            // Right dark neighbor cave: x=1052..1064, y=144..155
+            Air(1052, 144, 1064, 155, WallID.Wood);
+            // Solid 2-tile floor separating lower dark cave in Y: y=156..157 solid, y=158..164 dark air
+            Stone(1025, 156, 1064, 157);
+            Air(1025, 158, 1064, 164, WallID.Wood);
+            Stone(1025, 165, 1064, 168);
+            World3D.Reset();
+            int wallHome = World3D.Home(1048, 150);
+            // Seal the 2-tile dividing wall in X and 2-tile floor in Y across all Z,
+            // and carve a separate dark pocket behind a 2-tile Z-wall at z = wallHome + 6..9 (solid at wallHome + 4..5).
+            for (int ty = 144; ty <= 155; ty++)
+                for (int tx = 1046; tx <= 1049; tx++)
+                    for (int z = wallHome + 4; z <= wallHome + 5; z++)
+                        World3D.PlaceBlock(tx, ty, z, TileID.Stone);
+            for (int ty = 147; ty <= 154; ty++)
+                for (int tx = 1046; tx <= 1049; tx++)
+                    for (int z = wallHome + 6; z <= wallHome + 9; z++)
+                        World3D.MineBlock(tx, ty, z);
+            // Ensure the Z-pocket is completely walled off from x=1045 too.
+            for (int ty = 144; ty <= 155; ty++)
+                for (int z = wallHome + 4; z <= wallHome + 10; z++)
+                    World3D.PlaceBlock(1045, ty, z, TileID.Stone);
+            // Place a placed torch in the left hall, 2 tiles from the X dividing wall, 1 tile above floor, at wallHome.
+            Assert(World3D.PlaceProp(1048, 154, wallHome, TileID.Torches), "failed to place occlusion test torch");
+            CaveLight3D.SetOverride(CaveLight3D.DefaultTorchStrength, CaveLight3D.DefaultCaveBrightness);
+            using var occRenderer = RendererChecks.NewRenderer();
+            var occView = RendererChecks.View(1050, 150, underground: true);
+            RendererChecks.Settle(occRenderer, occView);
+
+            // (a) Open-hall reach kept: 16 tiles away in the SAME left hall (x=1032) is clearly warmed!
+            Color hallFar = Brightest(occRenderer, 1032, 155.5f, 1, 1, Layer.Opaque);
+            Assert(hallFar.R > defBlock.R + 40,
+                $"open-hall reach lost with occlusion: 16 tiles away {hallFar}, ambient {defBlock}");
+            // (b) Torch-facing west side of the dividing wall (x=1050.0) is brightly lit;
+            //     dark-cave-facing east side (x=1052.0) stays at ambient!
+            Color wallLitSide = Brightest(occRenderer, 1049, 153, 2, 1, Layer.Opaque);
+            Color wallDarkSide = Brightest(occRenderer, 1051, 153, 2, 1, Layer.Opaque);
+            Assert(wallLitSide.R > 160, $"dividing wall torch-facing side stayed dark: {wallLitSide}");
+            Assert(wallDarkSide.R <= defBlock.R + 3, $"dividing wall dark-cave side leaked light: {wallDarkSide}, ambient {defBlock}");
+            // (c) X-occlusion: neighbor cave right behind the 2-tile wall (x=1054, only 6 tiles from torch!) stays at ambient!
+            Color neighborXBlock = Brightest(occRenderer, 1054, 155.5f, 1, 1, Layer.Opaque);
+            Color neighborXMob = Sprite(occRenderer, 1054, 154, wallHome + 0.5f);
+            Color neighborXHand = occRenderer.SampleHandLight(new Player3D { Position = new Vector3(1054.5f, -154f, wallHome + 0.5f) });
+            Color neighborXWater = CaveLight3D.WarmLive(World3D.GetTileLight(1054, 154, CaveLight3D.OldBlockFloor, underground: true),
+                1054.5f, -154.5f, wallHome + 0.5f);
+            Assert(Math.Abs(neighborXBlock.R - defBlock.R) <= 3 && Math.Abs(neighborXMob.R - defBlock.R) <= 3
+                && Math.Abs(neighborXHand.R - defBlock.R) <= 3 && Math.Abs(neighborXWater.R - defBlock.R) <= 3,
+                $"placed torch leaked through 2-tile X wall: block {neighborXBlock}, mob {neighborXMob}, hand {neighborXHand}, water {neighborXWater}, ambient {defBlock}");
+            // (d) Y-occlusion: lower cave behind the 2-tile floor (y=160, 6 tiles below torch!) stays at ambient!
+            Color neighborYMob = Sprite(occRenderer, 1048, 160, wallHome + 0.5f);
+            Color neighborYFloor = Brightest(occRenderer, 1048, 164.5f, 1, 1, Layer.Opaque);
+            Assert(Math.Abs(neighborYMob.R - defBlock.R) <= 3 && Math.Abs(neighborYFloor.R - defBlock.R) <= 3,
+                $"placed torch leaked through 2-tile Y floor: mob {neighborYMob}, floor {neighborYFloor}, ambient {defBlock}");
+            // (e) Z-occlusion: pocket behind the 2-tile Z wall (z = wallHome + 7, 7 tiles away!) stays at ambient!
+            Color neighborZMob = Sprite(occRenderer, 1048, 152, wallHome + 7.5f);
+            Assert(Math.Abs(neighborZMob.R - defBlock.R) <= 3,
+                $"placed torch leaked through 2-tile Z wall: mob {neighborZMob}, ambient {defBlock}");
+
+            // (f) Held torch behind the same 2-tile X wall: lights left hall, leaks 0% into right neighbor cave!
+            Assert(World3D.MineOverrideProp(1048, 154, wallHome), "failed to remove occlusion test torch");
+            var occHeldView = new Renderer3D.ChunkView(1050, 150, new Vector3(1048.5f, -153.5f, wallHome + 0.5f), true, true, null);
+            RendererChecks.Settle(occRenderer, occHeldView);
+            Color heldHallFar = Brightest(occRenderer, 1034, 155.5f, 1, 1, Layer.Opaque);
+            Color heldNeighborXBlock = Brightest(occRenderer, 1054, 155.5f, 1, 1, Layer.Opaque);
+            Color heldNeighborXMob = Sprite(occRenderer, 1054, 154, wallHome + 0.5f);
+            Color heldNeighborZMob = Sprite(occRenderer, 1048, 152, wallHome + 7.5f);
+            Assert(heldHallFar.R > defBlock.R + 50, $"held torch open-hall reach lost: {heldHallFar}, ambient {defBlock}");
+            Assert(Math.Abs(heldNeighborXBlock.R - defBlock.R) <= 3 && Math.Abs(heldNeighborXMob.R - defBlock.R) <= 3
+                && Math.Abs(heldNeighborZMob.R - defBlock.R) <= 3,
+                $"held torch leaked through 2-tile wall: blockX {heldNeighborXBlock}, mobX {heldNeighborXMob}, mobZ {heldNeighborZMob}, ambient {defBlock}");
+
+            // 6. GrassStyle.Wild (top + blades) takes cave ambient and occluded 3D torchlight properly.
+            mockLight = Color.Black;
+            Flat();
+            Air(1030, 146, 1050, 155, WallID.Wood);
+            Stone(1030, 156, 1050, 156, TileID.Grass);
+            Stone(1030, 157, 1050, 160);
+            World3D.Reset();
+            using var wildRenderer = RendererChecks.NewRenderer();
+            wildRenderer.WantedGrass = () => GrassStyle.Wild;
+            int wildHome = World3D.Home(1040, 155);
+            var wildView = new Renderer3D.ChunkView(1040, 152, new Vector3(1040.5f, -154f, wildHome + 0.5f), false, true, null);
+            RendererChecks.Settle(wildRenderer, wildView);
+            Color wildAmbient = Brightest(wildRenderer, 1040, 155.8f, 1, 1, Layer.GrassTop);
+            RendererChecks.Settle(wildRenderer, wildView with { HoldingLight = true });
+            Color wildHeld = Brightest(wildRenderer, 1040, 155.8f, 1, 1, Layer.GrassTop);
+            Assert(wildAmbient.B >= 30 && wildHeld.R > wildAmbient.R + 100,
+                $"GrassStyle.Wild did not take cave ambient + held torchlight: ambient {wildAmbient}, held {wildHeld}");
+            // Placed torch also lights GrassStyle.Wild!
+            Assert(World3D.PlaceProp(1040, 155, wildHome, TileID.Torches), "failed to place wild grass torch");
+            RendererChecks.Settle(wildRenderer, wildView with { HoldingLight = false });
+            Color wildPlaced = Brightest(wildRenderer, 1040, 155.8f, 1, 1, Layer.GrassTop);
+            Assert(wildPlaced.R > wildAmbient.R + 100,
+                $"GrassStyle.Wild did not take placed torchlight: ambient {wildAmbient}, placed {wildPlaced}");
         }
         finally
         {

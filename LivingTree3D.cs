@@ -755,36 +755,51 @@ public sealed partial class Renderer3D
     }
 
     private static Color TreeVoxel(ChunkMesh mesh, Color lit, ushort type, int tx, int ty, int z,
-        byte[] occ, int i, int stepX, int stepY)
+        byte[] occ, int i, int stepX, int stepY, VoxelLight3D.LightField placedField, out float treeScale)
     {
         bool leaf = type is TileID.LeafBlock or TileID.LivingMahoganyLeaves;
         bool wood = type is TileID.LivingWood or TileID.LivingMahogany;
         float cover = LivingTree3D.Cover(mesh.Trees, tx, ty, z, out int under, out bool open);
         if (!leaf && !(wood && open))
-            return cover > 0 ? new Color(lit.ToVector3() * (1f - 0.42f * cover)) : lit; // the shade under the crown
+        {
+            treeScale = cover > 0 ? 1f - 0.42f * cover : 1f;
+            return cover > 0 ? new Color(lit.ToVector3() * treeScale) : lit; // the shade under the crown
+        }
 
+        treeScale = 1f;
         float shade = leaf ? MathHelper.Lerp(1f, 0.5f, Math.Clamp(under / 18f, 0f, 1f))
                 * (0.86f + TreeHash(tx / 3, ty / 3, z / 3, 1) % 29 * 0.01f)
             : 1f - 0.3f * cover;
-        Color light = Warm(new Color(mesh.Daylight.ToVector3() * shade), tx, ty, z + 0.5f,
-            mesh.HoldingLight, mesh.LightOrigin, mesh.PlacedLights, in mesh.WarmParams);
+        Color baseLight = new Color(mesh.Daylight.ToVector3() * shade);
+        float w = placedField != null ? placedField.SampleWeightOrAdjacent(tx, ty, z) : 0f;
+        Color light = w > 0f ? placedField.ApplyTo(baseLight, w) : baseLight;
         if (!leaf)
             return light;
 
         bool jungle = type == TileID.LivingMahoganyLeaves;
-        Span<(int Occluder, Vector3 Normal, int Chance)> faces = stackalloc (int, Vector3, int)[]
+        Span<(int Occluder, Vector3 Normal, int Chance, int Nx, int Ny, int Nz)> faces = stackalloc (int, Vector3, int, int, int, int)[]
         {
-            (i - stepY, Vector3.Up, 26), (i + stepY, Vector3.Down, 7), (i - 1, Vector3.Forward, 17),
-            (i + 1, Vector3.Backward, 17), (i - stepX, Vector3.Left, 20), (i + stepX, Vector3.Right, 20),
+            (i - stepY, Vector3.Up, 26, 0, -1, 0), (i + stepY, Vector3.Down, 7, 0, 1, 0), (i - 1, Vector3.Forward, 17, 0, 0, -1),
+            (i + 1, Vector3.Backward, 17, 0, 0, 1), (i - stepX, Vector3.Left, 20, -1, 0, 0), (i + stepX, Vector3.Right, 20, 1, 0, 0),
         };
         Vector3 centre = new(tx + 0.5f, -ty - 0.5f, z + 0.5f);
         Texture2D tufts = jungle ? mesh.JungleTufts : mesh.Tufts;
-        for (int face = 0; face < faces.Length; face++)
+        if (tufts != null)
         {
-            uint h = TreeHash(tx, ty, z, face + 2);
-            if (tufts != null && occ[faces[face].Occluder] == 0 && h % 100 < faces[face].Chance)
-                EmitTuft(mesh.Bucket(Layer.TreeTop, type, tufts, 3000), tufts, centre, faces[face].Normal, h >> 8,
-                    new Color(light.ToVector3() * new Vector3(0.74f, 0.8f, 0.78f)), mesh.Depth);
+            var tuftBucket = mesh.BucketInfo(Layer.TreeTop, type, tufts, 3000);
+            Color tuftScale = new(0.74f, 0.8f, 0.78f);
+            for (int face = 0; face < faces.Length; face++)
+            {
+                uint h = TreeHash(tx, ty, z, face + 2);
+                if (occ[faces[face].Occluder] == 0 && h % 100 < faces[face].Chance)
+                {
+                    int start = tuftBucket.Faces.Count;
+                    EmitTuft(tuftBucket.Faces, tufts, centre, faces[face].Normal, h >> 8,
+                        new Color(light.ToVector3() * new Vector3(0.74f, 0.8f, 0.78f)), mesh.Depth);
+                    tuftBucket.TagUniform(start, tuftScale, VoxelLight3D.PackCell(
+                        tx + faces[face].Nx - mesh.Core.Left, ty + faces[face].Ny - mesh.Core.Top, z + faces[face].Nz));
+                }
+            }
         }
         Texture2D vine = jungle ? mesh.JungleVines : mesh.Vines;
         uint v = TreeHash(tx, ty, z, 9);
@@ -792,7 +807,7 @@ public sealed partial class Renderer3D
         if (vine != null && occ[i + stepY] == 0 && z != mesh.Depth / 2 && v % 100 < 5)
         {
             int length = 2 + (int)((v >> 8) % 6 * ((v >> 16) % 5) / 2); // mostly short, a few long
-            var bucket = mesh.Bucket(Layer.TreeTop, type, vine, 3001);
+            var vineBucket = mesh.BucketInfo(Layer.TreeTop, type, vine, 3001);
             for (int k = 1; k <= length; k++)
             {
                 if (ty + k < mesh.Padded.Bottom && occ[i + k * stepY] != 0)
@@ -802,8 +817,10 @@ public sealed partial class Renderer3D
                     : new Rectangle(18 * (int)(piece % 9), 18, 16, 16);
                 if (!Fits(vine, frame))
                     break;
-                EmitCrossedSprite(bucket, centre.X, -(ty + k) - 1, centre.Z, 1f, 1f, 2, MathHelper.PiOver4,
+                int start = vineBucket.Faces.Count;
+                EmitCrossedSprite(vineBucket.Faces, centre.X, -(ty + k) - 1, centre.Z, 1f, 1f, 2, MathHelper.PiOver4,
                     FrameUv(vine, frame), light);
+                vineBucket.TagUniform(start, Color.White, VoxelLight3D.PackCell(tx - mesh.Core.Left, ty + k - mesh.Core.Top, z));
             }
         }
         return light;

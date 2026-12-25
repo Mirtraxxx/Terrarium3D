@@ -154,8 +154,8 @@ Configs: {
 		}
 
 		AllowSprint: {
-			Label: Allow Sprint
-			Tooltip: ""
+			Label: Always run
+			Tooltip: Off, you walk.
 		}
 
 		BackgroundMode: {
@@ -178,16 +178,6 @@ Configs: {
 			Tooltip: How far big caverns open into the depth. Changes right away; anything you built stays where it is.
 		}
 
-		LandShape: {
-			Label: Hills and Holes
-			Tooltip: Round slopes hills down on every side, makes surface holes, cave mouths and lakes round, and spreads them over the whole depth. Centered keeps them all in the middle. Stretched runs them straight from edge to edge, as before. Changes right away; things you built away from the middle can end up buried or in the air.
-		}
-
-		CaveHeight: {
-			Label: Cave Height (new worlds)
-			Tooltip: Only used when a world is created. 2x and 3x dig taller caves, 2D and 3D alike; your character stays the same size. Normal is the vanilla world. Existing worlds never change.
-		}
-
 		TorchStrength: {
 			Label: Torch Strength
 			Tooltip: How far torches and cave lights reach in 3D (1 = old look). Changes right away, no reload.
@@ -198,9 +188,24 @@ Configs: {
 			Tooltip: How readable unlit caves are in the dark (0 = old pitch black). Changes right away, no reload.
 		}
 
+		LandShape: {
+			Label: Hills and Holes
+			Tooltip: Round slopes hills down on every side, makes surface holes, cave mouths and lakes round, and spreads them over the whole depth. Centered keeps them all in the middle. Stretched runs them straight from edge to edge, as before. Changes right away; things you built away from the middle can end up buried or in the air.
+		}
+
+		CaveHeight: {
+			Label: Cave Height (new worlds)
+			Tooltip: Only used when a world is created. 2x and 3x dig taller caves, 2D and 3D alike; your character stays the same size. Normal is the vanilla world. Existing worlds never change.
+		}
+
 		GrassStyle: {
 			Label: Grass Blocks
 			Tooltip: How grass blocks look in 3D. Changes right away, no reload.
+		}
+
+		WebStyle: {
+			Label: Cobwebs
+			Tooltip: How cobwebs look in 3D. Changes right away, no reload.
 		}
 	}
 
@@ -241,11 +246,6 @@ Configs: {
 			Tooltip: ""
 		}
 
-		HorizonAnchoredLayers: {
-			Label: S1: Horizon-Anchored Biome Layers
-			Tooltip: Layered vanilla biome art anchored to the 3D horizon terrain, blending smoothly across biomes.
-		}
-
 		TerracedBiomeRidges: {
 			Label: 3D Biome Ridges + Vanilla Canopy (default)
 			Tooltip: 3D terraced foothills extending from the valley rim, backed by spatially blended vanilla biome art.
@@ -263,16 +263,6 @@ Configs: {
 		ReliefRock: {
 			Label: Sculpted Biome Relief Rock (default)
 			Tooltip: Caves end in sculpted 3D biome rock strata pushed behind the outer glass.
-		}
-
-		BiomeHaze: {
-			Label: U2: Atmospheric Biome Haze
-			Tooltip: Biome-colored cave mist and spatial depth veils that blend across biome borders.
-		}
-
-		ParallaxLayers: {
-			Label: U3: Closer Layered Vanilla Cave Art
-			Tooltip: Three closer depth-separated parallax layers of vanilla underground biome art.
 		}
 	}
 
@@ -353,6 +343,20 @@ Configs: {
 
 		Wild: {
 			Label: C: wild grass over dirt
+			Tooltip: ""
+		}
+	}
+
+	WebStyle: {
+		Tooltip: ""
+
+		Tuft: {
+			Label: A: Terraria's tuft
+			Tooltip: ""
+		}
+
+		Round: {
+			Label: B: round spider webs
 			Tooltip: ""
 		}
 	}

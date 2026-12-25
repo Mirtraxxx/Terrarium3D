@@ -875,10 +875,79 @@ public static class RendererChecks
         }
     }
 
-    private static void Report(string name, List<double> ms)
+    // Carrying a held torch while walking and flying through caves, bare and with 30 placed torches around.
+    // Reports main-thread median, p95, p99, worst ms per frame and relight settle time (frames and ms).
+    public static void BenchTorch()
+    {
+        void RunSuite(string label, float torchStrength, float caveBrightness)
+        {
+            CaveLight3D.SetOverride(torchStrength, caveBrightness);
+            try
+            {
+                Console.WriteLine($"  --- {label} (torch {torchStrength:F1}, cave {caveBrightness:F1}) ---");
+                foreach (var (placedCount, tag) in new[] { (0, "0 torches"), (30, "30 torches") })
+                {
+                    Fresh();
+                    if (placedCount > 0)
+                    {
+                        int placed = 0;
+                        for (int tx = 160; tx <= 330 && placed < placedCount; tx += 5)
+                            for (int ty = 185; ty <= 220 && placed < placedCount; ty += 4)
+                            {
+                                int z = World3D.Home(tx, ty) + (placed % 5 - 2) * 3;
+                                if (World3D.InBounds(tx, ty, z) && !World3D.IsSolid(tx, ty, z)
+                                    && World3D.PlaceProp(tx, ty, z, TileID.Torches))
+                                    placed++;
+                            }
+                        Checks.Assert(placed >= placedCount, $"only placed {placed} torches");
+                    }
+                    foreach (var (mode, step, frames) in new[] { ("walk", 0.2f, 240), ("fly", 0.5f, 240) })
+                    {
+                        using var renderer = NewRenderer();
+                        int y = 200;
+                        Renderer3D.ChunkView HeldView(float x)
+                            => new((int)x, y, new Vector3(x + 0.5f, -y - 0.5f, World3D.Home((int)x, y) + 0.5f), true, true, null);
+                        Settle(renderer, HeldView(170));
+                        GC.Collect();
+                        var ms = new List<double>(frames);
+                        float x = 170;
+                        for (int i = 0; i < frames; i++, x += step)
+                        {
+                            var clock = Stopwatch.StartNew();
+                            renderer.UpdateChunks(null, HeldView(x));
+                            ms.Add(clock.Elapsed.TotalMilliseconds);
+                            Thread.Sleep(Math.Max(0, 16 - (int)clock.Elapsed.TotalMilliseconds));
+                        }
+                        // Measure how many frames and ms until relight settles after stopping.
+                        var settleClock = Stopwatch.StartNew();
+                        int settleFrames = 0;
+                        while (renderer.PendingChunks > 0)
+                        {
+                            renderer.UpdateChunks(null, HeldView(x));
+                            settleFrames++;
+                            Thread.Sleep(16);
+                            Checks.Assert(settleClock.Elapsed.TotalSeconds < 30, "torch relight never settled");
+                        }
+                        Report($"{mode} {tag}", ms, $"settle {settleFrames}f ({settleClock.Elapsed.TotalMilliseconds:F0} ms)");
+                    }
+                }
+            }
+            finally
+            {
+                CaveLight3D.ClearOverride();
+            }
+        }
+
+        RunSuite("old (perf-like)", CaveLight3D.OldTorchStrength, CaveLight3D.OldCaveBrightness);
+        RunSuite("default", CaveLight3D.DefaultTorchStrength, CaveLight3D.DefaultCaveBrightness);
+        RunSuite("strongest", CaveLight3D.MaxTorchStrength, CaveLight3D.MaxCaveBrightness);
+    }
+
+    private static void Report(string name, List<double> ms, string extra = null)
     {
         ms.Sort();
-        Console.WriteLine($"  {name,-14} ms per frame: median {ms[ms.Count / 2],6:F2}, "
-            + $"95% {ms[(int)((ms.Count - 1) * 0.95)],6:F2}, 99% {ms[(int)((ms.Count - 1) * 0.99)],6:F2}, worst {ms[^1],6:F2} ({ms.Count} frames)");
+        string tail = extra == null ? "" : $", {extra}";
+        Console.WriteLine($"  {name,-16} ms per frame: median {ms[ms.Count / 2],6:F2}, "
+            + $"95% {ms[(int)((ms.Count - 1) * 0.95)],6:F2}, 99% {ms[(int)((ms.Count - 1) * 0.99)],6:F2}, worst {ms[^1],6:F2} ({ms.Count} frames{tail})");
     }
 }

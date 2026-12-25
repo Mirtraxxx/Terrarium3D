@@ -458,9 +458,9 @@ public static class EaterOfWorldsChecks
         Stand(new Vector3(at.X, at.Y - 1.5f, at.Z + 7f));
         Vector3 eye = Body.Position + Vector3.Up * 1.5f;
         int life = part.life;
-        RangedMagic3D.TryUse(player, Body, eye, Vector3.Normalize(at - eye), out _);
+        WeaponShots.Use(player, Body, eye, Vector3.Normalize(at - eye));
         for (int t = 0; t < 60 && part.life == life; t++)
-            RangedMagic3D.Update(1f / 60f, player, Body);
+            WeaponShots.Tick(player, Body);
         return life - part.life;
     }
 

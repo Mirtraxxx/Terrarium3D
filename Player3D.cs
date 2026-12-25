@@ -64,6 +64,8 @@ public partial class Player3D
     private int _dashLastHitNpc;
     private float _fallPeakY;
     private bool _knockbackAir;
+    private bool _wallSliding;
+    private Vector2 _wallSlideNormal;
 
     private float FlightTimeMax => _wingsLogic > 0 ? _wingTimeMax + (_rocketBoots > 0 ? _rocketTimeMax * 6 : 0)
         : _rocketBoots > 0 ? _rocketTimeMax : 0f;
@@ -206,6 +208,7 @@ public partial class Player3D
         Velocity = Vector3.Zero;
         OnGround = false;
         _knockbackAir = false;
+        _wallSliding = false;
     }
 
     public void SyncFromTerraria(Player player)
@@ -219,6 +222,7 @@ public partial class Player3D
         Pitch = 0f;
         OnGround = false;
         _knockbackAir = false;
+        _wallSliding = false;
         _accumulator = 0f;
         _pendingDash = Vector3.Zero;
         _dashTimer = _dashCooldown = _dashBounceTimer = 0f;
@@ -248,6 +252,7 @@ public partial class Player3D
             : 0f;
         float vy = OnGround ? 0f : -Velocity.Y / Px;
         player.velocity = new Vector2(vx, vy);
+        player.sliding = _wallSliding;
         player.fallStart = player.fallStart2 = (int)(player.position.Y / 16f);
     }
 
@@ -297,6 +302,7 @@ public partial class Player3D
 
     private void UpdatePhysics(float dt, Vector3 wish, bool jump, bool sprint, bool dropThrough, Player local, Vector3 dashWish, bool ropeDown, bool ropeUpByLook)
     {
+        _wallSliding = false;
         if (Enemy3D.Tongue(local, ref Position, out Vector3 pull))
         {
             Velocity = pull;
@@ -394,6 +400,38 @@ public partial class Player3D
             _jumpTicks = _rocketDelay = 0;
             _releaseJump = !jump;
             _canRocket = _rocketRelease = false;
+        }
+        else if (!OnGround && !immobilized && local is { spikedBoots: > 0 } && Velocity.Y <= 0.05f
+            && TryFindClimbWall(wish, out Vector2 wallNormal))
+        {
+            RefreshExtraJumps(local);
+            _wingTime = _wingTimeMax;
+            _rocketTime = _rocketTimeMax;
+            _fallPeakY = Position.Y;
+            if (jumpJustPressed)
+            {
+                Velocity.Y = effectiveJump;
+                Velocity.X = wallNormal.X * 3f * Px;
+                Velocity.Z = wallNormal.Y * 3f * Px;
+                _knockbackAir = true;
+                _jumpTicks = hasGear ? Player.jumpHeight : 0;
+                _releaseJump = false;
+                _canRocket = _rocketRelease = false;
+                _wallSliding = false;
+            }
+            else
+            {
+                _wallSliding = true;
+                _wallSlideNormal = wallNormal;
+                _jumpTicks = _rocketDelay = 0;
+                _releaseJump = !jump;
+                if (dropThrough)
+                    Velocity.Y = -4f * Px;
+                else if (local.spikedBoots >= 2)
+                    Velocity.Y = 0f;
+                else
+                    Velocity.Y = MathF.Max(Velocity.Y - Gravity * dt, -0.5f * Px);
+            }
         }
         else if (hasGear)
         {
@@ -500,7 +538,7 @@ public partial class Player3D
             }
             RefreshExtraJumps(local);
         }
-        if (OnGround || inLiquid || local is { slowFall: true } || umbrella)
+        if (OnGround || inLiquid || local is { slowFall: true } || umbrella || _wallSliding)
             _fallPeakY = Position.Y;
         else if (!IsTouchingRope())
             _fallPeakY = MathF.Max(_fallPeakY, Position.Y);
@@ -1376,6 +1414,47 @@ public partial class Player3D
                 Velocity.Y = 0f;
                 break;
         }
+    }
+
+    private bool TryFindClimbWall(Vector3 wish, out Vector2 normal)
+    {
+        normal = Vector2.Zero;
+        int iy0 = (int)MathF.Floor(Position.Y + 0.1f);
+        int ty0 = -iy0 - 1;
+        int ty1 = ty0 - 1;
+        const float probe = HalfWidth + 0.08f;
+
+        bool CheckX(int sx)
+        {
+            int wx = (int)MathF.Floor(Position.X + sx * probe);
+            int wz = (int)MathF.Floor(Position.Z);
+            return World3D.IsSolid(wx, ty0, wz) && World3D.IsSolid(wx, ty1, wz);
+        }
+        bool CheckZ(int sz)
+        {
+            int wx = (int)MathF.Floor(Position.X);
+            int wz = (int)MathF.Floor(Position.Z + sz * probe);
+            return World3D.IsSolid(wx, ty0, wz) && World3D.IsSolid(wx, ty1, wz);
+        }
+
+        bool tryX = MathF.Abs(wish.X) > 0.1f;
+        bool tryZ = MathF.Abs(wish.Z) > 0.1f;
+        if (tryX && (!tryZ || MathF.Abs(wish.X) >= MathF.Abs(wish.Z)))
+        {
+            int sx = MathF.Sign(wish.X);
+            if (CheckX(sx)) { normal = new Vector2(-sx, 0f); return true; }
+        }
+        if (tryZ)
+        {
+            int sz = MathF.Sign(wish.Z);
+            if (CheckZ(sz)) { normal = new Vector2(0f, -sz); return true; }
+        }
+        if (tryX)
+        {
+            int sx = MathF.Sign(wish.X);
+            if (CheckX(sx)) { normal = new Vector2(-sx, 0f); return true; }
+        }
+        return false;
     }
 
     // True when a rope tile overlaps the player AABB on X/Y and sits on the

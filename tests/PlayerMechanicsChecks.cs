@@ -997,4 +997,106 @@ public static class PlayerMechanicsChecks
         Set3D(false);
         Console.WriteLine($"  eoc(dmg={eocDmg}, iframes={eocImmune}), solar(dmg={solarDmg}, splash={splashDmg}, far={farDmg}, shields={p.solarShields}, iframes={solarImmune})");
     }
+
+    // Check 8: Wall-climbing gear (Climbing Claws slow slide + fall reset, Tiger/Master Ninja Gear
+    // full cling + wall-jump on X and Z walls off HomeZ) and Gravitation Potion / Gravity Globe
+    // guard (never leaves vanilla flipped to gravDir=-1 while 3D stays upright, keeping water-walking intact).
+    public static void WallClimbGravity3DCheck()
+    {
+        int offLayer = World3D.HomeZ + 20;
+
+        void BuildWallX(int wallX)
+        {
+            for (int y = FloorY - 35; y < FloorY; y++)
+                Checks.Assert(World3D.PlaceBlock(wallX, y, offLayer, TileID.Stone), "fixture: X wall");
+        }
+
+        void BuildWallZ(int wallZ)
+        {
+            for (int y = FloorY - 35; y < FloorY; y++)
+                for (int x = 158; x <= 162; x++)
+                    Checks.Assert(World3D.PlaceBlock(x, y, wallZ, TileID.Stone), "fixture: Z wall");
+        }
+
+        // 1. Climbing Claws (spikedBoots == 1): slow slide (~1.875 t/s) on an X wall off HomeZ, 0 fall damage.
+        ResetArena();
+        BuildWallX(161);
+        Set3D(true);
+        Player p = MakePlayer(160, OffZ);
+        p.armor[3].SetDefaults(ItemID.ClimbingClaws);
+        TerrariumSystem.Player.Position = new Vector3(160.62f, -(FloorY - 32), OffZ);
+        TerrariumSystem.Player.ResetFallPeak();
+        TerrariumSystem.Player.OnGround = false;
+        TerrariumSystem.Player.SyncToTerraria(p);
+        float maxSlideSpeed = 0f;
+        for (int t = 0; t < 180; t++)
+        {
+            Tick3D(p, moveX: 1f);
+            if (t >= 10 && !TerrariumSystem.Player.OnGround)
+                maxSlideSpeed = MathF.Max(maxSlideSpeed, -TerrariumSystem.Player.Velocity.Y);
+        }
+        Checks.Assert(maxSlideSpeed > 0.5f && maxSlideSpeed < 3.0f,
+            $"Climbing Claws did not slow-slide on X wall: maxSlideSpeed={maxSlideSpeed:F2} t/s (expected ~1.88)");
+        // Let player reach the floor while sliding and confirm 0 fall damage from 32-block drop.
+        for (int t = 0; t < 1200 && !TerrariumSystem.Player.OnGround; t++)
+            Tick3D(p, moveX: 1f);
+        Checks.Assert(TerrariumSystem.Player.OnGround && p.statLife == 500,
+            $"Climbing Claws wall slide took fall damage or did not land: hp={p.statLife}, onGround={TerrariumSystem.Player.OnGround}");
+
+        // 2. Master Ninja Gear (spikedBoots >= 2): full cling (no fall) on a Z wall off HomeZ + wall-jump!
+        ResetArena();
+        BuildWallZ(offLayer + 1);
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        p.armor[3].SetDefaults(ItemID.MasterNinjaGear);
+        TerrariumSystem.Player.Position = new Vector3(160.5f, -(FloorY - 15), offLayer + 1f - Player3D.HalfWidth - 0.02f);
+        TerrariumSystem.Player.ResetFallPeak();
+        TerrariumSystem.Player.OnGround = false;
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Tick3D(p, moveZ: 1f); // settle gear and engage cling
+        float clingY0 = TerrariumSystem.Player.Position.Y;
+        for (int t = 0; t < 40; t++)
+            Tick3D(p, moveZ: 1f);
+        float clingDrop = clingY0 - TerrariumSystem.Player.Position.Y;
+        Checks.Assert(clingDrop < 0.25f && p.sliding,
+            $"Master Ninja Gear did not cling to Z wall: drop={clingDrop:F2}, sliding={p.sliding}");
+
+        // Wall-jump off Z wall rises significantly.
+        float jumpY0 = TerrariumSystem.Player.Position.Y;
+        Tick3D(p, moveZ: 1f, jump: true);
+        for (int t = 0; t < 15; t++)
+            Tick3D(p, moveZ: 0f, jump: true);
+        float wallJumpRise = TerrariumSystem.Player.Position.Y - jumpY0;
+        Checks.Assert(wallJumpRise > 2.5f,
+            $"Wall-jump off Z wall did not rise: rise={wallJumpRise:F2}");
+
+        // 3. Gravitation Potion & Gravity Globe: pressing controlUp (W) in 3D never flips gravDir=-1,
+        // and Water Walking Boots continue to stand on off-HomeZ water.
+        ResetArena();
+        for (int x = 158; x <= 162; x++)
+            for (int y = FloorY - 4; y < FloorY; y++)
+                LiquidFlow3D.SetCell(x, y, offLayer, (byte)LiquidID.Water, 255);
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        p.armor[3].SetDefaults(ItemID.WaterWalkingBoots);
+        p.armor[4].SetDefaults(ItemID.GravityGlobe);
+        p.AddBuff(BuffID.Gravitation, 3600);
+        TerrariumSystem.Player.Position = new Vector3(160.5f, -(FloorY - 4) + 0.05f, OffZ);
+        TerrariumSystem.Player.ResetFallPeak();
+        TerrariumSystem.Player.OnGround = false;
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 30; t++)
+        {
+            p.controlUp = true;
+            p.releaseUp = true;
+            Tick3D(p);
+            Checks.Assert(p.gravDir == 1f, $"Gravity Potion/Globe flipped vanilla gravDir to {p.gravDir} in 3D");
+        }
+        float waterSurface = -(FloorY - 4);
+        Checks.Assert(TerrariumSystem.Player.Position.Y >= waterSurface - 0.15f && TerrariumSystem.Player.OnGround,
+            $"Water Walking Boots broke under Gravity Potion/Globe: y={TerrariumSystem.Player.Position.Y:F2}, surface={waterSurface:F2}");
+
+        Set3D(false);
+        Console.WriteLine($"  clawsSlide={maxSlideSpeed:F2}t/s, mngClingDrop={clingDrop:F2}, wallJump={wallJumpRise:F1}, gravDir={p.gravDir}");
+    }
 }

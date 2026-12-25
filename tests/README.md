@@ -124,6 +124,7 @@ install: `-p:tML=<folder>\`.
 | knockback-debuffs-3d | enemy hits push the player in X and Z with vanilla knockback (cancelled by Cobalt Shield), and Frozen, Webbed, Stoned, Confused, Slow, Cursed and Silenced restrict movement and attacks as in vanilla |
 | velocity-sync-3d | real 3D speed synced to vanilla so Shroomite stealth, Shiny Stone, life regen and mana regen distinguish sprinting (X or Z) from standing still, without double movement, wrong leg animation, bogus fall damage or 2D run dust |
 | dash-3d | Shield of Cthulhu bash and Solar Flare dash follow vanilla melee damage scaling, crits, 4-tick collision i-frames, Solar shield consumption, 3D explosion AoE without depth leaks, and Solar plough-through |
+| wallclimb-gravity-3d | Climbing Claws slow-slide and fall reset on X walls, Tiger/Master Ninja Gear full cling and wall-jump on Z walls off HomeZ, and Gravitation Potion / Gravity Globe guarded against gravDir=-1 desync |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 

@@ -99,6 +99,7 @@ public sealed class Hazards3D : ModSystem
             Vector2 savedVel = self.velocity;
             Vector3 bodyPosBefore = TerrariumSystem.Player.Position;
             _savedRealVel = savedVel;
+            self.gravDir = 1f;
             self.fallStart = self.fallStart2 = (int)(self.position.Y / 16f);
             try
             {
@@ -107,6 +108,7 @@ public sealed class Hazards3D : ModSystem
                 if (Vector3.DistanceSquared(TerrariumSystem.Player.Position, bodyPosBefore) < 1e-4f)
                     self.position = savedPos;
                 self.velocity = self.dead ? Vector2.Zero : savedVel;
+                self.gravDir = 1f;
                 self.fallStart = self.fallStart2 = (int)(self.position.Y / 16f);
                 PostLocalUpdate(self);
             }
@@ -133,6 +135,11 @@ public sealed class Hazards3D : ModSystem
             if (_inLocalUpdate && self == _localPlayer)
             {
                 self.velocity = Vector2.Zero;
+                // Keep vanilla from flipping gravDir=-1 on W (controlUp) while 3D stays upright.
+                self.gravControl = false;
+                self.gravControl2 = false;
+                self.forcedGravity = 0;
+                self.gravDir = 1f;
                 return;
             }
             orig(self);

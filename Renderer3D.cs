@@ -3173,6 +3173,17 @@ namespace Terrarium3D
             {
                 case TileID.Containers:
                 case TileID.Containers2:
+                    if (TryGetTileTextureCached(type, out Texture2D chestTex))
+                    {
+                        var chestBucket = chunk.BucketInfo(Layer.Models, type, chestTex);
+                        if (PropModels.EmitChest(chestBucket, chestTex, fx, fy, root, light, cell, facingSign,
+                            out int cLidStart, out Vector3 cPivot, out int cFront))
+                        {
+                            Capture(chunk, chestBucket.Faces, cLidStart, PartKind.Lid, tx, ty, cPivot, cFront, (int)MathF.Floor(zCenter));
+                            break;
+                        }
+                    }
+                    // Compact fallback when texture or pixels are unavailable.
                     Color body = (fx / 36) switch
                     {
                         1 or 2 => new(235, 161, 35),
@@ -3180,23 +3191,9 @@ namespace Terrarium3D
                         11 => new(107, 202, 243),
                         _ => wood
                     };
-                    Color band = new(body.ToVector3() * 0.48f);
-                    Part(0, 0, 0, 1.8f, 0.82f, 1.2f, body);
-                    Part(0, 0.76f, 0, 1.86f, 0.13f, 1.26f, band);
-                    Part(0, 0.889f, 0, 1.59f, 0.006f, 1.01f, new Color(43, 23, 18));
-                    for (int i = -1; i <= 1; i += 2)
-                        Part(i * 0.65f, 0, 0, 0.13f, 0.89f, 1.24f, band);
+                    Part(0, 0, 0, 1.8f, 0.89f, 1.2f, body);
                     int lidStart = mesh.Count;
-                    Part(0, 0.89f, 0, 1.82f, 0.27f, 1.22f, body);
-                    Part(0, 1.16f, 0, 1.65f, 0.14f, 1f, Color.Lerp(body, Color.White, 0.17f));
-                    for (int i = -1; i <= 1; i += 2)
-                    {
-                        Part(i * 0.65f, 0.89f, 0, 0.13f, 0.29f, 1.24f, band);
-                        if (facingSign != 0 && i != facingSign)
-                            continue;
-                        Part(0, 0.6f, i * 0.64f, 0.28f, 0.42f, 0.09f, new(255, 226, 139));
-                        Part(0, 0.72f, i * 0.69f, 0.08f, 0.15f, 0.03f, bark);
-                    }
+                    Part(0, 0.89f, 0, 1.82f, 0.41f, 1.22f, Color.Lerp(body, Color.White, 0.1f));
                     int front = facingSign == 0 ? -1 : facingSign;
                     Capture(chunk, mesh, lidStart, PartKind.Lid, tx, ty, root + new Vector3(0, 0.89f, -front * 0.61f), front, (int)MathF.Floor(zCenter));
                     break;

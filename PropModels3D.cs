@@ -21,6 +21,7 @@ namespace Terrarium3D
             public readonly int Width, Height;
             public readonly Color[] Pixels;
             public readonly Dictionary<int, PotFrame> Pots = new();
+            public readonly Dictionary<int, ChestFrame> Chests = new();
 
             public SheetData(int width, int height, Color[] pixels)
             {
@@ -86,6 +87,19 @@ namespace Terrarium3D
             public Vector2 DarkUv;
             public Vector2 RimUv;
             public int TopRy;
+        }
+
+        private sealed class ChestFrame
+        {
+            public int Fx, Fy;
+            public int FirstRow, LastRow, LidRow;
+            public int BaseX0, BaseX1;
+            public Band[] LidBands;
+            public float Width, BaseH, TotalH, HalfDepth;
+            public Vector2 DarkUv;
+            public int LockY0, LockY1;
+            public int BackSampleX1; // outer plank+strap sample [BaseX0..BackSampleX1] without center lock
+            public bool HasLock;
         }
 
         // Convert logical sprite pixel coordinates inside a 32x32 (2x2 tile) frame
@@ -486,6 +500,531 @@ namespace Terrarium3D
                 }
                 bucket.AddQuadMeta(sc, sc, sc, sc, cell);
             }
+        }
+
+        // ---- Chests (Containers / Containers2) ----
+
+        private static ChestFrame AnalyzeChest(SheetData sheet, int fx, int fy)
+        {
+            // A closed chest frame is 2x2 tiles = 36x36 px (two 16px tiles + 2px padding).
+            if (fx < 0 || fy < 0 || fx + 34 > sheet.Width || fy + 34 > sheet.Height)
+                return null;
+
+            Span<int> minX = stackalloc int[32];
+            Span<int> maxX = stackalloc int[32];
+            int firstRow = -1, lastRow = -1;
+            int darkestSum = int.MaxValue;
+            int darkSx = fx, darkSy = fy;
+
+            for (int ry = 0; ry < 32; ry++)
+            {
+                int x0 = 32, x1 = -1;
+                for (int rx = 0; rx < 32; rx++)
+                {
+                    var (sx, sy) = FramePx(fx, fy, rx, ry);
+                    Color c = sheet.At(sx, sy);
+                    if (c.A > 128)
+                    {
+                        if (rx < x0) x0 = rx;
+                        if (rx > x1) x1 = rx;
+                        int sum = c.R + c.G + c.B;
+                        if (sum < darkestSum)
+                        {
+                            darkestSum = sum;
+                            darkSx = sx;
+                            darkSy = sy;
+                        }
+                    }
+                }
+                minX[ry] = x0;
+                maxX[ry] = x1;
+                if (x1 >= x0)
+                {
+                    if (firstRow < 0) firstRow = ry;
+                    lastRow = ry;
+                }
+            }
+
+            if (firstRow < 0 || lastRow - firstRow < 12)
+                return null;
+
+            // Find base width from lower half (rows 20..lastRow).
+            int baseX0 = 32, baseX1 = -1;
+            for (int ry = Math.Max(firstRow, lastRow - 10); ry <= lastRow; ry++)
+                if (maxX[ry] >= minX[ry])
+                {
+                    if (minX[ry] < baseX0) baseX0 = minX[ry];
+                    if (maxX[ry] > baseX1) baseX1 = maxX[ry];
+                }
+            if (baseX1 - baseX0 < 12)
+                return null;
+
+            // Detect lid-body horizontal seam (darkest row across the interior in ry = 14..20),
+            // ignoring the center 4 columns where the lock sits.
+            int lidRow = Math.Clamp(18, firstRow + 4, lastRow - 6);
+            int bestSeam = int.MaxValue;
+            int seamLo = Math.Max(firstRow + 4, 14);
+            int seamHi = Math.Min(lastRow - 6, 20);
+            for (int ry = seamLo; ry <= seamHi; ry++)
+            {
+                if (maxX[ry] < minX[ry]) continue;
+                int sum = 0, cnt = 0;
+                for (int rx = baseX0 + 2; rx <= baseX1 - 2; rx++)
+                {
+                    if (rx >= 14 && rx <= 17) continue;
+                    var (sx, sy) = FramePx(fx, fy, rx, ry);
+                    Color c = sheet.At(sx, sy);
+                    if (c.A > 128) { sum += c.R + c.G + c.B; cnt++; }
+                }
+                if (cnt > 0 && sum / cnt < bestSeam)
+                {
+                    bestSeam = sum / cnt;
+                    lidRow = ry;
+                }
+            }
+
+            // Build stepped lid bands from firstRow to lidRow-1 (never crossing ry=16 sub-tile seam).
+            var lidBands = new List<Band>();
+            int r = firstRow;
+            while (r < lidRow)
+            {
+                int subEnd = r < 16 ? Math.Min(15, lidRow - 1) : lidRow - 1;
+                if (maxX[r] < minX[r]) { r++; continue; }
+                int x0 = minX[r], x1 = maxX[r];
+                int start = r;
+                while (r + 1 <= subEnd && minX[r + 1] == x0 && maxX[r + 1] == x1)
+                    r++;
+                lidBands.Add(new Band(start, r, x0, x1, 0f, 0f));
+                r++;
+            }
+            if (lidBands.Count == 0)
+                return null;
+
+            // Keep chest strictly within today's footprint: w<=1.86, h<=1.30, halfD<=0.63 (+lock <=0.705).
+            float rawSpan = baseX1 - baseX0 + 1;
+            float width = MathF.Min(1.86f, rawSpan * (1.82f / 32f));
+            int rawH = lastRow - firstRow + 1;
+            float totalH = MathF.Min(1.30f, MathF.Max(1.05f, rawH * (1.30f / 26f)));
+            float baseH = totalH * ((lastRow - lidRow + 1f) / rawH);
+            // Keep hinge close to the classic ~0.60..0.92 range so locks line up nicely.
+            baseH = Math.Clamp(baseH, totalH * 0.48f, totalH * 0.72f);
+            float halfDepth = 0.60f;
+
+            // Lock sits around the center 4 columns near lidRow.
+            int lockY0 = Math.Max(firstRow + 1, lidRow - 3);
+            int lockY1 = Math.Min(lastRow - 1, lidRow + 2);
+            bool hasLock = lockY1 > lockY0;
+
+            // Outer columns [baseX0..backSampleX1] contain trim, vertical strap, and planks without the center lock.
+            int backSampleX1 = Math.Min(13, Math.Max(baseX0 + 6, Math.Min(15, baseX0 + 11)));
+
+            return new ChestFrame
+            {
+                Fx = fx,
+                Fy = fy,
+                FirstRow = firstRow,
+                LastRow = lastRow,
+                LidRow = lidRow,
+                BaseX0 = baseX0,
+                BaseX1 = baseX1,
+                LidBands = lidBands.ToArray(),
+                Width = width,
+                BaseH = baseH,
+                TotalH = totalH,
+                HalfDepth = halfDepth,
+                DarkUv = new Vector2((darkSx + 0.5f) / sheet.Width, (darkSy + 0.5f) / sheet.Height),
+                LockY0 = lockY0,
+                LockY1 = lockY1,
+                BackSampleX1 = backSampleX1,
+                HasLock = hasLock
+            };
+        }
+
+        public bool EmitChest(Renderer3D.ChunkMesh.BucketData bucket, Texture2D tex, int fx, int fy,
+            Vector3 root, Vector3 light, uint cell, int facingSign,
+            out int lidStart, out Vector3 pivot, out int front)
+        {
+            lidStart = bucket.Faces.Count;
+            pivot = root;
+            front = facingSign == 0 ? -1 : facingSign;
+
+            SheetData sheet = GetSheet(tex);
+            if (sheet == null)
+                return false;
+
+            int pfx = (fx / 36) * 36;
+            int pfy = 0; // closed frame row
+            int key = (pfx << 16) | pfy;
+            if (!sheet.Chests.TryGetValue(key, out ChestFrame frame))
+            {
+                frame = AnalyzeChest(sheet, pfx, pfy);
+                sheet.Chests[key] = frame;
+            }
+            if (frame == null)
+                return false;
+
+            float invW = 1f / sheet.Width;
+            float invH = 1f / sheet.Height;
+            float hw = frame.Width * 0.5f;
+            float hd = frame.HalfDepth;
+            float yBase = frame.BaseH;
+
+            bool lockFront = facingSign >= 0; // +Z face
+            bool lockBack = facingSign <= 0;  // -Z face
+
+            // ---- Stationary base (0 .. yBase) ----
+            // Front (+Z) face: sprite pixels or mirrored plank back (no keyhole).
+            EmitChestZFace(bucket, sheet, frame, root, -hw, hw, 0f, yBase, hd, +1,
+                frame.BaseX0, frame.BaseX1, frame.LidRow, frame.LastRow, lockFront, light, cell, invW, invH, 0.81f);
+            // Back (-Z) face.
+            EmitChestZFace(bucket, sheet, frame, root, -hw, hw, 0f, yBase, -hd, -1,
+                frame.BaseX0, frame.BaseX1, frame.LidRow, frame.LastRow, lockBack, light, cell, invW, invH, 0.88f);
+            // Left (-X) and Right (+X) side faces using chest's own corner trim & plank rows.
+            EmitChestXFace(bucket, sheet, frame, root, -hw, 0f, yBase, -hd, hd, -1,
+                frame.BaseX0, Math.Min(15, frame.BaseX0 + 10), frame.LidRow, frame.LastRow, light, cell, invW, invH, 0.68f);
+            EmitChestXFace(bucket, sheet, frame, root, hw, 0f, yBase, -hd, hd, +1,
+                Math.Max(16, frame.BaseX1 - 10), frame.BaseX1, frame.LidRow, frame.LastRow, light, cell, invW, invH, 0.74f);
+            // Bottom (-Y) face.
+            EmitSolidQuad(bucket,
+                root + new Vector3(-hw, 0f, hd), root + new Vector3(hw, 0f, hd),
+                root + new Vector3(hw, 0f, -hd), root + new Vector3(-hw, 0f, -hd),
+                frame.DarkUv, light, cell, 0.48f);
+
+            // Hollow interior rim and dark cavity floor (visible when lid opens).
+            float rim = 0.12f;
+            float cavY = MathF.Max(0.12f, yBase - 0.16f);
+            float iW = MathF.Max(0.2f, hw - rim);
+            float iD = MathF.Max(0.15f, hd - rim);
+            // Top rim strips (+Y).
+            EmitSolidQuad(bucket, root + new Vector3(-hw, yBase, -hd), root + new Vector3(hw, yBase, -hd),
+                root + new Vector3(hw, yBase, -iD), root + new Vector3(-hw, yBase, -iD), frame.DarkUv, light, cell, 0.56f);
+            EmitSolidQuad(bucket, root + new Vector3(-hw, yBase, iD), root + new Vector3(hw, yBase, iD),
+                root + new Vector3(hw, yBase, hd), root + new Vector3(-hw, yBase, hd), frame.DarkUv, light, cell, 0.56f);
+            EmitSolidQuad(bucket, root + new Vector3(-hw, yBase, -iD), root + new Vector3(-iW, yBase, -iD),
+                root + new Vector3(-iW, yBase, iD), root + new Vector3(-hw, yBase, iD), frame.DarkUv, light, cell, 0.52f);
+            EmitSolidQuad(bucket, root + new Vector3(iW, yBase, -iD), root + new Vector3(hw, yBase, -iD),
+                root + new Vector3(hw, yBase, iD), root + new Vector3(iW, yBase, iD), frame.DarkUv, light, cell, 0.52f);
+            // Dark recessed floor (+Y).
+            EmitSolidQuad(bucket, root + new Vector3(-iW, cavY, -iD), root + new Vector3(iW, cavY, -iD),
+                root + new Vector3(iW, cavY, iD), root + new Vector3(-iW, cavY, iD), frame.DarkUv, light, cell, 0.18f);
+            // Inner cavity walls.
+            EmitSolidQuad(bucket, root + new Vector3(-iW, cavY, -iD), root + new Vector3(-iW, yBase, -iD),
+                root + new Vector3(iW, yBase, -iD), root + new Vector3(iW, cavY, -iD), frame.DarkUv, light, cell, 0.25f);
+            EmitSolidQuad(bucket, root + new Vector3(-iW, cavY, iD), root + new Vector3(iW, cavY, iD),
+                root + new Vector3(iW, yBase, iD), root + new Vector3(-iW, yBase, iD), frame.DarkUv, light, cell, 0.22f);
+            EmitSolidQuad(bucket, root + new Vector3(-iW, cavY, -iD), root + new Vector3(-iW, cavY, iD),
+                root + new Vector3(-iW, yBase, iD), root + new Vector3(-iW, yBase, -iD), frame.DarkUv, light, cell, 0.20f);
+            EmitSolidQuad(bucket, root + new Vector3(iW, cavY, -iD), root + new Vector3(iW, yBase, -iD),
+                root + new Vector3(iW, yBase, iD), root + new Vector3(iW, cavY, iD), frame.DarkUv, light, cell, 0.20f);
+
+            // ---- Stepped/curved lid (animated via PartKind.Lid) ----
+            lidStart = bucket.Faces.Count;
+            pivot = root + new Vector3(0f, yBase, -front * hd);
+
+            float lidH = frame.TotalH - yBase;
+            int lidPxH = frame.LidRow - frame.FirstRow;
+            float baseSpan = frame.BaseX1 - frame.BaseX0 + 1f;
+            float xScale = frame.Width / baseSpan;
+
+            for (int b = frame.LidBands.Length - 1; b >= 0; b--)
+            {
+                Band band = frame.LidBands[b];
+                float yBot = yBase + (frame.LidRow - 1 - band.RyBot) * (lidH / lidPxH);
+                float yTop = yBase + (frame.LidRow - band.RyTop) * (lidH / lidPxH);
+                float bx0 = (band.X0 - frame.BaseX0) * xScale - hw;
+                float bx1 = (band.X1 + 1 - frame.BaseX0) * xScale - hw;
+                float wRatio = (band.X1 - band.X0 + 1f) / baseSpan;
+                // Narrower upper steps curve inward in depth too so the chest has a real domed barrel lid.
+                float bhd = hd * (0.60f + 0.40f * wRatio);
+
+                EmitChestZFace(bucket, sheet, frame, root, bx0, bx1, yBot, yTop, bhd, +1,
+                    band.X0, band.X1, band.RyTop, band.RyBot, lockFront, light, cell, invW, invH, 0.81f);
+                EmitChestZFace(bucket, sheet, frame, root, bx0, bx1, yBot, yTop, -bhd, -1,
+                    band.X0, band.X1, band.RyTop, band.RyBot, lockBack, light, cell, invW, invH, 0.88f);
+                EmitChestXFace(bucket, sheet, frame, root, bx0, yBot, yTop, -bhd, bhd, -1,
+                    band.X0, Math.Min(15, band.X0 + Math.Min(8, (band.X1 - band.X0) / 2)), band.RyTop, band.RyBot, light, cell, invW, invH, 0.68f);
+                EmitChestXFace(bucket, sheet, frame, root, bx1, yBot, yTop, -bhd, bhd, +1,
+                    Math.Max(16, band.X1 - Math.Min(8, (band.X1 - band.X0) / 2)), band.X1, band.RyTop, band.RyBot, light, cell, invW, invH, 0.74f);
+
+                // Underside of the lowest lid band (visible when lid opens).
+                if (b == frame.LidBands.Length - 1)
+                {
+                    EmitSolidQuad(bucket,
+                        root + new Vector3(bx0, yBot, bhd), root + new Vector3(bx1, yBot, bhd),
+                        root + new Vector3(bx1, yBot, -bhd), root + new Vector3(bx0, yBot, -bhd),
+                        frame.DarkUv, light, cell, 0.30f);
+                }
+
+                // Top cap for this step (full crown on topmost band; front/back/side ledges on lower bands).
+                if (b == 0)
+                {
+                    EmitChestTopFace(bucket, frame, root, bx0, bx1, yTop, -bhd, bhd,
+                        band.X0, band.X1, Math.Min(band.RyBot, band.RyTop + 1), light, cell, invW, invH, 1.0f);
+                }
+                else
+                {
+                    Band upper = frame.LidBands[b - 1];
+                    float uRatio = (upper.X1 - upper.X0 + 1f) / baseSpan;
+                    float uhd = hd * (0.60f + 0.40f * uRatio);
+                    float ux0 = (upper.X0 - frame.BaseX0) * xScale - hw;
+                    float ux1 = (upper.X1 + 1 - frame.BaseX0) * xScale - hw;
+
+                    if (bhd > uhd + 0.001f)
+                    {
+                        EmitChestTopFace(bucket, frame, root, bx0, bx1, yTop, uhd, bhd,
+                            band.X0, band.X1, band.RyTop, light, cell, invW, invH, 0.96f);
+                        EmitChestTopFace(bucket, frame, root, bx0, bx1, yTop, -bhd, -uhd,
+                            band.X0, band.X1, band.RyTop, light, cell, invW, invH, 0.96f);
+                    }
+                    if (ux0 > bx0 + 0.001f)
+                        EmitChestTopFace(bucket, frame, root, bx0, ux0, yTop, -uhd, uhd,
+                            band.X0, Math.Min(band.X1, upper.X0), band.RyTop, light, cell, invW, invH, 0.92f);
+                    if (bx1 > ux1 + 0.001f)
+                        EmitChestTopFace(bucket, frame, root, ux1, bx1, yTop, -uhd, uhd,
+                            Math.Max(band.X0, upper.X1), band.X1, band.RyTop, light, cell, invW, invH, 0.92f);
+                }
+            }
+
+            // Protruding 3D lock/clasp on the front face (moves with the lid).
+            if (frame.HasLock)
+            {
+                float lockW = 0.28f;
+                float lockH = 0.36f;
+                float lockOut = 0.09f;
+                float ly0 = yBase - lockH * 0.62f;
+                float ly1 = yBase + lockH * 0.38f;
+                float lhw = lockW * 0.5f;
+                int lx0 = 14, lx1 = 17;
+                if (lockFront)
+                    EmitChestLock(bucket, frame, root, -lhw, lhw, ly0, ly1, hd, hd + lockOut, +1,
+                        lx0, lx1, frame.LockY0, frame.LockY1, light, cell, invW, invH);
+                if (lockBack)
+                    EmitChestLock(bucket, frame, root, -lhw, lhw, ly0, ly1, -hd - lockOut, -hd, -1,
+                        lx0, lx1, frame.LockY0, frame.LockY1, light, cell, invW, invH);
+            }
+
+            return true;
+        }
+
+        private static void EmitSolidQuad(Renderer3D.ChunkMesh.BucketData bucket,
+            Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Vector2 uv, Vector3 light, uint cell, float shade)
+        {
+            Color vc = new(light * shade);
+            Color sc = new(shade, shade, shade);
+            var faces = bucket.Faces;
+            faces.Add(new(p0, vc, uv));
+            faces.Add(new(p1, vc, uv));
+            faces.Add(new(p2, vc, uv));
+            faces.Add(new(p0, vc, uv));
+            faces.Add(new(p2, vc, uv));
+            faces.Add(new(p3, vc, uv));
+            bucket.AddQuadMeta(sc, sc, sc, sc, cell);
+        }
+
+        // Emits a textured quad on a +/-Z chest face, splitting across Terraria's 2px sub-tile padding.
+        private static void EmitChestZFace(Renderer3D.ChunkMesh.BucketData bucket, SheetData sheet, ChestFrame frame,
+            Vector3 root, float wx0, float wx1, float wy0, float wy1, float wz, int normalZ,
+            int rx0, int rx1, int ry0, int ry1, bool isFront, Vector3 light, uint cell,
+            float invW, float invH, float shade)
+        {
+            Color vc = new(light * shade);
+            Color sc = new(shade, shade, shade);
+            var faces = bucket.Faces;
+
+            // Split Y at ry=16 so we never sample the padding rows.
+            int ySplits = (ry0 < 16 && ry1 >= 16) ? 2 : 1;
+            float rH = ry1 - ry0 + 1f;
+            float rW = rx1 - rx0 + 1f;
+
+            for (int yi = 0; yi < ySplits; yi++)
+            {
+                int sy0 = yi == 0 ? ry0 : 16;
+                int sy1 = (ySplits == 2 && yi == 0) ? 15 : ry1;
+                // Sprite row 0 is at top (wy1), last row at bottom (wy0).
+                float pyTop = wy1 - ((sy0 - ry0) / rH) * (wy1 - wy0);
+                float pyBot = wy1 - ((sy1 + 1 - ry0) / rH) * (wy1 - wy0);
+                int yPad = sy0 >= 16 ? 2 : 0;
+                float vTop = (frame.Fy + yPad + sy0 + 0.1f) * invH;
+                float vBot = (frame.Fy + yPad + sy1 + 0.9f) * invH;
+
+                if (!isFront)
+                {
+                    // Mirror outer plank+strap columns so the back shows no keyhole.
+                    int bx0 = Math.Clamp(rx0, frame.BaseX0, frame.BackSampleX1);
+                    int bx1 = Math.Clamp(frame.BackSampleX1, bx0, 15);
+                    int xPad = bx0 >= 16 ? 2 : 0;
+                    float uA = (frame.Fx + xPad + bx0 + 0.1f) * invW;
+                    float uB = (frame.Fx + xPad + bx1 + 0.9f) * invW;
+                    float wMid = (wx0 + wx1) * 0.5f;
+                    AddZQuad(faces, bucket, root, wx0, wMid, pyBot, pyTop, wz, normalZ, uA, uB, vBot, vTop, vc, sc, cell);
+                    AddZQuad(faces, bucket, root, wMid, wx1, pyBot, pyTop, wz, normalZ, uB, uA, vBot, vTop, vc, sc, cell);
+                }
+                else
+                {
+                    int xSplits = (rx0 < 16 && rx1 >= 16) ? 2 : 1;
+                    for (int xi = 0; xi < xSplits; xi++)
+                    {
+                        int sx0 = xi == 0 ? rx0 : 16;
+                        int sx1 = (xSplits == 2 && xi == 0) ? 15 : rx1;
+                        float px0 = wx0 + ((sx0 - rx0) / rW) * (wx1 - wx0);
+                        float px1 = wx0 + ((sx1 + 1 - rx0) / rW) * (wx1 - wx0);
+                        int xPad = sx0 >= 16 ? 2 : 0;
+                        float uLeft = (frame.Fx + xPad + sx0 + 0.1f) * invW;
+                        float uRight = (frame.Fx + xPad + sx1 + 0.9f) * invW;
+                        if (normalZ < 0)
+                        {
+                            // From -Z looking toward +Z, +X is left.
+                            float pxM0 = wx1 - ((sx1 + 1 - rx0) / rW) * (wx1 - wx0);
+                            float pxM1 = wx1 - ((sx0 - rx0) / rW) * (wx1 - wx0);
+                            AddZQuad(faces, bucket, root, pxM0, pxM1, pyBot, pyTop, wz, normalZ, uRight, uLeft, vBot, vTop, vc, sc, cell);
+                        }
+                        else
+                        {
+                            AddZQuad(faces, bucket, root, px0, px1, pyBot, pyTop, wz, normalZ, uLeft, uRight, vBot, vTop, vc, sc, cell);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void AddZQuad(List<VertexPositionColorTexture> faces, Renderer3D.ChunkMesh.BucketData bucket,
+            Vector3 root, float x0, float x1, float y0, float y1, float z, int normalZ,
+            float u0, float u1, float vBot, float vTop, Color vc, Color sc, uint cell)
+        {
+            if (normalZ > 0)
+            {
+                // +Z face: d, d+up, c+up, c (clockwise from +Z)
+                faces.Add(new(root + new Vector3(x0, y0, z), vc, new(u0, vBot)));
+                faces.Add(new(root + new Vector3(x0, y1, z), vc, new(u0, vTop)));
+                faces.Add(new(root + new Vector3(x1, y1, z), vc, new(u1, vTop)));
+                faces.Add(new(root + new Vector3(x0, y0, z), vc, new(u0, vBot)));
+                faces.Add(new(root + new Vector3(x1, y1, z), vc, new(u1, vTop)));
+                faces.Add(new(root + new Vector3(x1, y0, z), vc, new(u1, vBot)));
+            }
+            else
+            {
+                // -Z face: a, b, b+up, a+up (clockwise from -Z)
+                faces.Add(new(root + new Vector3(x0, y0, z), vc, new(u0, vBot)));
+                faces.Add(new(root + new Vector3(x1, y0, z), vc, new(u1, vBot)));
+                faces.Add(new(root + new Vector3(x1, y1, z), vc, new(u1, vTop)));
+                faces.Add(new(root + new Vector3(x0, y0, z), vc, new(u0, vBot)));
+                faces.Add(new(root + new Vector3(x1, y1, z), vc, new(u1, vTop)));
+                faces.Add(new(root + new Vector3(x0, y1, z), vc, new(u0, vTop)));
+            }
+            bucket.AddQuadMeta(sc, sc, sc, sc, cell);
+        }
+
+        private static void EmitChestXFace(Renderer3D.ChunkMesh.BucketData bucket, SheetData sheet, ChestFrame frame,
+            Vector3 root, float wx, float wy0, float wy1, float wz0, float wz1, int normalX,
+            int rx0, int rx1, int ry0, int ry1, Vector3 light, uint cell,
+            float invW, float invH, float shade)
+        {
+            if (rx1 < rx0) return;
+            Color vc = new(light * shade);
+            Color sc = new(shade, shade, shade);
+            var faces = bucket.Faces;
+
+            int ySplits = (ry0 < 16 && ry1 >= 16) ? 2 : 1;
+            float rH = ry1 - ry0 + 1f;
+            int xPad = rx0 >= 16 ? 2 : 0;
+            float u0 = (frame.Fx + xPad + rx0 + 0.1f) * invW;
+            float u1 = (frame.Fx + xPad + rx1 + 0.9f) * invW;
+
+            for (int yi = 0; yi < ySplits; yi++)
+            {
+                int sy0 = yi == 0 ? ry0 : 16;
+                int sy1 = (ySplits == 2 && yi == 0) ? 15 : ry1;
+                float pyTop = wy1 - ((sy0 - ry0) / rH) * (wy1 - wy0);
+                float pyBot = wy1 - ((sy1 + 1 - ry0) / rH) * (wy1 - wy0);
+                int yPad = sy0 >= 16 ? 2 : 0;
+                float vTop = (frame.Fy + yPad + sy0 + 0.1f) * invH;
+                float vBot = (frame.Fy + yPad + sy1 + 0.9f) * invH;
+
+                if (normalX < 0)
+                {
+                    // -X face: a, a+up, d+up, d
+                    faces.Add(new(root + new Vector3(wx, pyBot, wz0), vc, new(u0, vBot)));
+                    faces.Add(new(root + new Vector3(wx, pyTop, wz0), vc, new(u0, vTop)));
+                    faces.Add(new(root + new Vector3(wx, pyTop, wz1), vc, new(u1, vTop)));
+                    faces.Add(new(root + new Vector3(wx, pyBot, wz0), vc, new(u0, vBot)));
+                    faces.Add(new(root + new Vector3(wx, pyTop, wz1), vc, new(u1, vTop)));
+                    faces.Add(new(root + new Vector3(wx, pyBot, wz1), vc, new(u1, vBot)));
+                }
+                else
+                {
+                    // +X face: b, c, c+up, b+up
+                    faces.Add(new(root + new Vector3(wx, pyBot, wz0), vc, new(u1, vBot)));
+                    faces.Add(new(root + new Vector3(wx, pyBot, wz1), vc, new(u0, vBot)));
+                    faces.Add(new(root + new Vector3(wx, pyTop, wz1), vc, new(u0, vTop)));
+                    faces.Add(new(root + new Vector3(wx, pyBot, wz0), vc, new(u1, vBot)));
+                    faces.Add(new(root + new Vector3(wx, pyTop, wz1), vc, new(u0, vTop)));
+                    faces.Add(new(root + new Vector3(wx, pyTop, wz0), vc, new(u1, vTop)));
+                }
+                bucket.AddQuadMeta(sc, sc, sc, sc, cell);
+            }
+        }
+
+        private static void EmitChestTopFace(Renderer3D.ChunkMesh.BucketData bucket, ChestFrame frame,
+            Vector3 root, float wx0, float wx1, float wy, float wz0, float wz1,
+            int rx0, int rx1, int ry, Vector3 light, uint cell, float invW, float invH, float shade)
+        {
+            if (rx1 < rx0 || wx1 <= wx0 || wz1 <= wz0) return;
+            Color vc = new(light * shade);
+            Color sc = new(shade, shade, shade);
+            var faces = bucket.Faces;
+            int yPad = ry >= 16 ? 2 : 0;
+            float v0 = (frame.Fy + yPad + ry + 0.1f) * invH;
+            float v1 = (frame.Fy + yPad + ry + 0.9f) * invH;
+
+            int xSplits = (rx0 < 16 && rx1 >= 16) ? 2 : 1;
+            float rW = rx1 - rx0 + 1f;
+            for (int xi = 0; xi < xSplits; xi++)
+            {
+                int sx0 = xi == 0 ? rx0 : 16;
+                int sx1 = (xSplits == 2 && xi == 0) ? 15 : rx1;
+                float px0 = wx0 + ((sx0 - rx0) / rW) * (wx1 - wx0);
+                float px1 = wx0 + ((sx1 + 1 - rx0) / rW) * (wx1 - wx0);
+                int xPad = sx0 >= 16 ? 2 : 0;
+                float u0 = (frame.Fx + xPad + sx0 + 0.1f) * invW;
+                float u1 = (frame.Fx + xPad + sx1 + 0.9f) * invW;
+                // +Y face: a+up, b+up, c+up, d+up
+                faces.Add(new(root + new Vector3(px0, wy, wz0), vc, new(u0, v0)));
+                faces.Add(new(root + new Vector3(px1, wy, wz0), vc, new(u1, v0)));
+                faces.Add(new(root + new Vector3(px1, wy, wz1), vc, new(u1, v1)));
+                faces.Add(new(root + new Vector3(px0, wy, wz0), vc, new(u0, v0)));
+                faces.Add(new(root + new Vector3(px1, wy, wz1), vc, new(u1, v1)));
+                faces.Add(new(root + new Vector3(px0, wy, wz1), vc, new(u0, v1)));
+                bucket.AddQuadMeta(sc, sc, sc, sc, cell);
+            }
+        }
+
+        private static void EmitChestLock(Renderer3D.ChunkMesh.BucketData bucket, ChestFrame frame,
+            Vector3 root, float x0, float x1, float y0, float y1, float z0, float z1, int normalZ,
+            int rx0, int rx1, int ry0, int ry1, Vector3 light, uint cell, float invW, float invH)
+        {
+            // Sample the sprite's central lock pixels directly (clamped inside left sub-tile for sides).
+            int yPad0 = ry0 >= 16 ? 2 : 0;
+            int yPad1 = ry1 >= 16 ? 2 : 0;
+            float vTop = (frame.Fy + yPad0 + ry0 + 0.1f) * invH;
+            float vBot = (frame.Fy + yPad1 + Math.Min(15, ry1) + 0.9f) * invH;
+            if (ry0 < 16 && ry1 >= 16)
+                vBot = (frame.Fy + 15 + 0.9f) * invH;
+            Vector2 sideUv = new((frame.Fx + 15 + 0.5f) * invW, (vTop + vBot) * 0.5f);
+
+            // Outer face (front of clasp) with exact lock pixel art split across rx=16 and ry=16.
+            float outZ = normalZ > 0 ? z1 : z0;
+            EmitChestZFace(bucket, null, frame, root, x0, x1, y0, y1, outZ, normalZ,
+                rx0, rx1, ry0, ry1, true, light, cell, invW, invH, 0.95f);
+
+            // Top, bottom, and sides of the protruding clasp.
+            EmitSolidQuad(bucket, root + new Vector3(x0, y1, z0), root + new Vector3(x1, y1, z0),
+                root + new Vector3(x1, y1, z1), root + new Vector3(x0, y1, z1), sideUv, light, cell, 1.0f);
+            EmitSolidQuad(bucket, root + new Vector3(x0, y0, z1), root + new Vector3(x1, y0, z1),
+                root + new Vector3(x1, y0, z0), root + new Vector3(x0, y0, z0), sideUv, light, cell, 0.50f);
+            EmitSolidQuad(bucket, root + new Vector3(x0, y0, z0), root + new Vector3(x0, y1, z0),
+                root + new Vector3(x0, y1, z1), root + new Vector3(x0, y0, z1), sideUv, light, cell, 0.70f);
+            EmitSolidQuad(bucket, root + new Vector3(x1, y0, z0), root + new Vector3(x1, y0, z1),
+                root + new Vector3(x1, y1, z1), root + new Vector3(x1, y1, z0), sideUv, light, cell, 0.74f);
         }
     }
 }

@@ -112,7 +112,7 @@ public sealed class Hazards3D : ModSystem
 
         On_Player.ApplyTouchDamage += (orig, self, tileId, x, y) =>
         {
-            if (_inLocalUpdate && self == _localPlayer && _lastHurtZ >= 0 && _lastHurtZ != World3D.HomeZ
+            if (_inLocalUpdate && self == _localPlayer && _lastHurtZ >= 0 && _lastHurtZ != World3D.Home(x, y)
                 && tileId >= 0 && tileId < TileID.Sets.TouchDamageDestroyTile.Length
                 && TileID.Sets.TouchDamageDestroyTile[tileId])
             {
@@ -448,7 +448,7 @@ public sealed class Hazards3D : ModSystem
             if (World3D.TryGetOverride(ix, ty, iz, out ushort ov))
             {
                 type = ov;
-                isHome = iz == World3D.HomeZ && Main.tile[ix, ty].HasTile && Main.tile[ix, ty].TileType == ov;
+                isHome = iz == World3D.Home(ix, ty) && Main.tile[ix, ty].HasTile && Main.tile[ix, ty].TileType == ov;
                 if (isHome)
                     plateKind = Main.tile[ix, ty].TileFrameY / 18;
             }
@@ -664,8 +664,8 @@ public sealed class Hazards3D : ModSystem
                     continue;
                 if (MathF.Abs((z + 0.5f) - playerZ) > BuffReachZ)
                     continue;
-                // Avoid double-counting HomeZ tiles already counted in the Main.tile pass.
-                if (z == World3D.HomeZ && Main.tile[tx, ty].HasTile && Main.tile[tx, ty].TileType == type)
+                // Avoid double-counting vanilla-layer tiles already counted in the Main.tile pass.
+                if (z == World3D.HomeOf(tx, ty) && Main.tile[tx, ty].HasTile && Main.tile[tx, ty].TileType == type)
                     continue;
 
                 switch (type)
@@ -722,10 +722,11 @@ public sealed class Hazards3D : ModSystem
 
     private static float GetHomeTilePropZ(int tx, int ty, Tile tile)
     {
-        if (World3D.TryGetOverride(tx, ty, World3D.HomeZ, out ushort ov) && ov == tile.TileType)
-            return World3D.HomeZ + 0.5f;
+        int home = World3D.HomeOf(tx, ty);
+        if (World3D.TryGetOverride(tx, ty, home, out ushort ov) && ov == tile.TileType)
+            return home + 0.5f;
         if (Crafting3D.IsPlacedAtHome(tx, ty))
-            return World3D.HomeZ + 0.5f;
+            return home + 0.5f;
         TileObjectData data = TileObjectData.GetTileData(tile);
         if (data != null)
         {

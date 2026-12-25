@@ -88,7 +88,7 @@ public static partial class Enemy3D
         _spawns = _shots = 0;
         // An anchored mob's plane runs through its anchor, not through the mob.
         bool rooted = IsAnchored(npc);
-        Vector3 at = rooted ? new Vector3(npc.ai[0] + 0.5f, -npc.ai[1] - 0.5f, World3D.HomeZ + 0.5f) : s.Pos;
+        Vector3 at = rooted ? new Vector3(npc.ai[0] + 0.5f, -npc.ai[1] - 0.5f, World3D.Home((int)npc.ai[0], (int)npc.ai[1]) + 0.5f) : s.Pos;
         float centerX = rooted ? npc.ai[0] * 16f + 8f : npc.Center.X;
         Vector2 real = EnterPlane(npc, at, centerX, ref s.HeadingX, ref s.HeadingZ);
         Vector2 stood = npc.position;
@@ -153,7 +153,7 @@ public static partial class Enemy3D
         {
             // A fighter off the 2D map's layer hops at that map's tiles, not at its own: drop
             // those, but not the leaps at a player above it nor the ones these three attack with.
-            if (npc.aiStyle == NPCAIStyleID.Fighter && MathF.Abs(s.Pos.Z - World3D.HomeZ - 0.5f) >= 1f
+            if (npc.aiStyle == NPCAIStyleID.Fighter && MathF.Abs(s.Pos.Z - World3D.HomeZAt(npc.Center)) >= 1f
                 && goal.Y - s.Pos.Y < 1.5f
                 && npc.type is not (NPCID.VortexRifleman or NPCID.VortexHornetQueen or NPCID.GigaZapper))
                 v.Y = MathF.Max(v.Y, 0f);
@@ -366,8 +366,8 @@ public static partial class Enemy3D
         return false;
     }
 
-    private static bool DoorInReach(int x)
-        => _frame is NPC npc && OnDoorway(States[npc.whoAmI], WalkerHalfWidth(npc))
+    private static bool DoorInReach(int x, int y)
+        => _frame is NPC npc && OnDoorway(States[npc.whoAmI], WalkerHalfWidth(npc), World3D.HomeOf(x, y))
             && (x * 16 + 8 - npc.Center.X) * npc.direction * _hx > 0f;
 
     // The edit itself is in the world, not the swung plane: opening cuts what hangs there.
@@ -457,12 +457,12 @@ public static partial class Enemy3D
         // A door vanilla finds at the mob's X is only the mob's to use if it is ahead of it
         // on its own layer. Other tiles are the 2D map's: leave them alone.
         On_WorldGen.OpenDoor += (orig, i, j, direction) =>
-            _frame == null ? orig(i, j, direction) : DoorInReach(i) && OpenInFrame(orig, i, j, direction);
+            _frame == null ? orig(i, j, direction) : DoorInReach(i, j) && OpenInFrame(orig, i, j, direction);
         On_WorldGen.ShiftTallGate += (orig, i, j, closing, forced) =>
-            _frame == null ? orig(i, j, closing, forced) : DoorInReach(i) && GateInFrame(orig, i, j, closing, forced);
+            _frame == null ? orig(i, j, closing, forced) : DoorInReach(i, j) && GateInFrame(orig, i, j, closing, forced);
         On_WorldGen.KillTile += (orig, i, j, fail, effectOnly, noItem) =>
         {
-            if (_frame == null || (fail && DoorInReach(i))) // the knock
+            if (_frame == null || (fail && DoorInReach(i, j))) // the knock
                 orig(i, j, fail, effectOnly, noItem);
         };
         // Wall spiders drop off where the walls end; walkers do not climb back onto them.

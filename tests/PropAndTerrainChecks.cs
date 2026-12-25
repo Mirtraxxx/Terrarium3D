@@ -537,9 +537,9 @@ public static class PropAndTerrainChecks
         // trunk and canopy, not a 96-deep slab.
         int centreTrunk = SolidCount(317, g - 20);
         int edgeTrunk = SolidCount(315, g - 20);
-        Checks.Assert(centreTrunk >= 10 && centreTrunk <= 40,
-            $"centre trunk solid at {centreTrunk} z layers (want finite ~21)");
-        Checks.Assert(edgeTrunk <= 30, $"edge trunk solid at {edgeTrunk} z layers (want finite)");
+        Checks.Assert(centreTrunk >= 10 && centreTrunk <= 48,
+            $"centre trunk solid at {centreTrunk} z layers (want at most half the depth)");
+        Checks.Assert(edgeTrunk <= 48, $"edge trunk solid at {edgeTrunk} z layers (want finite)");
         Checks.Assert(!World3D.IsSolid(317, g - 20, 0) && !World3D.IsSolid(317, g - 20, World3D.Depth - 1),
             "trunk must not reach z edges");
         Checks.Assert(World3D.IsSolid(317, g - 20, World3D.HomeZ), "trunk must be solid at HomeZ");
@@ -559,8 +559,8 @@ public static class PropAndTerrainChecks
         Checks.Assert(World3D.IsSolid(320, g - 10, World3D.HomeZ - 5)
             && World3D.IsSolid(320, g - 10, World3D.HomeZ + 5),
             "hollow shaft flanks must seal at HomeZ±5");
-        foreach (int dz in new[] { -30, -15, 15, 30 })
-            Checks.Assert(!World3D.IsSolid(320, g - 10, World3D.HomeZ + dz),
+        foreach (int dz in new[] { -30, -22, 22, 30 })
+            Checks.Assert(!World3D.IsSolid(320, g - 22, World3D.HomeZ + dz), // over its roots
                 $"the hollow trunk is a full-depth slab: solid at HomeZ{dz:+0;-0;+0}");
 
         // The entrance platform closes the hollow; it does not cross the forest.

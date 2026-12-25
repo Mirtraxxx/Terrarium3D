@@ -59,12 +59,23 @@ public static class Crafting3D
         return _stationTiles.Contains(type);
     }
 
+    public static bool IsPlacedObject(int type) => IsStationTile(type) || Interact3D.IsRightClickProp(type);
+
+    internal static IEnumerable<Station> GetPlacedOffHome()
+    {
+        foreach (Station s in Placed.Values)
+            if (!AtHome(s) && IsAlive(s))
+                yield return s;
+    }
+
     private static bool IsSolidType(int type) => Main.tileSolid[type] && !Main.tileSolidTop[type];
+
+    private static bool AtHome(in Station s) => s.Z == World3D.Home(s.Tx, s.Ty);
 
     // An entry is stale once its tile or override was destroyed by anything else.
     private static bool IsAlive(in Station s)
     {
-        if (s.Z == World3D.HomeZ)
+        if (AtHome(s))
             return Main.tile[s.Tx, s.Ty].HasTile && Main.tile[s.Tx, s.Ty].TileType == s.Type;
         return World3D.TryGetOverride(s.Tx, s.Ty, s.Z, out ushort type) && type == s.Type;
     }
@@ -74,7 +85,7 @@ public static class Crafting3D
         if (Placed.Count == 0)
             return false;
         foreach (Station s in Placed.Values)
-            if (s.Z == World3D.HomeZ && s.Covers(tx, ty) && IsAlive(s))
+            if (AtHome(s) && s.Covers(tx, ty) && IsAlive(s))
                 return true;
         return false;
     }
@@ -110,16 +121,16 @@ public static class Crafting3D
                 return true;
             }
         }
-        if (World3D.TryGetOverride(tx, ty, z, out ushort type) && IsStationTile(type) && !IsSolidType(type))
+        if (World3D.TryGetOverride(tx, ty, z, out ushort type) && IsPlacedObject(type) && !IsSolidType(type))
         {
             station = new Station(tx, ty, z, type, 0, 1, 1);
             return true;
         }
         Tile t = Main.tile[tx, ty];
-        if (t.HasTile && IsStationTile(t.TileType) && !IsSolidType(t.TileType) && !IsPlacedAtHome(tx, ty)
+        if (t.HasTile && IsPlacedObject(t.TileType) && !IsSolidType(t.TileType) && !IsPlacedAtHome(tx, ty)
             && (int)MathF.Floor(HomePropZ(tx, ty, t)) == z)
         {
-            station = new Station(tx, ty, World3D.HomeZ, t.TileType, 0, 1, 1);
+            station = new Station(tx, ty, World3D.Home(tx, ty), t.TileType, 0, 1, 1);
             return true;
         }
         return false;
@@ -137,12 +148,13 @@ public static class Crafting3D
         for (int x = left; x < left + width; x++)
             for (int y = top; y < top + height; y++)
                 if (!World3D.InBounds(x, y, z) || World3D.IsSolid(x, y, z) || TryFindAt(x, y, z, out _)
+                    || Chest3D.TryFindAt(x, y, z, out _)
                     || (World3D.TryGetOverride(x, y, z, out _)))
                     return false;
 
-        if (z == World3D.HomeZ)
+        if (z == World3D.Home(left, top))
         {
-            // Vanilla owns HomeZ: it checks anchors and writes every cell with its frame.
+            // Vanilla owns its layer: it checks anchors and writes every cell with its frame.
             bool ok = data != null
                 ? WorldGen.PlaceObject(tx, ty, type, mute: true, style: style, direction: direction)
                 : WorldGen.PlaceTile(tx, ty, type, mute: true, forced: true, style: style);
@@ -206,7 +218,7 @@ public static class Crafting3D
 
     public static void Break(Station s)
     {
-        bool vanilla = s.Z == World3D.HomeZ && Main.tile[s.Tx, s.Ty].HasTile && Main.tile[s.Tx, s.Ty].TileType == s.Type;
+        bool vanilla = AtHome(s) && Main.tile[s.Tx, s.Ty].HasTile && Main.tile[s.Tx, s.Ty].TileType == s.Type;
         Item3D.RecordDropHint(s.Tx + s.Width * 0.5f, -(s.Ty + s.Height * 0.5f), s.Z + 0.5f);
         if (vanilla)
         {
@@ -278,7 +290,7 @@ public static class Crafting3D
         }
         // Footprint cells of 3D stations that have no override of their own.
         foreach (Station s in Placed.Values)
-            if (s.Z != World3D.HomeZ && Math.Abs(s.Z - pz) <= reachX
+            if (IsStationTile(s.Type) && !AtHome(s) && Math.Abs(s.Z - pz) <= reachX
                 && s.Tx <= px + reachX && s.Tx + s.Width > px - reachX
                 && s.Ty < py + reachY && s.Ty + s.Height > py - reachY && IsAlive(s))
                 Add(player, s.Type);

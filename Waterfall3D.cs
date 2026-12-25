@@ -468,7 +468,7 @@ public static class Waterfall3D
         for (int i = 0; i < xs.Length; i++)
         {
             int type = values[i] - 1;
-            if (type is TileID.RainCloud or TileID.SnowCloud && zs[i] != World3D.HomeZ)
+            if (type is TileID.RainCloud or TileID.SnowCloud && zs[i] != World3D.Home(xs[i], ys[i]))
                 _placed.Add((xs[i], ys[i], zs[i], (ushort)type));
         }
     }
@@ -576,7 +576,7 @@ public static class Waterfall3D
             for (int x = Math.Max(x0, island.X0); x < Math.Min(x1, island.X0 + island.W); x++)
             for (int z = 0; z < island.Depth; z++)
             {
-                if (z == World3D.HomeZ || !OnSlice(x, z))
+                if (z == World3D.Home(x, 0) || !OnSlice(x, z))
                     continue;
                 var (_, bottom, _, _) = island.Horizon(x, z);
                 int y = bottom - 1;
@@ -594,7 +594,7 @@ public static class Waterfall3D
     {
         if (x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY)
             return 0f;
-        bool home = z == World3D.HomeZ;
+        bool home = z == World3D.Home(x, y);
         if (!home && LiquidFlow3D.ColumnHasAnyOverride(x, y))
             return LiquidFlow3D.TryGet(x, y, z, out _, out float flow) ? flow : 0f;
         if (!home && SkyIsland3D.IsInsideIsland(x, y))
@@ -690,7 +690,7 @@ public static class Waterfall3D
         Walk(x, y, type == 0 ? _style : type, _path);
         if (_path.Sprites.Count == 0)
             return;
-        int home = World3D.HomeZ;
+        int home = World3D.Home(x, y);
         for (int layer = 0; layer < 3; layer++)
         {
             _layers[layer].Clear();

@@ -43,7 +43,7 @@ public static class Item3D
     {
         if (item != null && item.whoAmI >= 0 && item.whoAmI < _tracked.Length && _tracked[item.whoAmI])
             return _z[item.whoAmI];
-        return World3D.HomeZ + 0.5f;
+        return item != null ? World3D.HomeZAt(item.Center) : World3D.HomeZ + 0.5f;
     }
 
     public static void Update(float dt, Player3D player)
@@ -88,11 +88,11 @@ public static class Item3D
                     if (dx * dx + dy * dy <= 36f) // within 6 tiles of the player
                         _z[i] = Math.Clamp(player.Position.Z, 0.5f, World3D.Depth - 0.5f);
                     else
-                        _z[i] = World3D.HomeZ + 0.5f;
+                        _z[i] = World3D.HomeZAt(it.Center);
                 }
                 else
                 {
-                    _z[i] = World3D.HomeZ + 0.5f;
+                    _z[i] = World3D.HomeZAt(it.Center);
                 }
                 _tracked[i] = true;
             }

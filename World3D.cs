@@ -762,6 +762,13 @@ public static class World3D
     // 0 for empty, else type + 1, where type is what TryGetTileType returns,
     // falling back to TryGetPlatformType. Out-of-world cells are 0.
     public static void FillVoxels(int minTx, int minTy, int width, int height, ushort[] cells)
+        => FillVoxelsCore(minTx, minTy, width, height, cells, paintGrass: true);
+
+    // Solidity-only fill for callers like Liquid3D that do not care whether mud wears grass.
+    internal static void FillSolidityVoxels(int minTx, int minTy, int width, int height, ushort[] cells)
+        => FillVoxelsCore(minTx, minTy, width, height, cells, paintGrass: false);
+
+    private static void FillVoxelsCore(int minTx, int minTy, int width, int height, ushort[] cells, bool paintGrass)
     {
         if (width <= 0 || height <= 0)
             return;
@@ -858,7 +865,8 @@ public static class World3D
         {
             _skyMemoW = 0; // tiles may change before the next call
         }
-        GrassCells(e, minTx, minTy, width, height, cells, x0, x1, y0, y1);
+        if (paintGrass)
+            GrassCells(e, minTx, minTy, width, height, cells, x0, x1, y0, y1);
         ConvertCells(e, minTx, minTy, width, cells, x0, x1, y0, y1);
     }
 

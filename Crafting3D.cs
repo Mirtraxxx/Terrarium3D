@@ -59,6 +59,15 @@ public static class Crafting3D
         return _stationTiles.Contains(type);
     }
 
+    public static bool IsPlacedObject(int type) => IsStationTile(type) || Interact3D.IsRightClickProp(type);
+
+    internal static IEnumerable<Station> GetPlacedOffHome()
+    {
+        foreach (Station s in Placed.Values)
+            if (s.Z != World3D.HomeZ && IsAlive(s))
+                yield return s;
+    }
+
     private static bool IsSolidType(int type) => Main.tileSolid[type] && !Main.tileSolidTop[type];
 
     // An entry is stale once its tile or override was destroyed by anything else.
@@ -110,13 +119,13 @@ public static class Crafting3D
                 return true;
             }
         }
-        if (World3D.TryGetOverride(tx, ty, z, out ushort type) && IsStationTile(type) && !IsSolidType(type))
+        if (World3D.TryGetOverride(tx, ty, z, out ushort type) && IsPlacedObject(type) && !IsSolidType(type))
         {
             station = new Station(tx, ty, z, type, 0, 1, 1);
             return true;
         }
         Tile t = Main.tile[tx, ty];
-        if (t.HasTile && IsStationTile(t.TileType) && !IsSolidType(t.TileType) && !IsPlacedAtHome(tx, ty)
+        if (t.HasTile && IsPlacedObject(t.TileType) && !IsSolidType(t.TileType) && !IsPlacedAtHome(tx, ty)
             && (int)MathF.Floor(HomePropZ(tx, ty, t)) == z)
         {
             station = new Station(tx, ty, World3D.HomeZ, t.TileType, 0, 1, 1);
@@ -137,6 +146,7 @@ public static class Crafting3D
         for (int x = left; x < left + width; x++)
             for (int y = top; y < top + height; y++)
                 if (!World3D.InBounds(x, y, z) || World3D.IsSolid(x, y, z) || TryFindAt(x, y, z, out _)
+                    || Chest3D.TryFindAt(x, y, z, out _)
                     || (World3D.TryGetOverride(x, y, z, out _)))
                     return false;
 
@@ -278,7 +288,7 @@ public static class Crafting3D
         }
         // Footprint cells of 3D stations that have no override of their own.
         foreach (Station s in Placed.Values)
-            if (s.Z != World3D.HomeZ && Math.Abs(s.Z - pz) <= reachX
+            if (IsStationTile(s.Type) && s.Z != World3D.HomeZ && Math.Abs(s.Z - pz) <= reachX
                 && s.Tx <= px + reachX && s.Tx + s.Width > px - reachX
                 && s.Ty < py + reachY && s.Ty + s.Height > py - reachY && IsAlive(s))
                 Add(player, s.Type);

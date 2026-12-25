@@ -2719,6 +2719,8 @@ public static class World3D
     // Mines a platform voxel (MineBlock skips solidTop tiles).
     public static bool MinePlatform(int tx, int ty, int z)
     {
+        if (Chest3D.ProtectsCell(tx, ty, z))
+            return false;
         if (!TryGetPlatformType(tx, ty, z, out ushort type))
             return false;
 
@@ -2765,8 +2767,10 @@ public static class World3D
 
     public static bool MineBlock(int tx, int ty, int z)
     {
-        if (!InBounds(tx, ty, z))
+        if (!InBounds(tx, ty, z) || Chest3D.ProtectsCell(tx, ty, z))
             return false;
+        if (Door3D.BreakAt(tx, ty, z))
+            return true;
         // The bare block: mud drops mud, with or without grass on it.
         Env e = ReadEnv();
         if (!TryGetTileType(e, tx, ty, z, out ushort type))
@@ -2828,10 +2832,13 @@ public static class World3D
     {
         if (!InBounds(tx, ty, z) || tileType < 0 || tileType > ushort.MaxValue - 1)
             return false;
-        // Stations are multi-tile objects with a style.
-        if (Crafting3D.IsStationTile(tileType))
+        // Stations, chests, banks and buff stations are multi-tile objects with a style.
+        if (Chest3D.IsChestTile(tileType))
+            return Chest3D.Place(tx, ty, z, tileType, style, requireFloor: false);
+        if (Crafting3D.IsPlacedObject(tileType))
             return Crafting3D.Place(tx, ty, z, tileType, style, direction);
-        if (IsSolid(tx, ty, z) || TryGetOverride(tx, ty, z, out _) || Crafting3D.TryFindAt(tx, ty, z, out _))
+        if (IsSolid(tx, ty, z) || TryGetOverride(tx, ty, z, out _) || Crafting3D.TryFindAt(tx, ty, z, out _)
+            || Chest3D.TryFindAt(tx, ty, z, out _) || Door3D.TryFindAt(tx, ty, z, out _))
             return false;
 
         SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));
@@ -2852,16 +2859,26 @@ public static class World3D
         return true;
     }
 
-    // The anchor cell of a 3D crafting station (see Crafting3D).
+    // The anchor cell of a 3D crafting station or chest.
     internal static void SetPropCell(int tx, int ty, int z, int tileType)
     {
         SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));
         RecordSingleEdit(tx, ty);
     }
 
+    internal static void ClearPropCell(int tx, int ty, int z)
+    {
+        SetOverride(Key(tx, ty, z), 0);
+        RecordSingleEdit(tx, ty);
+    }
+
     // Removes a non-solid prop placed by PlaceProp at an exact Z layer.
     public static bool MineOverrideProp(int tx, int ty, int z)
     {
+        if (Chest3D.TryFindAt(tx, ty, z, out var chest))
+            return Chest3D.TryBreak(chest);
+        if (Door3D.BreakAt(tx, ty, z))
+            return true;
         if (!TryGetOverride(tx, ty, z, out ushort type))
             return false;
         if (type >= Main.tileSolid.Length || type >= Main.tileSolidTop.Length)
@@ -2869,9 +2886,9 @@ public static class World3D
         if (Main.tileSolid[type] && !Main.tileSolidTop[type])
             return false;
 
-        // Crafting3D drops its stations itself.
+        // Crafting3D drops its placed objects itself.
         bool killTile = z == HomeZ && Main.tile[tx, ty].HasTile;
-        Placing3D.Drop(tx, ty, z, killTile || Crafting3D.IsStationTile(type) ? -1 : type);
+        Placing3D.Drop(tx, ty, z, killTile || Crafting3D.IsPlacedObject(type) ? -1 : type);
         SetOverride(Key(tx, ty, z), 0);
 
         if (killTile)
@@ -2970,7 +2987,7 @@ public static class World3D
                 for (int z = Math.Max(0, cz - r); z <= zMax; z++)
                 {
                     int dz = z - cz;
-                    if (dx * dx + dy * dy + dz * dz > r2)
+                    if (dx * dx + dy * dy + dz * dz > r2 || Chest3D.ProtectsCell(tx, ty, z))
                         continue;
                     long key = Key(tx, ty, z);
                     bool placed = Overrides.TryGetValue(key, out ushort stored);
@@ -3013,7 +3030,10 @@ public static class World3D
     {
         if (!InBounds(tx, ty, z) || tileType < 0 || tileType > ushort.MaxValue - 1)
             return false;
-        if (TryGetTileType(tx, ty, z, out _) || Crafting3D.TryFindAt(tx, ty, z, out _))
+        if (Door3D.IsClosedDoorTile(tileType))
+            return Door3D.Place(tx, ty, z, tileType, style);
+        if (TryGetTileType(tx, ty, z, out _) || Crafting3D.TryFindAt(tx, ty, z, out _)
+            || Chest3D.TryFindAt(tx, ty, z, out _) || Door3D.TryFindAt(tx, ty, z, out _))
             return false;
 
         bool placeTile = z == HomeZ && !Main.tile[tx, ty].HasTile;

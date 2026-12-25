@@ -55,8 +55,8 @@ public static partial class Enemy3D
         public float Limb; // how far a jaw is open or a hand shut
         public float Look; // where a head looks, when its body faces elsewhere
         // Doors (Enemy3D.Doors.cs).
-        public int DoorTimer, DoorHits, DoorX, DoorY;
-        public bool ShutDoor; // a townsperson opened the one at DoorX, DoorY
+        public int DoorTimer, DoorHits, DoorX, DoorY, DoorZ;
+        public bool ShutDoor; // a townsperson opened the one at DoorX, DoorY, DoorZ
     }
 
     private static readonly MobState[] States = new MobState[Main.maxNPCs];
@@ -258,7 +258,10 @@ public static partial class Enemy3D
             else if (IsDragon(npc))
                 MoveDragon(ref s, npc, dt);
             else if (IsRanged(npc))
+            {
                 MoveRanged(ref s, npc, dt, halfW, height, wasOnGround);
+                UseDoorsOffHome(ref s, npc);
+            }
             else if (IsFlyer(npc))
             {
                 SteerFlyer(ref s, npc, player, dt);
@@ -593,11 +596,15 @@ public static partial class Enemy3D
         // Turn on the spot at a wall or ledge: walking on while turning went over it.
         if (ProbeBlocked(ref s) && !DoorAhead(s, npc, DoorProbe, out _, out _))
         {
+            if (s.ShutDoor && TrySteerThroughDoor(in s, out float throughYaw))
+                return (throughYaw, 1.2f + Hash01(npc.whoAmI, 7) * 0.8f, 3.0f, true);
             s.WanderYaw = s.Yaw + (s.TurnSpeed < 0f ? -0.6f : 0.6f);
             return (s.WanderYaw, 0f, 2.4f, false);
         }
         float target = s.WanderYaw;
-        if (MathF.Abs(s.Pos.X - s.HomeX) > 12f)
+        if (s.ShutDoor && TrySteerThroughDoor(in s, out float doorYaw))
+            target = doorYaw;
+        else if (MathF.Abs(s.Pos.X - s.HomeX) > 12f)
             target = YawFromVector(s.HomeX - s.Pos.X, 0f); // curve gently back home
         else
         {

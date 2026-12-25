@@ -1,0 +1,970 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using Microsoft.Xna.Framework;
+using MonoMod.RuntimeDetour;
+using Terraria;
+using Terraria.ID;
+using Terraria.ModLoader;
+
+namespace Terrarium3D.Tests;
+
+public static class ToolChecks
+{
+    private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+    private const int FloorY = 150;
+    private static bool _loadersReady;
+    private static Hook _combatTextHook, _savePlayerHook;
+
+    private static void EnsureLoaders()
+    {
+        if (_loadersReady)
+            return;
+        _loadersReady = true;
+        _combatTextHook = new Hook(
+            typeof(CombatText).GetMethod("NewText", new[] { typeof(Rectangle), typeof(Color), typeof(string), typeof(bool), typeof(bool) }),
+            new Func<Func<Rectangle, Color, string, bool, bool, int>, Rectangle, Color, string, bool, bool, int>((_, _, _, _, _, _) => Main.maxCombatText));
+        _savePlayerHook = new Hook(
+            typeof(Player).GetMethod("SavePlayer", Any),
+            new Action<Action<Terraria.IO.PlayerFileData, bool>, Terraria.IO.PlayerFileData, bool>((_, _, _) => { }));
+        Main.SceneMetrics ??= new SceneMetrics();
+        Main.rand ??= new Terraria.Utilities.UnifiedRandom(42);
+        Framing.Initialize();
+        if (typeof(Terraria.ObjectData.TileObjectData).GetField("_data", Any).GetValue(null) == null)
+            Terraria.ObjectData.TileObjectData.Initialize();
+        foreach (string loader in new[] { "ItemLoader", "TileLoader", "WallLoader", "PlayerLoader", "CombinedHooks" })
+        {
+            Type t = typeof(Main).Assembly.GetType("Terraria.ModLoader." + loader);
+            if (t == null) continue;
+            foreach (FieldInfo f in t.GetFields(Any))
+            {
+                if (f.IsStatic && f.FieldType.IsArray && f.GetValue(null) == null
+                    && (f.Name.StartsWith("Hook") || f.Name.StartsWith("hook")))
+                    f.SetValue(null, Array.CreateInstance(f.FieldType.GetElementType(), 0));
+            }
+        }
+    }
+
+    private static Player SetupArena()
+    {
+        SyntheticWorld.Build();
+        EnsureLoaders();
+        Main.gameMenu = false;
+        Main.netMode = 0;
+        Main.myPlayer = 0;
+        Main.worldSurface = 120;
+        Main.rockLayer = 220;
+        Main.hardMode = false;
+        Main.getGoodWorld = false;
+        for (int i = 0; i < Main.player.Length; i++)
+            Main.player[i] ??= new Player { whoAmI = i };
+        for (int i = 0; i < Main.item.Length; i++)
+            Main.item[i] = new Item();
+        for (int i = 0; i < Main.projectile.Length; i++)
+            Main.projectile[i] = new Projectile { whoAmI = i };
+        for (int x = 100; x <= 260; x++)
+        {
+            for (int y = FloorY - 15; y < FloorY; y++)
+            {
+                SyntheticWorld.Clear(x, y);
+                Tile ct = Main.tile[x, y];
+                ct.LiquidAmount = 0;
+                ct.IsActuated = false;
+                ct.Slope = 0;
+                ct.IsHalfBlock = false;
+            }
+            SyntheticWorld.Set(x, FloorY, TileID.Stone);
+            Tile ft = Main.tile[x, FloorY];
+            ft.LiquidAmount = 0;
+            ft.IsActuated = false;
+            ft.Slope = 0;
+            ft.IsHalfBlock = false;
+        }
+        World3D.Reset();
+        Placing3D.Reset();
+        SandboxHooks.InstantMine = false;
+        SandboxHooks.HasMiningTarget = false;
+        SandboxHooks.MiningProgress = 0f;
+
+        var p = new Player { whoAmI = 0, active = true };
+        p.ConsumedLifeCrystals = 15;
+        p.ConsumedLifeFruit = 20;
+        p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
+        p.pickSpeed = 1f;
+        p.position = new Vector2(150 * 16f, FloorY * 16f - Player.defaultHeight);
+        Main.player[0] = p;
+        TerrariumSystem.Player.Position = new Vector3(150.5f, -FloorY, World3D.HomeZ + 0.5f);
+        TerrariumSystem.Player.Velocity = Vector3.Zero;
+        return p;
+    }
+
+    private static Item MakePick(int id, int pick, int useTime, int tileBoost = 0, bool channel = false) => new()
+    {
+        type = id,
+        pick = pick,
+        useTime = useTime,
+        useAnimation = useTime,
+        tileBoost = tileBoost,
+        channel = channel,
+        stack = 1,
+        maxStack = 1,
+        attackSpeedOnlyAffectsWeaponAnimation = true
+    };
+
+    private static int SwingUntilBreak(TerrariumSystem sys, MethodInfo updateMine, Player p, int tx, int ty, int z, int maxSwings)
+    {
+        var hit = new Raycast3D.HitResult(tx, ty, z, -1, 0, 0, 2f);
+        for (int s = 1; s <= maxSwings; s++)
+        {
+            updateMine.Invoke(sys, new object[] { p, hit, Vector3.UnitX });
+            if (!World3D.IsSolid(tx, ty, z))
+                return s;
+        }
+        return -1;
+    }
+
+    private sealed class FakeModTile : ModTile
+    {
+        public FakeModTile(ushort type, int minPick, float mineResist)
+        {
+            typeof(ModTile).GetProperty("Type", Any).SetValue(this, type);
+            MinPick = minPick;
+            MineResist = mineResist;
+        }
+    }
+
+    // Item 1: Pickaxe power gates (vanilla + modded MinPick/MineResist),
+    // pickSpeed/useTime cooldown, tileBoost reach, on HomeZ and off HomeZ.
+    public static void Pickaxe()
+    {
+        Player p = SetupArena();
+        var sys = new TerrariumSystem();
+        MethodInfo updateMine = typeof(TerrariumSystem).GetMethod("UpdateMiningProgress", Any);
+        FieldInfo cooldownField = typeof(TerrariumSystem).GetField("_mineCooldown", Any);
+
+        Item copper = MakePick(ItemID.CopperPickaxe, 35, 15, tileBoost: -1);
+        Item gold = MakePick(ItemID.GoldPickaxe, 55, 17, tileBoost: 0);
+        Item nightmare = MakePick(ItemID.NightmarePickaxe, 65, 15, tileBoost: 0);
+        Item molten = MakePick(ItemID.MoltenPickaxe, 100, 18, tileBoost: 0);
+        Item cobaltPick = MakePick(ItemID.CobaltPickaxe, 110, 13, tileBoost: 0);
+        Item mythrilPick = MakePick(ItemID.MythrilPickaxe, 150, 10, tileBoost: 0);
+        Item adamantitePick = MakePick(ItemID.AdamantitePickaxe, 180, 7, tileBoost: 0);
+        Item pickaxeAxe = MakePick(ItemID.PickaxeAxe, 200, 7, tileBoost: 0);
+        Item picksaw = MakePick(ItemID.Picksaw, 210, 6, tileBoost: 1);
+        Item laserDrill = MakePick(ItemID.LaserDrill, 210, 6, tileBoost: 10, channel: true);
+
+        void PlaceAt(int tx, int ty, int z, ushort tileType)
+        {
+            if (z == World3D.HomeZ)
+            {
+                SyntheticWorld.Set(tx, ty, tileType);
+                World3D.Reset();
+            }
+            else
+            {
+                World3D.MineBlock(tx, ty, z);
+                Checks.Assert(World3D.PlaceBlock(tx, ty, z, tileType), $"failed to place tile {tileType} at ({tx},{ty},{z})");
+            }
+        }
+
+        void AssertBlocked(Item tool, int tx, int ty, int z, ushort tileType, string label)
+        {
+            PlaceAt(tx, ty, z, tileType);
+            p.inventory[0] = tool;
+            p.selectedItem = 0;
+            SandboxHooks.HasMiningTarget = false;
+            SandboxHooks.MiningProgress = 0f;
+            int hits = SwingUntilBreak(sys, updateMine, p, tx, ty, z, 12);
+            Checks.Assert(hits == -1, $"{label} (z={z}): broke in {hits} hits with pick={tool.pick}, should be blocked");
+            Checks.Assert(SandboxHooks.MiningProgress == 0f, $"{label} (z={z}): too-weak pickaxe left progress {SandboxHooks.MiningProgress}");
+        }
+
+        void AssertBreaks(Item tool, int tx, int ty, int z, ushort tileType, int expectedHits, string label)
+        {
+            PlaceAt(tx, ty, z, tileType);
+            p.inventory[0] = tool;
+            p.selectedItem = 0;
+            int hits = SwingUntilBreak(sys, updateMine, p, tx, ty, z, expectedHits + 5);
+            Checks.Assert(hits == expectedHits, $"{label} (z={z}): broke in {hits} hits, expected {expectedHits} (pick={tool.pick})");
+        }
+
+        // Test both on HomeZ and off HomeZ (HomeZ + 20)
+        foreach (int z in new[] { World3D.HomeZ, World3D.HomeZ + 20 })
+        {
+            // Dungeon brick ABOVE ground (y = 100 <= worldSurface 120): Copper breaks in 6 hits (35/2 = 17 -> 6*17=102)
+            AssertBreaks(copper, 140, 100, z, TileID.BlueDungeonBrick, 6, "dungeon brick above ground");
+
+            // Dungeon brick BELOW ground (y = 148 > 120, x = 140 < 0.35*500=175): Copper & Nightmare blocked, Molten breaks in 2 hits
+            AssertBlocked(copper, 140, 148, z, TileID.BlueDungeonBrick, "dungeon brick below ground (copper)");
+            AssertBlocked(nightmare, 140, 148, z, TileID.BlueDungeonBrick, "dungeon brick below ground (nightmare)");
+            AssertBreaks(molten, 140, 148, z, TileID.BlueDungeonBrick, 2, "dungeon brick below ground (molten)");
+
+            // Hellstone (65%): Copper & Gold blocked, Nightmare breaks in 4 hits (65/2 = 32 -> 4 hits)
+            AssertBlocked(copper, 142, 148, z, TileID.Hellstone, "hellstone (copper)");
+            AssertBlocked(gold, 142, 148, z, TileID.Hellstone, "hellstone (gold)");
+            AssertBreaks(nightmare, 142, 148, z, TileID.Hellstone, 4, "hellstone (nightmare)");
+
+            // Hardmode ores: Cobalt (100%), Mythril (110%), Adamantite (150%), Chlorophyte (200%)
+            AssertBlocked(nightmare, 144, 148, z, TileID.Cobalt, "cobalt (nightmare)");
+            AssertBreaks(molten, 144, 148, z, TileID.Cobalt, 2, "cobalt (molten)");
+
+            AssertBlocked(molten, 145, 148, z, TileID.Mythril, "mythril (molten)");
+            AssertBreaks(cobaltPick, 145, 148, z, TileID.Mythril, 3, "mythril (cobalt)");
+
+            AssertBlocked(cobaltPick, 146, 148, z, TileID.Adamantite, "adamantite (cobalt)");
+            AssertBreaks(mythrilPick, 146, 148, z, TileID.Adamantite, 3, "adamantite (mythril)");
+
+            AssertBlocked(adamantitePick, 147, 148, z, TileID.Chlorophyte, "chlorophyte (adamantite)");
+            AssertBreaks(pickaxeAxe, 147, 148, z, TileID.Chlorophyte, 3, "chlorophyte (pickaxe axe)");
+
+            // Lihzahrd Brick (210%): Pickaxe Axe (200%) blocked, Picksaw (210%) breaks in 2 hits (210/4 = 52 -> 2 hits)
+            AssertBlocked(copper, 148, 148, z, TileID.LihzahrdBrick, "lihzahrd (copper)");
+            AssertBlocked(pickaxeAxe, 148, 148, z, TileID.LihzahrdBrick, "lihzahrd (pickaxe axe)");
+            AssertBreaks(picksaw, 148, 148, z, TileID.LihzahrdBrick, 2, "lihzahrd (picksaw)");
+
+            // Normal pace check: Copper Pickaxe on Dirt (2 hits) and Stone (3 hits)
+            AssertBreaks(copper, 149, 148, z, TileID.Dirt, 2, "dirt (copper)");
+            AssertBreaks(copper, 149, 148, z, TileID.Stone, 3, "stone (copper)");
+        }
+
+        // Modded MinPick & MineResist check (on HomeZ and off HomeZ)
+        ushort modType = TileID.Count;
+        var tilesList = (IList<ModTile>)typeof(TileLoader).GetField("tiles", Any).GetValue(null);
+        int prevTileCount = TileLoader.TileCount;
+        bool[] origSolid = Main.tileSolid, origTop = Main.tileSolidTop, origNoFail = Main.tileNoFail,
+            origDungeon = Main.tileDungeon, origRope = Main.tileRope, origAxe = Main.tileAxe, origHammer = Main.tileHammer;
+        try
+        {
+            static void Grow(ref bool[] arr, int size) { Array.Resize(ref arr, size); }
+            int newSize = modType + 1;
+            Grow(ref Main.tileSolid, newSize); Main.tileSolid[modType] = true;
+            Grow(ref Main.tileSolidTop, newSize); Main.tileSolidTop[modType] = false;
+            Grow(ref Main.tileNoFail, newSize); Main.tileNoFail[modType] = false;
+            Grow(ref Main.tileDungeon, newSize); Main.tileDungeon[modType] = false;
+            Grow(ref Main.tileRope, newSize); Main.tileRope[modType] = false;
+            Grow(ref Main.tileAxe, newSize); Main.tileAxe[modType] = false;
+            Grow(ref Main.tileHammer, newSize); Main.tileHammer[modType] = false;
+            tilesList.Add(new FakeModTile(modType, minPick: 120, mineResist: 2f));
+            typeof(TileLoader).GetField("nextTile", Any).SetValue(null, newSize);
+
+            foreach (int z in new[] { World3D.HomeZ, World3D.HomeZ + 20 })
+            {
+                AssertBlocked(cobaltPick, 152, 148, z, modType, "modded tile MinPick=120 (cobalt 110)");
+                // Mythril 150 / MineResist 2f = 75 -> 2 hits to reach 100
+                AssertBreaks(mythrilPick, 152, 148, z, modType, 2, "modded tile MineResist=2 (mythril 150)");
+            }
+        }
+        finally
+        {
+            if (tilesList.Count > 0 && tilesList[^1] is FakeModTile)
+                tilesList.RemoveAt(tilesList.Count - 1);
+            typeof(TileLoader).GetField("nextTile", Any).SetValue(null, prevTileCount);
+            Main.tileSolid = origSolid;
+            Main.tileSolidTop = origTop;
+            Main.tileNoFail = origNoFail;
+            Main.tileDungeon = origDungeon;
+            Main.tileRope = origRope;
+            Main.tileAxe = origAxe;
+            Main.tileHammer = origHammer;
+            SyntheticWorld.Clear(152, 148);
+            World3D.Reset();
+        }
+
+        // Mining speed: pickSpeed & useTime (and drills ignore pickSpeed like vanilla)
+        PlaceAt(153, 148, World3D.HomeZ, TileID.Stone);
+        p.inventory[0] = copper;
+        p.selectedItem = 0;
+        p.pickSpeed = 1.0f;
+        updateMine.Invoke(sys, new object[] { p, new Raycast3D.HitResult(153, 148, World3D.HomeZ, -1, 0, 0, 2f), Vector3.UnitX });
+        float cdBase = (float)cooldownField.GetValue(sys);
+
+        p.pickSpeed = 0.25f;
+        updateMine.Invoke(sys, new object[] { p, new Raycast3D.HitResult(153, 148, World3D.HomeZ, -1, 0, 0, 2f), Vector3.UnitX });
+        float cdFast = (float)cooldownField.GetValue(sys);
+        Checks.Assert(MathF.Abs(cdBase - 15f / 60f) < 0.005f, $"base pick cooldown was {cdBase:F3}s, expected 0.250s");
+        Checks.Assert(cdFast < 0.08f, $"pickSpeed=0.25 cooldown was {cdFast:F3}s, expected ~0.050s");
+
+        // Drill (channel=true) uses useTime directly, unaffected by pickSpeed
+        PlaceAt(154, 148, World3D.HomeZ, TileID.LihzahrdBrick);
+        p.inventory[0] = laserDrill;
+        p.pickSpeed = 0.25f;
+        updateMine.Invoke(sys, new object[] { p, new Raycast3D.HitResult(154, 148, World3D.HomeZ, -1, 0, 0, 2f), Vector3.UnitX });
+        float cdDrill = (float)cooldownField.GetValue(sys);
+        Checks.Assert(MathF.Abs(cdDrill - 6f / 60f) < 0.005f, $"drill cooldown was {cdDrill:F3}s, expected 0.100s");
+
+        // tileBoost reach check
+        MethodInfo toolReach = typeof(TerrariumSystem).GetMethod("ToolReach", Any);
+        Checks.Assert(toolReach != null, "TerrariumSystem.ToolReach missing");
+        float rCopper = (float)toolReach.Invoke(null, new object[] { p, copper, 7f, false });
+        float rMolten = (float)toolReach.Invoke(null, new object[] { p, molten, 7f, false });
+        float rPicksaw = (float)toolReach.Invoke(null, new object[] { p, picksaw, 7f, false });
+        float rLaser = (float)toolReach.Invoke(null, new object[] { p, laserDrill, 7f, false });
+        Checks.Assert(rCopper < rMolten && rMolten < rPicksaw && rPicksaw < rLaser && MathF.Abs((rLaser - rMolten) - 10f) < 0.01f,
+            $"tileBoost reach wrong: copper={rCopper}, molten={rMolten}, picksaw={rPicksaw}, laser={rLaser}");
+
+        // Mining swell progress & InstantMine still work
+        PlaceAt(155, 148, World3D.HomeZ, TileID.Stone);
+        p.inventory[0] = copper;
+        p.pickSpeed = 1f;
+        updateMine.Invoke(sys, new object[] { p, new Raycast3D.HitResult(155, 148, World3D.HomeZ, -1, 0, 0, 2f), Vector3.UnitX });
+        Checks.Assert(SandboxHooks.HasMiningTarget && SandboxHooks.MiningProgress >= 0.30f && SandboxHooks.MiningProgress < 0.50f,
+            $"mining swell progress wrong after 1 hit: has={SandboxHooks.HasMiningTarget}, prog={SandboxHooks.MiningProgress}");
+
+        SandboxHooks.InstantMine = true;
+        PlaceAt(156, 148, World3D.HomeZ, TileID.Stone);
+        int instantHits = SwingUntilBreak(sys, updateMine, p, 156, 148, World3D.HomeZ, 3);
+        SandboxHooks.InstantMine = false;
+        Checks.Assert(instantHits == 1, $"InstantMine took {instantHits} hits");
+    }
+
+    private static Item MakeTool(int id, int pick = 0, int axe = 0, int hammer = 0, int useTime = 15, int tileBoost = 0) => new()
+    {
+        type = id,
+        pick = pick,
+        axe = axe,
+        hammer = hammer,
+        useTime = useTime,
+        useAnimation = useTime,
+        tileBoost = tileBoost,
+        stack = 1,
+        maxStack = 1,
+        attackSpeedOnlyAffectsWeaponAnimation = true
+    };
+
+    // Item 2: Axe power/speed on trees & cactus, hammer power on Shadow Orbs & walls,
+    // Demon/Crimson Altar hardmode + >=80% hammer gate (hurts for half HP if not allowed),
+    // and vanilla block sloping on HomeZ with 3D mesh geometry for half/sloped blocks.
+    public static void AxeAndHammer()
+    {
+        Player p = SetupArena();
+        var sys = new TerrariumSystem();
+        MethodInfo updateMine = typeof(TerrariumSystem).GetMethod("UpdateMiningProgress", Any);
+        MethodInfo chopTree = typeof(TerrariumSystem).GetMethod("TryChopTree", Any);
+        FieldInfo cooldownField = typeof(TerrariumSystem).GetField("_mineCooldown", Any);
+
+        // 1. Axe power & speed on Trees and Cactus
+        Item copperAxe = MakeTool(ItemID.CopperAxe, axe: 7, useTime: 21);
+        Item moltenHamaxe = MakeTool(ItemID.MoltenHamaxe, axe: 30, hammer: 70, useTime: 14);
+
+        int ChopCount(Item axe, ushort tileType, int tx, int ty, out float cd)
+        {
+            SyntheticWorld.Set(tx, ty, tileType);
+            World3D.Reset();
+            p.inventory[0] = axe;
+            p.selectedItem = 0;
+            float z = World3D.GetPropZ(tx, ty, tileType);
+            var eye = new Vector3(tx + 0.5f, -ty - 0.5f, z + 2.5f);
+            cd = 0f;
+            for (int hit = 1; hit <= 30; hit++)
+            {
+                bool did = (bool)chopTree.Invoke(sys, new object[] { eye, -Vector3.UnitZ });
+                Checks.Assert(did, $"axe failed to hit {tileType} on swing {hit}");
+                cd = (float)cooldownField.GetValue(sys);
+                if (!Main.tile[tx, ty].HasTile)
+                    return hit;
+            }
+            return -1;
+        }
+
+        // Copper Axe (axe=7 -> 8 dmg/hit -> 13 hits, cd=21/60=0.35s) vs Molten Hamaxe (axe=30 -> 36 dmg/hit -> 3 hits, cd=14/60)
+        int copperTreeHits = ChopCount(copperAxe, TileID.Trees, 140, FloorY - 1, out float copperTreeCd);
+        int moltenTreeHits = ChopCount(moltenHamaxe, TileID.Trees, 142, FloorY - 1, out float moltenTreeCd);
+        int copperCactusHits = ChopCount(copperAxe, TileID.Cactus, 144, FloorY - 1, out _);
+        Checks.Assert(copperTreeHits == 13, $"copper axe tree took {copperTreeHits} hits, expected 13");
+        Checks.Assert(moltenTreeHits == 3, $"molten hamaxe tree took {moltenTreeHits} hits, expected 3");
+        Checks.Assert(MathF.Abs(copperTreeCd - 21f / 60f) < 0.005f, $"copper axe cd={copperTreeCd:F3}s, expected 0.350s");
+        Checks.Assert(MathF.Abs(moltenTreeCd - 14f / 60f) < 0.005f, $"molten hamaxe cd={moltenTreeCd:F3}s, expected 0.233s");
+        Checks.Assert(copperCactusHits == 4, $"copper axe cactus took {copperCactusHits} hits, expected 4");
+
+        // 2. Hammer power on Shadow Orbs
+        Item woodHammer = MakeTool(ItemID.WoodenHammer, hammer: 25, useTime: 25);
+        Item copperHammer = MakeTool(ItemID.CopperHammer, hammer: 35, useTime: 23);
+        Item pwnhammer = MakeTool(ItemID.Pwnhammer, hammer: 80, useTime: 19);
+
+        int HitSpecialUntilBreak(Item tool, ushort tileType, int tx, int ty, int maxSwings)
+        {
+            SyntheticWorld.Set(tx, ty, tileType);
+            World3D.Reset();
+            p.inventory[0] = tool;
+            p.selectedItem = 0;
+            var hit = new Raycast3D.HitResult(tx, ty, World3D.HomeZ, -1, 0, 0, 2f);
+            for (int s = 1; s <= maxSwings; s++)
+            {
+                updateMine.Invoke(sys, new object[] { p, hit, Vector3.UnitX });
+                if (!Main.tile[tx, ty].HasTile)
+                    return s;
+            }
+            return -1;
+        }
+
+        Checks.Assert(HitSpecialUntilBreak(woodHammer, TileID.ShadowOrbs, 146, FloorY - 1, 10) == 4, "wooden hammer shadow orb should take 4 hits");
+        Checks.Assert(HitSpecialUntilBreak(pwnhammer, TileID.ShadowOrbs, 146, FloorY - 1, 10) == 2, "pwnhammer shadow orb should take 2 hits");
+
+        // 3. Demon Altar: pre-Hardmode or hammer < 80 fails and hurts player for half HP; Hardmode + hammer >= 80 breaks in 2 hits
+        Main.hardMode = false;
+        p.statLife = 500;
+        p.immune = false;
+        p.immuneTime = 0;
+        Checks.Assert(HitSpecialUntilBreak(pwnhammer, TileID.DemonAltar, 148, FloorY - 1, 1) == -1, "altar broke pre-hardmode");
+        Checks.Assert(p.statLife < 400, $"hitting altar pre-hardmode did not hurt player (life={p.statLife})");
+
+        Main.hardMode = true;
+        p.statLife = 500;
+        p.immune = false;
+        p.immuneTime = 0;
+        Checks.Assert(HitSpecialUntilBreak(copperHammer, TileID.DemonAltar, 148, FloorY - 1, 1) == -1, "altar broke with hammer<80");
+        Checks.Assert(p.statLife < 400, $"hitting altar with weak hammer did not hurt player (life={p.statLife})");
+
+        p.statLife = 500;
+        p.immune = false;
+        p.immuneTime = 0;
+        int altarHits = HitSpecialUntilBreak(pwnhammer, TileID.DemonAltar, 148, FloorY - 1, 5);
+        Checks.Assert(altarHits == 2 && p.statLife == 500, $"pwnhammer hardmode altar took {altarHits} hits, life={p.statLife}");
+
+        // 4. Wall hammering: CanPlayerSmashWall + hammer * 1.5 damage
+        MethodInfo hammerWall = typeof(TerrariumSystem).GetMethod("TryHammerWallAt", Any);
+        Checks.Assert(hammerWall != null, "TerrariumSystem.TryHammerWallAt missing");
+        // Enclosed 3x3 unsafe dirt wall -> center cannot be hammered
+        Checks.Assert(!Main.wallHouse[WallID.DirtUnsafe], "2D ref failed: DirtUnsafe is a house wall");
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                SyntheticWorld.Wall(155 + dx, FloorY - 3 + dy, WallID.DirtUnsafe);
+        p.inventory[0] = pwnhammer;
+        p.selectedItem = 0;
+        hammerWall.Invoke(sys, new object[] { p, 155, FloorY - 3, Vector3.UnitZ });
+        Checks.Assert(Main.tile[155, FloorY - 3].WallType == WallID.DirtUnsafe, "broke enclosed natural wall");
+        // House wall (Wood): wooden hammer (25 * 1.5 = 37) takes 3 hits; pwnhammer (80 * 1.5 = 120) takes 1 hit
+        SyntheticWorld.Wall(160, FloorY - 3, WallID.Wood);
+        p.inventory[0] = woodHammer;
+        int wallHits = 0;
+        for (int s = 1; s <= 5 && Main.tile[160, FloorY - 3].WallType != WallID.None; s++)
+        {
+            hammerWall.Invoke(sys, new object[] { p, 160, FloorY - 3, Vector3.UnitZ });
+            wallHits = s;
+        }
+        Checks.Assert(wallHits == 3 && Main.tile[160, FloorY - 3].WallType == WallID.None, $"wood hammer wall took {wallHits} hits, expected 3");
+        SyntheticWorld.Wall(161, FloorY - 3, WallID.Wood);
+        p.inventory[0] = pwnhammer;
+        hammerWall.Invoke(sys, new object[] { p, 161, FloorY - 3, Vector3.UnitZ });
+        Checks.Assert(Main.tile[161, FloorY - 3].WallType == WallID.None, "pwnhammer did not break house wall in 1 hit");
+
+        // 5. Block sloping on HomeZ + 3D mesh renders half-block & sloped wedge
+        MethodInfo poundBlock = typeof(TerrariumSystem).GetMethod("TryPoundBlock", Any);
+        Checks.Assert(poundBlock != null, "TerrariumSystem.TryPoundBlock missing");
+        SyntheticWorld.Set(165, FloorY - 1, TileID.Stone);
+        World3D.Reset();
+        p.inventory[0] = pwnhammer;
+        var blockHit = new Raycast3D.HitResult(165, FloorY - 1, World3D.HomeZ, -1, 0, 0, 2f);
+        Checks.Assert((bool)poundBlock.Invoke(sys, new object[] { p, blockHit, Vector3.UnitX }), "pound 1 failed");
+        Checks.Assert(Main.tile[165, FloorY - 1].IsHalfBlock && Main.tile[165, FloorY - 1].Slope == 0, "click 1 did not make half block");
+
+        var seenSlopes = new HashSet<SlopeType>();
+        for (int i = 0; i < 4; i++)
+        {
+            Checks.Assert((bool)poundBlock.Invoke(sys, new object[] { p, blockHit, Vector3.UnitX }), $"pound slope {i} failed");
+            seenSlopes.Add(Main.tile[165, FloorY - 1].Slope);
+        }
+        Checks.Assert(seenSlopes.Count == 4 && !seenSlopes.Contains(SlopeType.Solid), $"did not cycle all 4 slopes: {string.Join(",", seenSlopes)}");
+        Checks.Assert((bool)poundBlock.Invoke(sys, new object[] { p, blockHit, Vector3.UnitX }), "pound back to solid failed");
+        Checks.Assert(!Main.tile[165, FloorY - 1].IsHalfBlock && Main.tile[165, FloorY - 1].Slope == SlopeType.Solid, "did not return to solid block");
+
+        // Verify 3D chunk mesh actually emits half-block and wedge vertices on HomeZ
+        Checks.Assert(World3D.PlaceBlock(170, FloorY - 1, World3D.HomeZ, TileID.Stone), "place half block");
+        Tile halfT = Main.tile[170, FloorY - 1];
+        halfT.IsHalfBlock = true;
+        Checks.Assert(World3D.PlaceBlock(174, FloorY - 1, World3D.HomeZ, TileID.Stone), "place slope block");
+        Tile slopeT = Main.tile[174, FloorY - 1];
+        slopeT.Slope = SlopeType.SlopeDownLeft;
+        var renderer = (Renderer3D)typeof(RendererChecks).GetMethod("NewRenderer", Any).Invoke(null, null);
+        typeof(RendererChecks).GetMethod("Settle", Any).Invoke(null, new object[] { renderer,
+            typeof(RendererChecks).GetMethod("View", Any).Invoke(null, new object[] { 172, FloorY - 2, false }) });
+        var chunk = renderer.Chunks.Single(c => c.Core.Contains(170, FloorY - 1));
+        float yBot = -FloorY;
+        float yTop = -(FloorY - 1);
+        var halfVerts = chunk.CpuVertices.Where(v =>
+            v.Position.X >= 169.99f && v.Position.X <= 171.01f
+            && v.Position.Y >= yBot + 0.01f && v.Position.Y <= yTop + 0.01f
+            && v.Position.Z >= World3D.HomeZ - 0.01f && v.Position.Z <= World3D.HomeZ + 1.01f).ToList();
+        Checks.Assert(halfVerts.Count > 0 && halfVerts.Max(v => v.Position.Y) <= yBot + 0.51f,
+            $"half-block mesh not half height (count={halfVerts.Count}, maxY={(halfVerts.Count > 0 ? halfVerts.Max(v => v.Position.Y) : 0)})");
+        var slopeChunk = renderer.Chunks.Single(c => c.Core.Contains(174, FloorY - 1));
+        var slopeVerts = slopeChunk.CpuVertices.Where(v =>
+            v.Position.X >= 173.99f && v.Position.X <= 175.01f
+            && v.Position.Y >= yBot + 0.01f && v.Position.Y <= yTop + 0.01f
+            && v.Position.Z >= World3D.HomeZ - 0.01f && v.Position.Z <= World3D.HomeZ + 1.01f).ToList();
+        // SlopeDownLeft has no vertex at top-right (x=175, y=yTop)
+        bool hasTopRight = slopeVerts.Any(v => MathF.Abs(v.Position.X - 175f) < 0.01f && MathF.Abs(v.Position.Y - yTop) < 0.01f);
+        bool hasTopLeft = slopeVerts.Any(v => MathF.Abs(v.Position.X - 174f) < 0.01f && MathF.Abs(v.Position.Y - yTop) < 0.01f);
+        Checks.Assert(slopeVerts.Count > 0 && hasTopLeft && !hasTopRight,
+            $"SlopeDownLeft mesh wrong (count={slopeVerts.Count}, topLeft={hasTopLeft}, topRight={hasTopRight})");
+    }
+
+    // Item 3: Actuated blocks are non-solid in 3D for player, mobs and projectiles,
+    // remain visible/targetable, and are drawn dimmed (~40% brightness).
+    public static void ActuatedBlocks()
+    {
+        Player p = SetupArena();
+        int hz = World3D.HomeZ;
+        int offZ = hz + 20;
+
+        // 1. Actuated wall on HomeZ: non-solid, still visible (TryGetTileType == true)
+        for (int y = FloorY - 3; y <= FloorY - 1; y++)
+        {
+            Checks.Assert(World3D.PlaceBlock(160, y, hz, TileID.Stone), "place wall on HomeZ");
+            Tile t = Main.tile[160, y];
+            t.IsActuated = true;
+        }
+        Checks.Assert(!World3D.IsSolid(160, FloorY - 1, hz), "actuated stone on HomeZ is still solid");
+        Checks.Assert(World3D.TryGetTileType(160, FloorY - 1, hz, out ushort actType) && actType == TileID.Stone,
+            "actuated stone disappeared from TryGetTileType");
+
+        // Actuated platform on HomeZ is non-solid too
+        SyntheticWorld.Set(162, FloorY - 2, TileID.Platforms);
+        Tile plat = Main.tile[162, FloorY - 2];
+        plat.IsActuated = true;
+        World3D.Reset();
+        // Re-place our HomeZ wall after Reset
+        for (int y = FloorY - 3; y <= FloorY - 1; y++)
+        {
+            SyntheticWorld.Set(160, y, TileID.Stone);
+            Tile t = Main.tile[160, y];
+            t.IsActuated = true;
+        }
+        World3D.Reset();
+        Checks.Assert(!World3D.IsPlatform(162, FloorY - 2, hz), "actuated platform on HomeZ is still a platform");
+
+        // 2. Player3D passes right through actuated HomeZ wall
+        var body = new Player3D { Position = new Vector3(157.5f, -FloorY, hz + 0.5f) };
+        for (int t = 0; t < 120; t++)
+            body.UpdateDiorama(1f / 60f, 1f, 0f, false, false, false, p);
+        Checks.Assert(body.Position.X > 161.5f, $"Player3D blocked by actuated wall: x={body.Position.X:F2}");
+
+        // 3. Mob (Enemy3D) passes right through actuated HomeZ wall
+        RangedChecks.Setup();
+        Main.dayTime = false;
+        // Build actuated wall across HomeZ +/- 1 with solid flanking walls at HomeZ +/- 2 so the zombie must pass through it
+        for (int y = FloorY - 5; y <= FloorY - 1; y++)
+        {
+            SyntheticWorld.Set(160, y, TileID.Stone);
+            Tile t = Main.tile[160, y];
+            t.IsActuated = true;
+        }
+        World3D.Reset();
+        for (int y = FloorY - 5; y <= FloorY - 1; y++)
+        {
+            World3D.SetActuated(160, y, hz - 1, true);
+            World3D.SetActuated(160, y, hz + 1, true);
+            World3D.PlaceBlock(160, y, hz - 2, TileID.Stone);
+            World3D.PlaceBlock(160, y, hz + 2, TileID.Stone);
+        }
+        RangedChecks.Stand(164, hz + 0.5f);
+        NPC zombie = RangedChecks.Spawn(NPCID.Zombie, 158, hz + 0.5f);
+        PropertyInfo active3D = typeof(TerrariumSystem).GetProperty("Active3D", Any);
+        active3D.SetValue(null, true);
+        try
+        {
+            for (int t = 0; t < 240 && Enemy3D.GetWorldCenter(zombie).X <= 161.5f; t++)
+            {
+                zombie.life = zombie.lifeMax;
+                Main.player[0].statLife = 500;
+                RangedChecks.Tick();
+            }
+            float zomX = Enemy3D.GetWorldCenter(zombie).X;
+            zombie.active = false;
+            Checks.Assert(zomX > 161f, $"Enemy3D blocked by actuated wall: x={zomX:F2}");
+
+            // 4. Projectiles pass through actuated wall both on HomeZ and off HomeZ
+            ProjectileChecks.Setup();
+            active3D.SetValue(null, true);
+            for (int y = FloorY - 3; y <= FloorY - 1; y++)
+            {
+                SyntheticWorld.Set(160, y, TileID.Stone);
+                Tile t = Main.tile[160, y];
+                t.IsActuated = true;
+            }
+            World3D.Reset();
+            // Clear corridor off HomeZ so only our placed actuated wall stands at x=160, z=offZ
+            for (int x = 155; x <= 165; x++)
+                for (int y = FloorY - 4; y <= FloorY - 1; y++)
+                    World3D.MineBlock(x, y, offZ);
+            MethodInfo setActuated = typeof(World3D).GetMethod("SetActuated", Any);
+            Checks.Assert(setActuated != null, "World3D.SetActuated missing");
+            for (int y = FloorY - 3; y <= FloorY - 1; y++)
+            {
+                Checks.Assert(World3D.PlaceBlock(160, y, offZ, TileID.Stone), "place off-HomeZ wall");
+                setActuated.Invoke(null, new object[] { 160, y, offZ, true });
+                Checks.Assert(!World3D.IsSolid(160, y, offZ), "off-HomeZ actuated stone is still solid");
+            }
+            // Fire projectile on HomeZ and off HomeZ through x=160
+            foreach (float projZ in new[] { hz + 0.5f, offZ + 0.5f })
+            {
+                TerrariumSystem.Player.Position = new Vector3(157.5f, -FloorY, projZ);
+                TerrariumSystem.Player.SyncToTerraria(Main.player[0]);
+                int idx = Projectile.NewProjectile(new Terraria.DataStructures.EntitySource_Parent(Main.player[0]),
+                    157.5f * 16f, (FloorY - 2) * 16f + 8f, 8f, 0f, ProjectileID.WoodenArrowFriendly, 10, 0f, 0);
+                Projectile pr = Main.projectile[idx];
+                pr.aiStyle = 0; // straight flight
+                for (int t = 0; t < 20 && pr.active; t++)
+                    pr.Update(idx);
+                Checks.Assert(pr.active && pr.Center.X / 16f > 162f,
+                    $"projectile at z={projZ} blocked by actuated wall (active={pr.active}, x={pr.Center.X / 16f:F2})");
+                pr.active = false;
+            }
+        }
+        finally
+        {
+            active3D.SetValue(null, false);
+        }
+
+        // 5. Visual dimming in 3D chunk mesh (normal vs actuated stone on HomeZ)
+        SetupArena();
+        Checks.Assert(World3D.PlaceBlock(170, FloorY - 1, hz, TileID.Stone), "place normal stone");
+        Checks.Assert(World3D.PlaceBlock(174, FloorY - 1, hz, TileID.Stone), "place actuated stone");
+        Tile dimT = Main.tile[174, FloorY - 1];
+        dimT.IsActuated = true;
+        var renderer = (Renderer3D)typeof(RendererChecks).GetMethod("NewRenderer", Any).Invoke(null, null);
+        typeof(RendererChecks).GetMethod("Settle", Any).Invoke(null, new object[] { renderer,
+            typeof(RendererChecks).GetMethod("View", Any).Invoke(null, new object[] { 172, FloorY - 2, false }) });
+        float yBot = -FloorY, yTop = -(FloorY - 1);
+        float AvgBrightness(int tx)
+        {
+            var chunk = renderer.Chunks.Single(c => c.Core.Contains(tx, FloorY - 1));
+            var verts = chunk.CpuVertices.Where(v =>
+                v.Position.X >= tx - 0.01f && v.Position.X <= tx + 1.01f
+                && v.Position.Y >= yBot + 0.01f && v.Position.Y <= yTop + 0.01f
+                && v.Position.Z >= hz - 0.01f && v.Position.Z <= hz + 1.01f).ToList();
+            Checks.Assert(verts.Count > 0, $"no mesh vertices at ({tx}, {FloorY - 1}, {hz})");
+            return verts.Average(v => (v.Color.R + v.Color.G + v.Color.B) / 3f);
+        }
+        float normalBright = AvgBrightness(170);
+        float actuatedBright = AvgBrightness(174);
+        Checks.Assert(actuatedBright < normalBright * 0.55f && actuatedBright > normalBright * 0.20f,
+            $"actuated block not dimmed to ~40%: normal={normalBright:F1}, actuated={actuatedBright:F1}");
+    }
+
+    // Item 4: Sand, silt, slush and other falling blocks fall when their support is mined
+    // or blown up off the vanilla 2D layer too, land, stack, hurt like vanilla, and settle
+    // with zero idle work.
+    public static void FallingBlocks()
+    {
+        Player p = SetupArena();
+        int offZ = World3D.HomeZ + 20;
+        // Clear open air corridor at offZ from FloorY-12..FloorY-1 and ensure solid floor at FloorY
+        for (int x = 140; x <= 190; x++)
+        {
+            for (int y = FloorY - 12; y < FloorY; y++)
+                World3D.MineBlock(x, y, offZ);
+            if (!World3D.IsSolid(x, FloorY, offZ))
+                World3D.PlaceBlock(x, FloorY, offZ, TileID.Stone);
+        }
+
+        Type fbType = typeof(World3D).Assembly.GetType("Terrarium3D.FallingBlocks3D");
+        Checks.Assert(fbType != null, "FallingBlocks3D class missing");
+        MethodInfo step = fbType.GetMethod("Step", Any);
+        PropertyInfo activeCount = fbType.GetProperty("ActiveCount", Any);
+        PropertyInfo pendingCount = fbType.GetProperty("PendingCount", Any);
+        Checks.Assert(step != null && activeCount != null && pendingCount != null, "FallingBlocks3D API missing");
+
+        void SettleFalling(Player pl, Player3D p3d, int maxTicks = 180)
+        {
+            for (int t = 0; t < maxTicks; t++)
+            {
+                step.Invoke(null, new object[] { pl, p3d, 32 });
+                if ((int)activeCount.GetValue(null) == 0 && (int)pendingCount.GetValue(null) == 0)
+                    break;
+            }
+        }
+
+        // 1. Mining support beneath stacked Sand + Silt + Slush off HomeZ -> all 3 fall and stack in order
+        Checks.Assert(World3D.PlaceBlock(150, FloorY - 4, offZ, TileID.Stone), "place support");
+        Checks.Assert(World3D.PlaceBlock(150, FloorY - 5, offZ, TileID.Sand), "place sand");
+        Checks.Assert(World3D.PlaceBlock(150, FloorY - 6, offZ, TileID.Silt), "place silt");
+        Checks.Assert(World3D.PlaceBlock(150, FloorY - 7, offZ, TileID.Slush), "place slush");
+
+        Checks.Assert(World3D.MineBlock(150, FloorY - 4, offZ), "mine support");
+        SettleFalling(null, null);
+
+        Checks.Assert(!World3D.IsSolid(150, FloorY - 5, offZ) && !World3D.IsSolid(150, FloorY - 6, offZ) && !World3D.IsSolid(150, FloorY - 7, offZ),
+            "falling blocks stayed floating after support mined");
+        Checks.Assert(World3D.TryGetTileType(150, FloorY - 1, offZ, out ushort b1) && b1 == TileID.Sand, $"bottom landed block was {b1}, expected Sand");
+        Checks.Assert(World3D.TryGetTileType(150, FloorY - 2, offZ, out ushort b2) && b2 == TileID.Silt, $"middle landed block was {b2}, expected Silt");
+        Checks.Assert(World3D.TryGetTileType(150, FloorY - 3, offZ, out ushort b3) && b3 == TileID.Slush, $"top landed block was {b3}, expected Slush");
+
+        // 2. Explosion (CarveSphereCrater) beneath Ebonsand, Crimsand, Pearlsand, ShellPile off HomeZ
+        ushort[] others = { TileID.Ebonsand, TileID.Crimsand, TileID.Pearlsand, TileID.ShellPile };
+        for (int i = 0; i < others.Length; i++)
+        {
+            int x = 156 + i * 3;
+            Checks.Assert(World3D.PlaceBlock(x, FloorY - 4, offZ, TileID.Stone), "place blast support");
+            Checks.Assert(World3D.PlaceBlock(x, FloorY - 5, offZ, others[i]), $"place {others[i]}");
+            World3D.CarveSphereCrater(x, FloorY - 4, offZ, 0.5f);
+        }
+        SettleFalling(null, null);
+        for (int i = 0; i < others.Length; i++)
+        {
+            int x = 156 + i * 3;
+            Checks.Assert(World3D.TryGetTileType(x, FloorY - 1, offZ, out ushort landed) && landed == others[i],
+                $"blasted falling block {others[i]} did not land at ({x}, {FloorY - 1}, {offZ}), got {landed}");
+        }
+
+        // 3. Falling sand hurts player at same Z, does NOT hurt player on another Z
+        Checks.Assert(World3D.PlaceBlock(172, FloorY - 5, offZ, TileID.Stone), "place drop support");
+        Checks.Assert(World3D.PlaceBlock(172, FloorY - 6, offZ, TileID.Sand), "place drop sand");
+        p.statLife = 500; p.immune = false; p.immuneTime = 0;
+        TerrariumSystem.Player.Position = new Vector3(172.5f, -FloorY, offZ + 0.5f);
+        World3D.MineBlock(172, FloorY - 5, offZ);
+        SettleFalling(p, TerrariumSystem.Player);
+        Checks.Assert(p.statLife < 500, $"falling sand did not hurt player at same Z (life={p.statLife})");
+
+        Checks.Assert(World3D.PlaceBlock(175, FloorY - 5, offZ, TileID.Stone), "place drop support 2");
+        Checks.Assert(World3D.PlaceBlock(175, FloorY - 6, offZ, TileID.Sand), "place drop sand 2");
+        p.statLife = 500; p.immune = false; p.immuneTime = 0;
+        TerrariumSystem.Player.Position = new Vector3(175.5f, -FloorY, offZ + 10.5f);
+        World3D.MineBlock(175, FloorY - 5, offZ);
+        SettleFalling(p, TerrariumSystem.Player);
+        Checks.Assert(p.statLife == 500, $"falling sand hurt player 10 layers away (life={p.statLife})");
+
+        // 4. Falling sand hurts an active mob at the same Z
+        RangedChecks.Setup();
+        for (int y = FloorY - 10; y < FloorY; y++)
+            World3D.MineBlock(178, y, offZ);
+        if (!World3D.IsSolid(178, FloorY, offZ))
+            World3D.PlaceBlock(178, FloorY, offZ, TileID.Stone);
+        NPC mob = RangedChecks.Spawn(NPCID.Zombie, 178, offZ + 0.5f);
+        mob.life = mob.lifeMax = 200;
+        Checks.Assert(World3D.PlaceBlock(178, FloorY - 5, offZ, TileID.Stone), "place mob support");
+        Checks.Assert(World3D.PlaceBlock(178, FloorY - 6, offZ, TileID.Sand), "place mob sand");
+        World3D.MineBlock(178, FloorY - 5, offZ);
+        SettleFalling(null, null);
+        Checks.Assert(mob.life < 200, $"falling sand did not hurt mob (life={mob.life})");
+        mob.active = false;
+
+        // 5. Chest protection: sand directly supporting a 3D chest does NOT fall
+        Checks.Assert(World3D.PlaceBlock(182, FloorY - 3, offZ, TileID.Stone), "place chest base");
+        Checks.Assert(World3D.PlaceBlock(182, FloorY - 4, offZ, TileID.Sand), "place sand under chest");
+        Checks.Assert(World3D.PlaceBlock(183, FloorY - 4, offZ, TileID.Stone), "place chest right support");
+        Checks.Assert(Chest3D.Place(182, FloorY - 5, offZ, TileID.Containers, 0, ItemID.Chest), "place 3D chest");
+        Checks.Assert(World3D.MineBlock(182, FloorY - 3, offZ), "mine under sand supporting chest");
+        SettleFalling(null, null);
+        Checks.Assert(World3D.TryGetTileType(182, FloorY - 4, offZ, out ushort underChest) && underChest == TileID.Sand,
+            "sand supporting a 3D chest fell");
+
+        // 6. Settled state does zero work and allocates 0 bytes
+        Checks.Assert((int)activeCount.GetValue(null) == 0 && (int)pendingCount.GetValue(null) == 0, "falling blocks did not settle");
+        var stepFn = step.CreateDelegate<Action<Player, Player3D, int>>();
+        stepFn(p, TerrariumSystem.Player, 32); // warm JIT
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 60; i++)
+            stepFn(p, TerrariumSystem.Player, 32);
+        long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        Checks.Assert(allocAfter - allocBefore == 0, $"settled FallingBlocks3D.Step allocated {allocAfter - allocBefore} bytes");
+    }
+
+    // Holding Shift picks the tool for what the crosshair is on and letting go brings the item back; any kind
+    // of torch can be quick-placed, keeps its own colour and comes back as itself; the Smart Cursor builds past
+    // an edge and keeps torches apart.
+    public static void SmartTools()
+    {
+        Player p = SetupArena();
+        var sys = new TerrariumSystem();
+        int home = World3D.HomeZ, off = home + 20;
+        for (int i = 0; i < p.inventory.Length; i++)
+            p.inventory[i] = new Item();
+        Item sword = p.inventory[0] = new Item { type = ItemID.CopperShortsword, stack = 1 };
+        p.inventory[3] = MakeTool(ItemID.CopperPickaxe, pick: 35);
+        p.inventory[4] = MakeTool(ItemID.CopperAxe, axe: 7);
+        p.inventory[5] = MakeTool(ItemID.CopperHammer, hammer: 35);
+        Item ice = p.inventory[20] = new Item { type = ItemID.IceTorch, stack = 5, maxStack = 9999, consumable = true, createTile = TileID.Torches, placeStyle = 9 };
+        p.selectedItem = 0;
+
+        SyntheticWorld.Set(140, FloorY - 1, TileID.Trees);
+        SyntheticWorld.Set(146, FloorY - 1, TileID.DemonAltar);
+        World3D.Reset();
+        MethodInfo aimed = typeof(TerrariumSystem).GetMethod("AimedStrategy", Any);
+        FieldInfo aimEye = typeof(TerrariumSystem).GetField("_aimEye", Any), aimDir = typeof(TerrariumSystem).GetField("_aimDir", Any);
+        PropertyInfo target = typeof(TerrariumSystem).GetProperty("CurrentTarget", Any);
+        void Look(Vector3 eye, Vector3 at, int expected, string what)
+        {
+            Vector3 dir = Vector3.Normalize(at - eye);
+            aimEye.SetValue(sys, eye);
+            aimDir.SetValue(sys, dir);
+            target.SetValue(null, Raycast3D.Cast(eye, dir, 7f, out Raycast3D.HitResult hit) ? hit : null);
+            object[] args = { p, 0, 0 };
+            int strategy = (int)aimed.Invoke(sys, args);
+            SmartTools3D.Select(p, (int)args[1], (int)args[2], strategy, keepTool: false);
+            Checks.Assert(p.selectedItem == expected, $"Shift on {what} holds slot {p.selectedItem}, expected {expected}");
+        }
+        Vector3 TreeSpot(int x, ushort type) => new(x + 0.5f, -FloorY + 0.5f, World3D.GetPropZ(x, FloorY - 1, type));
+        try
+        {
+            void OpenAround(Vector3 at)
+            {
+                for (int x = (int)at.X - 4; x <= (int)at.X + 4; x++)
+                for (int y = FloorY - 4; y < FloorY; y++)
+                for (int z = (int)at.Z - 1; z <= (int)at.Z + 1; z++)
+                    if (World3D.IsSolid(x, y, z))
+                        World3D.MineBlock(x, y, z);
+            }
+            Vector3 stand = new(125.5f, -FloorY + 2.5f, home + 0.5f);
+            Look(stand, stand - Vector3.UnitY, 3, "the ground");
+            Vector3 tree = TreeSpot(140, TileID.Trees);
+            OpenAround(tree);
+            Look(tree + new Vector3(-3f, 0f, 0f), tree, 4, "a tree");
+            Vector3 altar = TreeSpot(146, TileID.DemonAltar);
+            OpenAround(altar);
+            Look(altar + new Vector3(3f, 0f, 0f), altar, 5, "an altar");
+            Look(stand + Vector3.UnitY * 7f, stand + Vector3.UnitY * 7f + Vector3.UnitX, 20, "open air");
+            Checks.Assert(p.nonTorch == 0, "Shift forgot the item to go back to");
+            p.selectedItem = 3;
+            SmartTools3D.Select(p, 125, 140, SmartTools3D.FarLight, keepTool: true);
+            Checks.Assert(p.selectedItem == 3, "digging through a wall swapped the pickaxe for a torch");
+            p.controlTorch = false;
+            p.SmartSelectLookup();
+            Checks.Assert(p.selectedItem == 0 && p.HeldItem == sword, "letting go of Shift did not bring the item back");
+
+            // Quick torch with no plain torch in the bag.
+            Checks.Assert(SmartTools3D.FindTorch(p, wet: false) == ice, "the quick torch key ignores ice torches");
+            Checks.Assert(SmartTools3D.FindTorch(p, wet: true) == null, "an ice torch burns under water");
+            World3D.MineBlock(130, FloorY - 1, off);
+            Checks.Assert(Placing3D.Place(p, ice, 130, FloorY - 1, off) && ice.stack == 4, "ice torch not placed off the middle");
+            ContentSamples.ItemsByType.TryAdd(ItemID.IceTorch, ice);
+            Checks.Assert(SmartTools3D.TorchStyle(130, FloorY - 1, off) == 9, "an ice torch burns like a plain one");
+            Checks.Assert(Placing3D.Take(130, FloorY - 1, off, TileID.Torches).Item == ItemID.IceTorch, "an ice torch comes back as another");
+
+            // Smart Cursor: past a ledge, and torches apart.
+            for (int x = 200; x <= 220; x++)
+            for (int y = FloorY - 8; y <= FloorY + 6; y++)
+            for (int z = off - 10; z <= off + 10; z++)
+                World3D.MineBlock(x, y, z);
+            for (int x = 200; x <= 205; x++)
+                World3D.PlaceBlock(x, FloorY, off, TileID.Stone);
+            var body = new Player3D { Position = new Vector3(205.5f, -FloorY, off + 0.5f) };
+            Vector3 eye = body.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+            Vector3 ahead = Vector3.Normalize(new Vector3(206.9f, -FloorY - 0.5f, off + 0.5f) - eye);
+            Checks.Assert(!Raycast3D.Cast(eye, ahead, 7f, out _), "the ledge is in the way of this check");
+            Checks.Assert(SmartTools3D.FindBuildCell(eye, ahead, 7f, body, false, out var next) && next == new SmartTools3D.Point3(206, FloorY, off),
+                $"building past a ledge went to {next}");
+            Vector3 down = Vector3.Normalize(new Vector3(202.5f, -FloorY, off + 0.5f) - eye);
+            Checks.Assert(SmartTools3D.FindTorchCell(eye, down, 7f, out var lit) && lit == new SmartTools3D.Point3(202, FloorY - 1, off), $"first torch went to {lit}");
+            Checks.Assert(World3D.PlaceProp(lit.X, lit.Y, lit.Z, TileID.Torches), "first torch not placed");
+            Checks.Assert(!SmartTools3D.FindTorchCell(eye, down, 7f, out var second)
+                || Math.Max(Math.Abs(second.X - lit.X), Math.Max(Math.Abs(second.Y - lit.Y), Math.Abs(second.Z - lit.Z))) > SmartTools3D.TorchSpacing,
+                $"a second torch crowds the first at {second}");
+        }
+        finally
+        {
+            target.SetValue(null, null);
+            p.nonTorch = -1;
+            World3D.Reset();
+            Placing3D.Reset();
+        }
+    }
+
+    // Item 5: Grass seeds and Staff/Axe of Regrowth convert only matching unactuated
+    // target blocks (never open air or wrong base), on Home and off-Home layers;
+    // Extractinator accepts silt, slush and desert fossil and drops vanilla loot.
+    public static void SeedsRegrowthExtractinator()
+    {
+        Player p = SetupArena();
+        int hz = World3D.HomeZ;
+        int offZ = hz + 20;
+        for (int x = 140; x <= 190; x++)
+            for (int y = FloorY - 8; y < FloorY; y++)
+                World3D.MineBlock(x, y, offZ);
+
+        // 1. Grass seeds MUST NOT place floating grass in open air
+        Item grassSeed = new() { type = ItemID.GrassSeeds, createTile = TileID.Grass, stack = 5, maxStack = 9999, consumable = true };
+        Checks.Assert(!Placing3D.Place(p, grassSeed, 150, FloorY - 2, hz) && grassSeed.stack == 5,
+            "grass seeds placed floating grass in open air on HomeZ");
+        Checks.Assert(!Placing3D.Place(p, grassSeed, 150, FloorY - 2, offZ) && grassSeed.stack == 5,
+            "grass seeds placed floating grass in open air off HomeZ");
+
+        // Grass seeds MUST NOT convert stone or mud or actuated dirt
+        SyntheticWorld.Set(151, FloorY - 1, TileID.Stone);
+        SyntheticWorld.Set(152, FloorY - 1, TileID.Mud);
+        SyntheticWorld.Set(153, FloorY - 1, TileID.Dirt);
+        Tile actDirt = Main.tile[153, FloorY - 1];
+        actDirt.IsActuated = true;
+        World3D.Reset();
+        Checks.Assert(!Placing3D.Place(p, grassSeed, 151, FloorY - 1, hz) && grassSeed.stack == 5, "grass seeds converted stone");
+        Checks.Assert(!Placing3D.Place(p, grassSeed, 152, FloorY - 1, hz) && grassSeed.stack == 5, "grass seeds converted mud");
+        Checks.Assert(!Placing3D.Place(p, grassSeed, 153, FloorY - 1, hz) && grassSeed.stack == 5, "grass seeds converted actuated dirt");
+
+        // Grass seeds convert unactuated Dirt on HomeZ and off HomeZ
+        SyntheticWorld.Set(154, FloorY - 1, TileID.Dirt);
+        World3D.Reset();
+        Checks.Assert(Placing3D.Place(p, grassSeed, 154, FloorY - 1, hz) && grassSeed.stack == 4
+            && Main.tile[154, FloorY - 1].TileType == TileID.Grass,
+            "grass seeds failed to convert dirt on HomeZ");
+
+        Checks.Assert(World3D.PlaceBlock(154, FloorY - 1, offZ, TileID.Dirt), "place off-Home dirt");
+        Checks.Assert(Placing3D.Place(p, grassSeed, 154, FloorY - 1, offZ) && grassSeed.stack == 3
+            && World3D.TryGetTileType(154, FloorY - 1, offZ, out ushort offGrass) && offGrass == TileID.Grass,
+            "grass seeds failed to convert dirt off HomeZ");
+
+        // Jungle grass seeds require Mud, NOT Dirt
+        Item jungleSeed = new() { type = ItemID.JungleGrassSeeds, createTile = TileID.JungleGrass, stack = 3, maxStack = 9999, consumable = true };
+        SyntheticWorld.Set(155, FloorY - 1, TileID.Dirt);
+        SyntheticWorld.Set(156, FloorY - 1, TileID.Mud);
+        World3D.Reset();
+        Checks.Assert(!Placing3D.Place(p, jungleSeed, 155, FloorY - 1, hz) && jungleSeed.stack == 3, "jungle seeds converted dirt");
+        Checks.Assert(Placing3D.Place(p, jungleSeed, 156, FloorY - 1, hz) && jungleSeed.stack == 2
+            && Main.tile[156, FloorY - 1].TileType == TileID.JungleGrass,
+            "jungle seeds failed to convert mud");
+
+        // 2. Staff of Regrowth & Axe of Regrowth: Dirt->Grass, Stone->Moss, GrayBrick->MossBrick, NOT air/sand/actuated dirt
+        MethodInfo tryRegrowth = typeof(Placing3D).GetMethod("TryUseRegrowth", Any);
+        Checks.Assert(tryRegrowth != null, "Placing3D.TryUseRegrowth missing");
+        Item staff = new() { type = ItemID.StaffofRegrowth, createTile = TileID.Grass, stack = 1, maxStack = 1 };
+        Item axe = new() { type = ItemID.AcornAxe, createTile = TileID.Grass, axe = 30, stack = 1, maxStack = 1 };
+
+        SyntheticWorld.Set(160, FloorY - 1, TileID.Dirt);
+        SyntheticWorld.Set(161, FloorY - 1, TileID.Stone);
+        SyntheticWorld.Set(162, FloorY - 1, TileID.GrayBrick);
+        SyntheticWorld.Set(163, FloorY - 1, TileID.Sand);
+        World3D.Reset();
+        // Air and sand refused
+        Checks.Assert(!(bool)tryRegrowth.Invoke(null, new object[] { p, staff, 164, FloorY - 2, hz }), "staff worked on air");
+        Checks.Assert(!(bool)tryRegrowth.Invoke(null, new object[] { p, staff, 163, FloorY - 1, hz }), "staff worked on sand");
+        // Dirt -> Grass (not consumed)
+        Checks.Assert((bool)tryRegrowth.Invoke(null, new object[] { p, staff, 160, FloorY - 1, hz })
+            && Main.tile[160, FloorY - 1].TileType == TileID.Grass && staff.stack == 1,
+            "staff did not convert dirt to grass");
+        // Axe of Regrowth: Stone -> Moss, GrayBrick -> MossBrick
+        Checks.Assert((bool)tryRegrowth.Invoke(null, new object[] { p, axe, 161, FloorY - 1, hz })
+            && Main.tileMoss[Main.tile[161, FloorY - 1].TileType] && axe.stack == 1,
+            $"axe of regrowth did not grow moss on stone (got {Main.tile[161, FloorY - 1].TileType})");
+        Checks.Assert((bool)tryRegrowth.Invoke(null, new object[] { p, axe, 162, FloorY - 1, hz })
+            && TileID.Sets.tileMossBrick[Main.tile[162, FloorY - 1].TileType] && axe.stack == 1,
+            $"axe of regrowth did not grow moss on gray brick (got {Main.tile[162, FloorY - 1].TileType})");
+        // Off-Home Dirt -> Grass
+        World3D.MineBlock(160, FloorY - 1, offZ);
+        Checks.Assert(World3D.PlaceBlock(160, FloorY - 1, offZ, TileID.Dirt), "place off-Home dirt for regrowth");
+        Checks.Assert((bool)tryRegrowth.Invoke(null, new object[] { p, staff, 160, FloorY - 1, offZ })
+            && World3D.TryGetTileType(160, FloorY - 1, offZ, out ushort rgOff) && rgOff == TileID.Grass,
+            "staff did not convert dirt off HomeZ");
+
+        // 3. Extractinator accepts Silt, Slush and Desert Fossil and consumes 1 + spawns loot (refuses Dirt)
+        MethodInfo tryExtract = typeof(Placing3D).GetMethod("TryUseExtractinator", Any);
+        Checks.Assert(tryExtract != null, "Placing3D.TryUseExtractinator missing");
+        SyntheticWorld.Set(170, FloorY - 1, TileID.Extractinator);
+        World3D.Reset();
+        p.position = new Vector2(168 * 16f, FloorY * 16f - Player.defaultHeight);
+        Item dirtItem = new() { type = ItemID.DirtBlock, createTile = TileID.Dirt, stack = 5, maxStack = 9999, consumable = true };
+        Checks.Assert(!(bool)tryExtract.Invoke(null, new object[] { p, dirtItem, 170, FloorY - 1, hz, TileID.Extractinator })
+            && dirtItem.stack == 5, "extractinator accepted dirt");
+
+        foreach (int inputId in new[] { ItemID.SiltBlock, ItemID.SlushBlock, ItemID.DesertFossil })
+        {
+            for (int i = 0; i < Main.item.Length; i++)
+                Main.item[i] = new Item();
+            Item input = new() { type = inputId, stack = 3, maxStack = 9999, consumable = true };
+            bool used = (bool)tryExtract.Invoke(null, new object[] { p, input, 170, FloorY - 1, hz, TileID.Extractinator });
+            int dropped = Main.item.Count(i => i.active && i.stack > 0);
+            Checks.Assert(used && input.stack == 2, $"extractinator rejected item {inputId} (used={used}, stack={input.stack})");
+            Checks.Assert(dropped > 0, $"extractinator dropped nothing for item {inputId}");
+        }
+    }
+}

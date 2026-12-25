@@ -57,6 +57,9 @@ public class TerrariumConfig : ModConfig
     [DefaultValue(GrassStyle.Skin)]
     public GrassStyle GrassStyle { get; set; } = GrassStyle.Skin;
 
+    [DefaultValue(WebStyle.Tuft)]
+    public WebStyle WebStyle { get; set; } = WebStyle.Tuft;
+
     [DefaultValue(CaveWidth.Larga)]
     public CaveWidth CaveWidth { get; set; } = CaveWidth.Larga;
 

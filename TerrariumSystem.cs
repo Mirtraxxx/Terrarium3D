@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
 using Terraria.Audio;
+using Terraria.DataStructures;
 using Terraria.GameContent;
 using Terraria.ID;
 using Terraria.ModLoader;
@@ -34,6 +36,7 @@ namespace Terrarium3D
         private bool _skipMouseRecenter;
         private float _mineCooldown;
         private float _placeCooldown;
+        private RightPress3D _rightPress;
         private float _tapClock;
         private float _lastTapW, _lastTapS, _lastTapA, _lastTapD, _lastTapX;
         private bool _wasW, _wasS, _wasA, _wasD, _wasX, _wasR;
@@ -55,8 +58,13 @@ namespace Terrarium3D
         private int _mineTx, _mineTy, _mineZ;
         private bool _hasMineTarget;
         private float _mineIdle;
-        private int _treeChopHits, _treeChopTx, _treeChopTy;
-        private float _smartCooldown;
+        private float _treeChopDamage;
+        private int _treeChopTx, _treeChopTy;
+        private bool _poundRelease = true;
+        private int _wallHitTx = -1, _wallHitTy = -1;
+        private float _wallDamage;
+        private bool _smartShown;
+        private Vector3 _aimEye, _aimDir;
 
         private bool _hooksActive;
         private bool _announcedBossDead;
@@ -115,6 +123,11 @@ namespace Terrarium3D
                 };
             }
             _hooksActive = true;
+            On_Player.SmartSelectLookup += (orig, self) =>
+            {
+                if (!ShouldSkipVanillaTiles() || self.whoAmI != Main.myPlayer || !TrySmartSelect(self))
+                    orig(self);
+            };
             // Suppress vanilla 2D item use in 3D mode: PostUpdateEverything
             // fires Melee3D / RangedMagic3D / LastPrism / mining from the
             // player's actual 3D position, so a vanilla ItemCheck would
@@ -175,6 +188,7 @@ namespace Terrarium3D
             _skipMouseRecenter = true;
             _mineCooldown = 0f;
             _placeCooldown = 0f;
+            _rightPress = default;
             PlayerBillboard3D.Reset();
             _isAttacking = _slashParity = false;
             _swingLoopPhase = _placeBounce = _stride = _sway = 0f;
@@ -189,8 +203,11 @@ namespace Terrarium3D
             _mineDamage = 0f;
             _hasMineTarget = false;
             _mineIdle = 0f;
-            _treeChopHits = 0;
-            _smartCooldown = 0f;
+            _treeChopDamage = 0f;
+            _poundRelease = true;
+            _wallHitTx = _wallHitTy = -1;
+            _wallDamage = 0f;
+            _smartShown = SandboxHooks.SmartCursorActive;
             SandboxHooks.HasMiningTarget = false;
             SandboxHooks.LastPrismActive = false;
             WeaponVfx3D.Reset();
@@ -229,8 +246,11 @@ namespace Terrarium3D
             _wasDead = false;
             _mineDamage = 0f;
             _hasMineTarget = false;
-            _treeChopHits = 0;
-            _smartCooldown = 0f;
+            _treeChopDamage = 0f;
+            _poundRelease = true;
+            _wallHitTx = _wallHitTy = -1;
+            _wallDamage = 0f;
+            _smartShown = SandboxHooks.SmartCursorActive;
             SandboxHooks.HasMiningTarget = false;
             SandboxHooks.LastPrismActive = false;
             WeaponVfx3D.Reset();
@@ -417,9 +437,9 @@ namespace Terrarium3D
             => new(Array.FindAll(keys.GetPressedKeys(),
                 k => k is Keys.W or Keys.A or Keys.S or Keys.D or Keys.Space));
 
-        // K is Cheat Sheet's ToggleCheatSheetHotbar keybind; J is free.
+        // K is Cheat Sheet's ToggleCheatSheetHotbar keybind and J is vanilla's Quick Mana; L is free.
         internal static Keys CameraKey()
-            => ModLoader.TryGetMod("CheatSheet", out _) ? Keys.J : Keys.K;
+            => ModLoader.TryGetMod("CheatSheet", out _) ? Keys.L : Keys.K;
 
         public override void PostUpdateEverything()
         {
@@ -570,13 +590,14 @@ namespace Terrarium3D
             float forwardInput = (keyboard.IsKeyDown(Keys.W) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.S) ? 1f : 0f);
             float rightInput = (keyboard.IsKeyDown(Keys.D) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.A) ? 1f : 0f);
             bool jump = keyboard.IsKeyDown(Keys.Space);
-            bool sprint = keyboard.IsKeyDown(Keys.LeftShift) || keyboard.IsKeyDown(Keys.RightShift);
-            bool dropThrough = keyboard.IsKeyDown(Keys.LeftControl) || keyboard.IsKeyDown(Keys.C);
+            // Like the 2D game there is no run key: Shift is vanilla's Auto Select and Ctrl its Smart Cursor.
+            const bool sprint = true;
+            bool dropThrough = keyboard.IsKeyDown(Keys.C);
 
-            // [K] / [J] Cycle FirstPerson -> ThirdPersonBehind -> Diorama25D -> FirstPerson.
+            // [K] / [L] Cycle FirstPerson -> ThirdPersonBehind -> Diorama25D -> FirstPerson.
             // Cheat Sheet's CheatSheetPlayer.ProcessTriggers toggles its hotbar
             // on its ToggleCheatSheetHotbar keybind, which is also K, so with
-            // Cheat Sheet loaded every K press would flip both. Camera uses J
+            // Cheat Sheet loaded every K press would flip both. Camera uses L
             // then, keeping K for the hotbar; without Cheat Sheet, K stays.
             if (keyboard.IsKeyDown(CameraKey()) && _dioramaCooldown <= 0f)
             {
@@ -597,27 +618,20 @@ namespace Terrarium3D
                     _ => "Modo 1a Pessoa ativo!",
                 }, 150, 210, 255);
             }
-            // [Alt] / [Tab] Smart Cursor 3D toggle (0.3s cooldown).
-            if ((keyboard.IsKeyDown(Keys.LeftAlt) || keyboard.IsKeyDown(Keys.Tab)) && _smartCooldown <= 0f)
+            // Vanilla's own key toggles the Smart Cursor; its cursor icon is not drawn here, so say it.
+            if (_smartShown != SandboxHooks.SmartCursorActive)
             {
-                _smartCooldown = 0.3f;
-                SandboxHooks.SmartCursorActive = !SandboxHooks.SmartCursorActive;
-                Main.NewText(SandboxHooks.SmartCursorActive ? "Smart Cursor 3D ON" : "Smart Cursor 3D OFF", 140, 255, 160);
+                _smartShown = SandboxHooks.SmartCursorActive;
+                if (Main.cSmartCursorModeIsToggleAndNotHold)
+                    Main.NewText(_smartShown ? "Smart Cursor 3D ON" : "Smart Cursor 3D OFF", 140, 255, 160);
             }
 
             // [F] Quick-torch: place a real torch at the targeted spot.
             if (keyboard.IsKeyDown(Keys.F) && _torchCooldown <= 0f)
             {
-                Item torch = null;
-                for (int i = 0; i < local.inventory.Length; i++)
-                {
-                    Item item = local.inventory[i];
-                    if (item != null && !item.IsAir && item.type == ItemID.Torch && item.stack > 0)
-                    {
-                        torch = item;
-                        break;
-                    }
-                }
+                bool wet = CurrentTarget is { } spot && World3D.InBounds(spot.PlaceTx, spot.PlaceTy, spot.PlaceZ)
+                    && spot.PlaceZ == World3D.Home(spot.PlaceTx, spot.PlaceTy) && Main.tile[spot.PlaceTx, spot.PlaceTy].LiquidAmount > 0;
+                Item torch = SmartTools3D.FindTorch(local, wet);
 
                 if (torch != null && CurrentTarget.HasValue)
                 {
@@ -631,7 +645,8 @@ namespace Terrarium3D
                 }
                 else if (torch == null)
                 {
-                    Main.NewText("Sem tochas no inventario!", 255, 190, 120);
+                    Main.NewText(wet && SmartTools3D.FindTorch(local, wet: false) != null
+                        ? "Essa tocha apaga na agua!" : "Sem tochas no inventario!", 255, 190, 120);
                     _torchCooldown = 0.25f;
                 }
             }
@@ -768,6 +783,7 @@ namespace Terrarium3D
             if (!ridingCart)
                 Liquid3D.UpdatePlayerLiquid(dt, Player, jump);
             LiquidFlow3D.Step();
+            FallingBlocks3D.Step(local, Player);
             PlayerBillboard3D.Tick(Player, local.HeldItem, ridingCart || Mount3D.IsRiding);
             Player.SyncToTerraria(local);
             if (!SandboxHooks.GodMode)
@@ -782,7 +798,10 @@ namespace Terrarium3D
             MobilityVfx3D.Update(dt);
 
             GetAimRay(out Vector3 eye, out Vector3 dir, out float reach, mouse.X, mouse.Y);
+            if (!DioramaMode && !Mount3D.IsDrill)
+                reach = ToolReach(local, local.HeldItem, reach, placing: local.HeldItem?.createTile >= TileID.Dirt);
             CurrentTarget = Raycast3D.Cast(eye, dir, reach, out Raycast3D.HitResult hit) ? hit : null;
+            (_aimEye, _aimDir) = (eye, dir);
             if (SandboxHooks.SmartCursorActive && !DioramaMode && local.HeldItem != null && local.HeldItem.pick > 0)
                 ApplySmartCursor(local, eye);
             RangedMagic3D.UpdateChanneling(dt, local, Player, eye, dir, mouse.LeftButton == ButtonState.Pressed && !Mount3D.BlocksItems);
@@ -798,13 +817,14 @@ namespace Terrarium3D
             }
 
             _mineCooldown -= dt;
-            _smartCooldown -= dt;
             if (mouse.LeftButton != ButtonState.Pressed)
             {
+                _poundRelease = true;
                 _mineIdle += dt;
                 if (_mineIdle > 0.35f)
                 {
                     _mineDamage = 0f;
+                    _wallDamage = 0f;
                     _hasMineTarget = false;
                     SandboxHooks.HasMiningTarget = false;
                 }
@@ -814,6 +834,7 @@ namespace Terrarium3D
             if (SandboxHooks.TreeShakeTimer > 0f)
                 SandboxHooks.TreeShakeTimer = MathF.Max(0f, SandboxHooks.TreeShakeTimer - dt);
             _placeCooldown -= dt;
+            _rightPress.Track(mouse.RightButton == ButtonState.Pressed);
             UpdateHeldMotion(dt, local.HeldItem, mouse.LeftButton == ButtonState.Pressed && !DioramaMode && !Mount3D.BlocksItems, lookDelta);
             _torchCooldown -= dt;
             _dioramaCooldown -= dt;
@@ -848,20 +869,51 @@ namespace Terrarium3D
                     PlayerBillboard3D.Use(local.HeldItem, meleeDir, rangedCooldown);
                     _mineCooldown = rangedCooldown;
                 }
+                else if (Placing3D.IsExtractinatorItem(local.HeldItem)
+                    && Placing3D.TryFindExtractinator(eye, dir, reach, out int exX, out int exY, out int exZ, out ushort exType)
+                    && Placing3D.TryUseExtractinator(local, local.HeldItem, exX, exY, exZ, exType))
+                {
+                    float mult = exType == TileID.ChlorophyteExtractinator ? 0.33f : 1f;
+                    _mineCooldown = ToolCooldown(local, local.HeldItem, usePickSpeed: false, extraMultiplier: mult);
+                    PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
+                }
                 else if (local.HeldItem != null && local.HeldItem.axe > 0 && TryChopTree(eye, dir))
                 {
                     PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
+                }
+                else if (CurrentTarget.HasValue && local.HeldItem != null
+                    && local.HeldItem.type is ItemID.StaffofRegrowth or ItemID.AcornAxe
+                    && Placing3D.TryUseRegrowth(local, local.HeldItem, CurrentTarget.Value.Tx, CurrentTarget.Value.Ty, CurrentTarget.Value.Z))
+                {
+                    _mineCooldown = ToolCooldown(local, local.HeldItem, usePickSpeed: false);
+                    PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
+                }
+                else if (CurrentTarget.HasValue && local.HeldItem != null && Placing3D.IsGrassSeedTile(local.HeldItem.createTile)
+                    && Placing3D.Place(local, local.HeldItem, CurrentTarget.Value.Tx, CurrentTarget.Value.Ty, CurrentTarget.Value.Z))
+                {
+                    _mineCooldown = ToolCooldown(local, local.HeldItem, usePickSpeed: false);
+                    PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
+                }
+                else if (local.HeldItem?.hammer > 0
+                    && TryFindSpecialPropHit(eye, dir, TileID.DemonAltar, ToolReach(local, local.HeldItem, 7.2f), out Raycast3D.HitResult altarHit))
+                {
+                    UpdateMiningProgress(local, altarHit, dir);
+                }
+                else if (local.HeldItem?.hammer > 0
+                    && TryFindSpecialPropHit(eye, dir, TileID.ShadowOrbs, ToolReach(local, local.HeldItem, 7.2f), out Raycast3D.HitResult orbHit))
+                {
+                    UpdateMiningProgress(local, orbHit, dir);
                 }
                 else if (local.HeldItem != null && local.HeldItem.pick > 0
                     && (Crafting3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)
                         || Chest3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)
                         || Door3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)))
                 {
-                    _mineCooldown = Math.Clamp(local.HeldItem.useTime / 60f, 0.12f, 0.35f);
+                    _mineCooldown = ToolCooldown(local, local.HeldItem, usePickSpeed: true);
                     PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
                 }
                 else if (local.HeldItem != null && local.HeldItem.pick > 0
-                    && TryFindSpecialPropHit(eye, dir, TileID.Heart, out Raycast3D.HitResult heartHit))
+                    && TryFindSpecialPropHit(eye, dir, TileID.Heart, ToolReach(local, local.HeldItem, 7.2f), out Raycast3D.HitResult heartHit))
                 {
                     UpdateMiningProgress(local, heartHit, dir);
                 }
@@ -869,30 +921,28 @@ namespace Terrarium3D
                 {
                     UpdateMiningProgress(local, CurrentTarget.Value, dir);
                 }
-                else if (local.HeldItem?.hammer > 0
-                    && TryFindSpecialPropHit(eye, dir, TileID.ShadowOrbs, out Raycast3D.HitResult orbHit))
+                else if (CurrentTarget.HasValue && local.HeldItem?.hammer > 0 && _poundRelease
+                    && TryPoundBlock(local, CurrentTarget.Value, dir))
                 {
-                    UpdateMiningProgress(local, orbHit, dir);
+                    _poundRelease = false;
                 }
                 else if (local.HeldItem?.hammer > 0 && Player.CurrentLayer == Player.HomeLayer + 1 && dir.Z > 0f)
                 {
                     // Reach across the corridor depth, limiting aim in the Terraria plane.
+                    float wallReach = ToolReach(local, local.HeldItem, 7f);
                     Vector3 offset = dir * ((Renderer3D.WallZ - eye.Z) / dir.Z);
                     int tx = (int)MathF.Floor(eye.X + offset.X);
                     int ty = (int)MathF.Floor(-eye.Y - offset.Y);
-                    if (offset.X * offset.X + offset.Y * offset.Y <= 49f
+                    if (offset.X * offset.X + offset.Y * offset.Y <= wallReach * wallReach
                         && World3D.InBounds(tx, ty, 0) && Main.tile[tx, ty].WallType != WallID.None
                         && !Raycast3D.Cast(eye, dir, offset.Length(), out _))
                     {
-                        World3D.EditTiles(tx, ty, () => WorldGen.KillWall(tx, ty));
-                        if (Main.tile[tx, ty].WallType == WallID.None)
-                            PlayerBillboard3D.Use(local.HeldItem, dir, 0.16f);
-                        _mineCooldown = 0.16f;
+                        TryHammerWallAt(local, tx, ty, dir);
                     }
                 }
             }
 
-            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && !Minecart3D.IsRiding)
+            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && _rightPress.CanInteract && !Minecart3D.IsRiding)
             {
                 bool holdingPlaceable = local.HeldItem != null && local.HeldItem.createTile >= TileID.Dirt;
                 bool lookingAtTrack = false;
@@ -903,81 +953,37 @@ namespace Terrarium3D
                         && Minecart3D.HasTrackAt((int)MathF.Floor(point.X), (int)MathF.Floor(-point.Y));
                 }
                 if ((!holdingPlaceable || lookingAtTrack) && Minecart3D.TryMountNear(Player, eye, dir))
+                {
                     _placeCooldown = 0.35f;
+                    _rightPress.Interacted();
+                }
             }
 
-            // Right-click Town NPC talk: closest town NPC within 6.8 blocks
-            // in front of the crosshair (dot > 0.86), before chest/door.
-            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && !Minecart3D.IsRiding && Main.npc != null)
+            // Right-click NPC talk / rescue, before chest/door.
+            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && _rightPress.CanInteract && !Minecart3D.IsRiding
+                && TryInteractNearbyNpc(local, eye, dir))
             {
-                NPC bestNpc = null;
-                float bestDist = float.MaxValue;
-                for (int i = 0; i < Main.npc.Length; i++)
-                {
-                    NPC n = Main.npc[i];
-                    if (!n.active || !n.townNPC)
-                        continue;
-                    Vector3 delta = Enemy3D.GetWorldCenter(n) - eye;
-                    float dist = delta.Length();
-                    if (dist > 6.8f || dist < 0.01f || Vector3.Dot(delta / dist, dir) <= 0.86f)
-                        continue;
-                    if (dist < bestDist)
-                    {
-                        bestDist = dist;
-                        bestNpc = n;
-                    }
-                }
-                if (bestNpc != null)
-                {
-                    local.SetTalkNPC(bestNpc.whoAmI);
-                    Main.npcChatText = bestNpc.GetChat();
-                    Main.playerInventory = false;
-                    SoundEngine.PlaySound(SoundID.MenuOpen);
+                if (local.talkNPC >= 0)
                     _skipMouseRecenter = true;
-                    _placeCooldown = 0.35f;
-                }
+                _placeCooldown = 0.35f;
+                _rightPress.Interacted();
             }
-            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f
+            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && _rightPress.CanInteract
                 && TryInteractNearbyChestOrDoor(local, eye, dir))
             {
                 _placeCooldown = 0.25f;
+                _rightPress.Interacted();
             }
-            else if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && CurrentTarget.HasValue)
+            else if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && _rightPress.CanPlace)
             {
-                Raycast3D.HitResult h = CurrentTarget.Value;
-                ushort tileType = 0;
-                bool interactive = World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out tileType)
-                    && (Door3D.IsDoorTile(tileType)
-                        || (h.Z == World3D.HomeOf(h.Tx, h.Ty) && (tileType == TileID.Containers || tileType == TileID.Containers2)));
-
-                if (interactive)
+                if (local.HeldItem != null && local.HeldItem.createTile >= TileID.Dirt
+                    && TryFindPlaceCell(local, eye, dir, out SmartTools3D.Point3 cell))
                 {
-                    if (h.Z != World3D.HomeOf(h.Tx, h.Ty) && Door3D.IsDoorTile(tileType))
-                        Door3D.Toggle(h.Tx, h.Ty, h.Z, dir.X >= 0f ? 1 : -1);
-                    else if (tileType == TileID.ClosedDoor)
-                        World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.OpenDoor(h.Tx, h.Ty, 1));
-                    else if (tileType == TileID.OpenDoor)
-                        World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.CloseDoor(h.Tx, h.Ty));
-                    else if (tileType is TileID.TallGateClosed or TileID.TallGateOpen)
-                        World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.ShiftTallGate(h.Tx, h.Ty, tileType == TileID.TallGateOpen));
-                    else
-                    {
-                        int chestIndex = Chest.FindChest(h.Tx, h.Ty);
-                        if (chestIndex >= 0)
-                        {
-                            Chest3D.BeforeOpenVanilla(local);
-                            local.OpenChest(h.Tx, h.Ty, chestIndex);
-                        }
-                    }
-                    _placeCooldown = 0.25f;
-                }
-                else if (local.HeldItem != null && local.HeldItem.createTile >= TileID.Dirt
-                    && Player.CanPlaceAt(h.PlaceTx, h.PlaceTy, h.PlaceZ))
-                {
-                    if (Placing3D.Place(local, local.HeldItem, h.PlaceTx, h.PlaceTy, h.PlaceZ))
+                    if (Placing3D.Place(local, local.HeldItem, cell.X, cell.Y, cell.Z))
                     {
                         PlayerBillboard3D.Use(local.HeldItem, dir, 0.18f);
                         _placeCooldown = 0.18f;
+                        _rightPress.Placed();
                         _placeBounce = 1f;
                     }
                 }
@@ -991,12 +997,10 @@ namespace Terrarium3D
             Item held = Main.LocalPlayer?.HeldItem;
             if (held == null || held.IsAir)
                 return false;
-            return held.type == ItemID.Torch
-                || held.type == ItemID.Glowstick
-                || held.type == ItemID.StickyGlowstick
+            return SmartTools3D.IsTorch(held)
+                || ItemID.Sets.Glowsticks[held.type]
                 || held.type == ItemID.Campfire
-                || held.type == ItemID.Flare
-                || held.createTile == TileID.Torches;
+                || held.type == ItemID.Flare;
         }
 
         public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
@@ -1254,7 +1258,7 @@ namespace Terrarium3D
                     ? (fx >= 0f ? "Leste (->)" : "Oeste (<-)")
                     : (fz < 0f ? "Vidro Frente" : "Vidro Fundo");
             Renderer3D.GetBiomeColors(out _, out _, out string biomeName);
-            string camKey = CameraKey() == Keys.J ? "J" : "K";
+            string camKey = CameraKey().ToString();
             string status = DioramaMode
                 ? $"3D | {cameraLabel} | Z {Player.CurrentLayer}/{World3D.Depth} | {biomeName} | [V] 2D  [{camKey}] Camera"
                 : $"3D | {cameraLabel} | Z {Player.CurrentLayer}/{World3D.Depth} | {dirLabel} | {biomeName} | [V] 2D  [{camKey}] Camera";
@@ -1276,9 +1280,9 @@ namespace Terrarium3D
                 string hint = Minecart3D.IsRiding
                     ? "Carrinho | [R] Sair  [Espaco] Pular"
                     : Mount3D.IsRiding ? Mount3D.Hint
-                    : "[Esq] Minerar/Atacar  [Dir] Colocar  [Ctrl/C] Descer plat.  [G] Meio  [F] Tocha";
+                    : "[Esq] Minerar/Atacar  [Dir] Colocar  [C] Descer plat.  [G] Meio  [F] Tocha";
                 if (SandboxHooks.SmartCursorActive && !Minecart3D.IsRiding && !Mount3D.IsRiding)
-                    hint += "  [Alt] Smart";
+                    hint += "  [Ctrl] Smart";
                 // Right-aligned at the bottom-right, above the status line:
                 // the bottom-left (x=12, y=screenHeight-60..140) is where
                 // Terraria's Main.NewText chat messages stack.
@@ -1445,50 +1449,122 @@ namespace Terrarium3D
             return best;
         }
 
-        // Chests/doors hugging a room wall sit at World3D.GetPropZ, not on
-        // the solid HomeZ raycast, so cone-scan their real 3D positions.
+        internal bool TryInteractNearbyNpc(Player local, Vector3 eye, Vector3 dir)
+            => Interact3D.TryInteractNpc(local, eye, dir);
+
+        // Right-click tile and return-portal interaction in 3D: exact ray-voxel hits
+        // routed through vanilla's TileInteractionsUse (so locked chests, temple doors,
+        // dressers, beds, altars, switches, signs, and modded tiles all follow vanilla),
+        // with a forgiving cone fallback for off-Home and Home chests/doors/props.
         private bool TryInteractNearbyChestOrDoor(Player local, Vector3 eye, Vector3 dir)
         {
-            if (dir.LengthSquared() < 1e-6f)
+            if (local == null || dir.LengthSquared() < 1e-6f)
                 return false;
             Vector3 dirNorm = Vector3.Normalize(dir);
+            const float maxReach = 6.5f;
+            float solidDist = Raycast3D.Cast(eye, dirNorm, maxReach, out Raycast3D.HitResult solidHit)
+                ? solidHit.Distance
+                : maxReach;
+            float rayLimit = MathF.Min(maxReach, solidDist + 0.05f);
+
+            if (Interact3D.TryInteractReturnPortal(local, eye, dirNorm, rayLimit))
+                return true;
+
+            // Pass 1: exact ray-box hits across off-Home objects and all non-air Home tiles.
+            bool rayDoor = Door3D.TryRayHit(eye, dirNorm, rayLimit, out Door3D.DoorRecord hitDoor, out float doorT);
+            bool rayChest = Chest3D.TryRayHit(eye, dirNorm, rayLimit, out Chest3D.StoredChest hitChest, out int hitChestTy, out float chestT);
+            bool rayProp = Interact3D.TryRayHitOffHome(eye, dirNorm, rayLimit, out Interact3D.Target hitProp, out float propT);
+            float offHomeT = rayLimit + 1f;
+            int offKind = 0; // 1=door, 2=chest, 3=prop
+            if (rayDoor && doorT < offHomeT) { offHomeT = doorT; offKind = 1; }
+            if (rayChest && chestT < offHomeT) { offHomeT = chestT; offKind = 2; }
+            if (rayProp && propT < offHomeT) { offHomeT = propT; offKind = 3; }
+
+            Span<int> homeXs = stackalloc int[16];
+            Span<int> homeYs = stackalloc int[16];
+            Span<float> homeTs = stackalloc float[16];
+            int homeCount = 0;
+
             int baseTx = (int)MathF.Floor(eye.X);
             int baseTy = (int)MathF.Floor(-eye.Y);
-            float bestDist = 6.5f;
-            int bestTx = 0;
-            int bestTy = 0;
-            ushort bestType = 0;
-            bool found = false;
-            for (int tx = baseTx - 7; tx <= baseTx + 7; tx++)
+            for (int tx = Math.Max(0, baseTx - 7); tx <= Math.Min(Main.maxTilesX - 1, baseTx + 7); tx++)
             {
-                if (tx < 0 || tx >= Main.maxTilesX)
-                    continue;
-                for (int ty = baseTy - 7; ty <= baseTy + 7; ty++)
+                for (int ty = Math.Max(0, baseTy - 7); ty <= Math.Min(Main.maxTilesY - 1, baseTy + 7); ty++)
                 {
-                    if (ty < 0 || ty >= Main.maxTilesY)
-                        continue;
                     Tile t = Main.tile[tx, ty];
-                    if (!t.HasTile || (t.TileType is not (TileID.Containers or TileID.Containers2
-                        or TileID.ClosedDoor or TileID.OpenDoor) && !Interact3D.IsRightClickProp(t.TileType)))
+                    if (!t.HasTile || t.TileType == TileID.MinecartTrack)
+                        continue;
+                    float pz = World3D.GetPropZ(tx, ty, t.TileType);
+                    if (MathF.Abs(pz - eye.Z) > rayLimit + 1f)
+                        continue;
+                    Vector3 min = new(tx, -(ty + 1), pz - 0.5f);
+                    Vector3 max = new(tx + 1, -ty, pz + 0.5f);
+                    if (!Interact3D.RayIntersectsBox(eye, dirNorm, min, max, out float tEnter) || tEnter > rayLimit)
+                        continue;
+
+                    // Insert sorted by ascending tEnter.
+                    int pos = homeCount < homeTs.Length ? homeCount++ : homeTs.Length - 1;
+                    if (pos == homeTs.Length - 1 && tEnter >= homeTs[pos])
+                        continue;
+                    while (pos > 0 && tEnter < homeTs[pos - 1])
+                    {
+                        homeXs[pos] = homeXs[pos - 1];
+                        homeYs[pos] = homeYs[pos - 1];
+                        homeTs[pos] = homeTs[pos - 1];
+                        pos--;
+                    }
+                    homeXs[pos] = tx;
+                    homeYs[pos] = ty;
+                    homeTs[pos] = tEnter;
+                }
+            }
+
+            int idx = 0;
+            while (idx < homeCount && homeTs[idx] < offHomeT)
+            {
+                if (Interact3D.TryUseHome(local, homeXs[idx], homeYs[idx]))
+                    return true;
+                idx++;
+            }
+            if (offKind == 1)
+                return Door3D.Toggle(hitDoor.Tx, hitDoor.TopY, hitDoor.Z, dirNorm.X >= 0f ? 1 : -1);
+            if (offKind == 2)
+                return Chest3D.Interact(local, hitChest, hitChestTy);
+            if (offKind == 3)
+                return Interact3D.UseOffHome(local, hitProp);
+            while (idx < homeCount)
+            {
+                if (Interact3D.TryUseHome(local, homeXs[idx], homeYs[idx]))
+                    return true;
+                idx++;
+            }
+
+            // Pass 2: forgiving cone fallback for off-Home and Home chests/dressers/doors/props.
+            float bestDist = maxReach;
+            int bestTx = 0, bestTy = 0;
+            bool found = false;
+            for (int tx = Math.Max(0, baseTx - 7); tx <= Math.Min(Main.maxTilesX - 1, baseTx + 7); tx++)
+            {
+                for (int ty = Math.Max(0, baseTy - 7); ty <= Math.Min(Main.maxTilesY - 1, baseTy + 7); ty++)
+                {
+                    Tile t = Main.tile[tx, ty];
+                    if (!t.HasTile || !(Chest3D.IsChestTile(t.TileType) || Door3D.IsDoorTile(t.TileType)
+                        || Interact3D.IsRightClickProp(t.TileType)))
                         continue;
                     Vector3 pos = new(tx + 0.5f, -(ty + 0.5f), World3D.GetPropZ(tx, ty, t.TileType));
                     Vector3 to = pos - eye;
                     float dist = to.Length();
-                    if (dist > 6.5f || dist < 0.001f)
+                    if (dist > bestDist || dist < 0.001f)
                         continue;
                     if (Vector3.Dot(to / dist, dirNorm) <= 0.85f)
                         continue;
-                    if (!found || dist < bestDist)
-                    {
-                        found = true;
-                        bestDist = dist;
-                        bestTx = tx;
-                        bestTy = ty;
-                        bestType = t.TileType;
-                    }
+                    found = true;
+                    bestDist = dist;
+                    bestTx = tx;
+                    bestTy = ty;
                 }
             }
-            bool has3DChest = Chest3D.TryFindClosestInCone(eye, dirNorm, bestDist, out Chest3D.StoredChest best3D, out float dist3D);
+            bool has3DChest = Chest3D.TryFindClosestInCone(eye, dirNorm, bestDist, out Chest3D.StoredChest best3D, out int best3DTy, out float dist3D);
             float limitProp = has3DChest ? dist3D : bestDist;
             bool has3DProp = Interact3D.TryFindClosestOffHome(eye, dirNorm, limitProp,
                 out Interact3D.Target prop3D, out float distProp);
@@ -1502,62 +1578,303 @@ namespace Terrarium3D
             if (has3DProp && (!found || distProp < bestDist) && (!has3DChest || distProp < dist3D))
                 return Interact3D.UseOffHome(local, prop3D);
             if (has3DChest && (!found || dist3D < bestDist))
-                return Chest3D.OpenOrToggle(local, best3D);
+                return Chest3D.Interact(local, best3D, best3DTy);
 
             if (!found)
                 return false;
 
-            if (Interact3D.IsRightClickProp(bestType))
-                return Interact3D.UseHome(local, bestTx, bestTy);
+            return Interact3D.TryUseHome(local, bestTx, bestTy);
+        }
 
-            if (bestType == TileID.ClosedDoor)
+        private delegate int PickaxeDamageFn(Player player, int x, int y, int pickPower, int hitBufferIndex, Tile tileTarget);
+
+        private static readonly PickaxeDamageFn VanillaPickaxeDamage = typeof(Player)
+            .GetMethod("GetPickaxeDamage", BindingFlags.NonPublic | BindingFlags.Instance)
+            .CreateDelegate<PickaxeDamageFn>();
+
+        // Tool reach in tiles: base 3D reach adjusted by the item's tileBoost (and blockRange when placing).
+        internal static float ToolReach(Player local, Item held, float baseReach, bool placing = false)
+        {
+            int boost = held?.tileBoost ?? 0;
+            int extra = placing && local != null ? local.blockRange : 0;
+            return MathF.Max(2f, baseReach + boost + extra);
+        }
+
+        // Vanilla swing interval in seconds. Non-channel pickaxes scale with pickSpeed; drills use useTime directly.
+        internal static float ToolCooldown(Player local, Item held, bool usePickSpeed, float extraMultiplier = 1f)
+        {
+            int baseUseTime = held != null && held.useTime > 0 ? held.useTime : 15;
+            float mult = extraMultiplier;
+            if (usePickSpeed && held is { channel: false } && local != null)
+                mult *= MathF.Max(0.05f, local.pickSpeed);
+            int ticks;
+            try
             {
-                World3D.EditTiles(bestTx, bestTy, () => WorldGen.OpenDoor(bestTx, bestTy, 1));
+                ticks = local != null && held != null
+                    ? CombinedHooks.TotalUseTime(baseUseTime * mult, local, held)
+                    : (int)(baseUseTime * mult);
+            }
+            catch
+            {
+                ticks = (int)(baseUseTime * mult);
+            }
+            return Math.Max(1, ticks) / 60f;
+        }
+
+        private static bool SafeCanKillTile(int tx, int ty, ushort tileType, bool homeSlice)
+        {
+            try
+            {
+                if (homeSlice)
+                    return WorldGen.CanKillTile(tx, ty);
+                bool blockDamaged = false;
+                return TileLoader.CanKillTile(tx, ty, tileType, ref blockDamaged);
+            }
+            catch
+            {
                 return true;
             }
-            if (bestType == TileID.OpenDoor)
-            {
-                World3D.EditTiles(bestTx, bestTy, () => WorldGen.CloseDoor(bestTx, bestTy));
-                return true;
-            }
+        }
 
-            // The chest is filed under its top-left tile, whichever one was aimed at.
-            Tile hit = Main.tile[bestTx, bestTy];
-            int cx = bestTx - (hit.TileFrameX % 36 >= 18 ? 1 : 0);
-            int cy = bestTy - (hit.TileFrameY % 36 >= 18 ? 1 : 0);
-            int chestIdx = Chest.FindChest(cx, cy);
-            if (chestIdx < 0)
+        // Vanilla Player.GetPickaxeDamage rules on any depth layer, including modded MinPick/MineResist.
+        internal static int GetPickaxeDamageAt(Player local, int tx, int ty, int z, int pickPower, ushort tileType)
+        {
+            if (pickPower <= 0 || tileType == TileID.MysticSnakeRope)
+                return 0;
+            if (tileType < Main.tileHammer.Length && Main.tileHammer[tileType])
+                return 0;
+            if (tileType < Main.tileAxe.Length && Main.tileAxe[tileType])
+                return 0;
+            if (!World3D.InBounds(tx, ty, z))
+                return 0;
+
+            int dmg;
+            Tile cell = Main.tile[tx, ty];
+            bool useLive = z == World3D.Home(tx, ty) && cell.HasTile && cell.TileType == tileType;
+            if (useLive)
+            {
+                int hitBuf = local.hitTile != null ? local.hitTile.HitObject(tx, ty, 1) : 0;
+                dmg = VanillaPickaxeDamage(local, tx, ty, pickPower, hitBuf, cell);
+                if (!SafeCanKillTile(tx, ty, tileType, homeSlice: true))
+                    dmg = 0;
+            }
+            else
+            {
+                var (active, type, fx, fy) = (cell.HasTile, cell.TileType, cell.TileFrameX, cell.TileFrameY);
+                try
+                {
+                    cell.HasTile = true;
+                    (cell.TileType, cell.TileFrameX, cell.TileFrameY) = (tileType, 0, 0);
+                    dmg = VanillaPickaxeDamage(local, tx, ty, pickPower, 0, cell);
+                    if (!SafeCanKillTile(tx, ty, tileType, homeSlice: false))
+                        dmg = 0;
+                }
+                finally
+                {
+                    cell.HasTile = active;
+                    (cell.TileType, cell.TileFrameX, cell.TileFrameY) = (type, fx, fy);
+                }
+            }
+            if (Main.getGoodWorld)
+                dmg *= 2;
+            return Math.Max(0, dmg);
+        }
+
+        // Vanilla axe damage per hit: trees use axe*1.2, cactus uses axe*3*1.2, modded tiles divide by MineResist.
+        internal static int GetAxeDamageAt(int tx, int ty, int axePower, ushort tileType)
+        {
+            if (axePower <= 0 || !World3D.InBounds(tx, ty, 0))
+                return 0;
+            int dmg = tileType < Main.tileNoFail.Length && Main.tileNoFail[tileType] ? 100 : 0;
+            ModTile mod = TileLoader.GetTile(tileType);
+            if (mod != null)
+            {
+                dmg += (int)(axePower / mod.MineResist);
+            }
+            else
+            {
+                dmg += tileType == TileID.Cactus
+                    ? (int)(axePower * 3 * 1.2f)
+                    : (int)(axePower * 1.2f);
+                if (Main.getGoodWorld)
+                    dmg = (int)(dmg * 1.3);
+            }
+            if (!SafeCanKillTile(tx, ty, tileType, homeSlice: true))
+                dmg = 0;
+            return Math.Max(0, dmg);
+        }
+
+        // Vanilla hammer damage on Main.tileHammer tiles (Shadow Orbs, Demon/Crimson Altars, modded).
+        internal static int GetHammerDamageAt(int tx, int ty, int z, int hammerPower, ushort tileType, out bool hurtAltar)
+        {
+            hurtAltar = false;
+            if (hammerPower <= 0 || !World3D.InBounds(tx, ty, z))
+                return 0;
+            int dmg = tileType < Main.tileNoFail.Length && Main.tileNoFail[tileType] ? 100 : 0;
+            ModTile mod = TileLoader.GetTile(tileType);
+            dmg += mod != null ? (int)(hammerPower / mod.MineResist) : hammerPower;
+            if (!SafeCanKillTile(tx, ty, tileType, z == World3D.HomeOf(tx, ty)))
+                dmg = 0;
+            if (tileType == TileID.DemonAltar && (hammerPower < 80 || !Main.hardMode))
+            {
+                dmg = 0;
+                hurtAltar = true;
+            }
+            return Math.Max(0, dmg);
+        }
+
+        // Vanilla wall hammering: checks CanPlayerSmashWall and deals hammer * 1.5 per swing at useTime / 2.
+        internal bool TryHammerWallAt(Player local, int tx, int ty, Vector3 aim)
+        {
+            Item held = local?.HeldItem;
+            if (held == null || held.hammer <= 0 || !World3D.InBounds(tx, ty, 0))
                 return false;
-            Chest3D.BeforeOpenVanilla(local);
-            local.OpenChest(cx, cy, chestIdx);
-            Main.playerInventory = true;
+            if (Main.tile[tx, ty].WallType == WallID.None)
+                return false;
+            if (!Terraria.Player.CanPlayerSmashWall(tx, ty))
+                return false;
+
+            _mineCooldown = ToolCooldown(local, held, usePickSpeed: false, extraMultiplier: 0.5f);
+            PlayerBillboard3D.Use(held, aim, _mineCooldown);
+            if (_wallHitTx != tx || _wallHitTy != ty)
+            {
+                _wallHitTx = tx;
+                _wallHitTy = ty;
+                _wallDamage = 0f;
+            }
+            int damage = (int)(held.hammer * 1.5f);
+            _wallDamage = SandboxHooks.InstantMine ? 100f : _wallDamage + damage;
+            if (_wallDamage < 100f)
+            {
+                SoundEngine.PlaySound(SoundID.Dig);
+                return true;
+            }
+            _wallDamage = 0f;
+            _wallHitTx = _wallHitTy = -1;
+            World3D.EditTiles(tx, ty, () => WorldGen.KillWall(tx, ty));
+            SoundEngine.PlaySound(SoundID.Dig);
             return true;
         }
 
-        private static float GetHardness(ushort type) => type switch
+        // Vanilla block sloping/pounding on the vanilla 2D layer (where the 3D view renders half-blocks and wedges).
+        internal bool TryPoundBlock(Player local, Raycast3D.HitResult h, Vector3 aim)
         {
-            TileID.Dirt or TileID.Sand or TileID.SnowBlock or TileID.Mud or TileID.Grass
-                or TileID.ClayBlock or TileID.Ash or TileID.LeafBlock => 50f,
-            TileID.WoodBlock or TileID.LivingWood or TileID.Stone or TileID.IceBlock
-                or TileID.Copper or TileID.Tin or TileID.Iron or TileID.Lead => 100f,
-            TileID.Silver or TileID.Tungsten or TileID.Gold or TileID.Platinum or TileID.GrayBrick or TileID.RedBrick => 150f,
-            TileID.Meteorite or TileID.Demonite or TileID.Crimtane or TileID.Obsidian => 220f,
-            _ => 100f
-        };
+            Item held = local?.HeldItem;
+            if (held == null || held.hammer <= 0 || h.Z != World3D.Home(h.Tx, h.Ty) || !World3D.InBounds(h.Tx, h.Ty, h.Z))
+                return false;
+            int x = h.Tx, y = h.Ty;
+            Tile tile = Main.tile[x, y];
+            if (!tile.HasTile)
+                return false;
+            if (tile.TileType < Main.tileHammer.Length && Main.tileHammer[tile.TileType])
+                return false;
+            bool canPound = (tile.TileType < Main.tileSolid.Length && Main.tileSolid[tile.TileType])
+                || tile.TileType is TileID.MinecartTrack or TileID.Traps or TileID.WirePipe or TileID.LogicSensor
+                || (tile.TileType < TileID.Sets.CanBeSloped.Length && TileID.Sets.CanBeSloped[tile.TileType]);
+            if (!canPound)
+                return false;
+            if (WorldGen.IsLockedDoor(x, y - 1) || WorldGen.IsLockedDoor(x, y + 1))
+                return false;
+
+            _mineCooldown = ToolCooldown(local, held, usePickSpeed: false);
+            PlayerBillboard3D.Use(held, aim, _mineCooldown);
+
+            bool changed = false;
+            World3D.EditTiles(x, y, () =>
+            {
+                bool modHandled = false;
+                try { modHandled = TileLoader.Slope(x, y, Main.tile[x, y].TileType); } catch { }
+                if (modHandled)
+                {
+                    changed = true;
+                    return;
+                }
+                Tile t = Main.tile[x, y];
+                if (t.TileType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[t.TileType])
+                {
+                    if (t.IsHalfBlock)
+                    {
+                        WorldGen.PoundTile(x, y);
+                    }
+                    else
+                    {
+                        int first = 1, second = 2;
+                        if ((x + 1 < Main.maxTilesX && y > 0 && Main.tile[x + 1, y - 1].TileType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[Main.tile[x + 1, y - 1].TileType])
+                            || (x > 0 && y + 1 < Main.maxTilesY && Main.tile[x - 1, y + 1].TileType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[Main.tile[x - 1, y + 1].TileType])
+                            || (WorldGen.SolidTile(x + 1, y) && !WorldGen.SolidTile(x - 1, y)))
+                        {
+                            first = 2;
+                            second = 1;
+                        }
+                        if ((int)t.Slope == 0)
+                            WorldGen.SlopeTile(x, y, first);
+                        else if ((int)t.Slope == first)
+                            WorldGen.SlopeTile(x, y, second);
+                        else
+                        {
+                            WorldGen.SlopeTile(x, y, 0);
+                            WorldGen.PoundTile(x, y);
+                        }
+                    }
+                    changed = true;
+                }
+                else if (t.TileType == TileID.MinecartTrack)
+                {
+                    changed = Minecart.FrameTrack(x, y, pound: true);
+                }
+                else if ((t.IsHalfBlock || t.Slope != SlopeType.Solid)
+                    && (t.TileType >= Main.tileSolidTop.Length || !Main.tileSolidTop[t.TileType]))
+                {
+                    int dir = 1, first = 1, second = 2;
+                    if ((WorldGen.SolidTile(x + 1, y) || Main.tile[x + 1, y].Slope is SlopeType.SlopeDownLeft or SlopeType.SlopeUpLeft)
+                        && !WorldGen.SolidTile(x - 1, y))
+                    {
+                        first = 2;
+                        second = 1;
+                    }
+                    if (WorldGen.SolidTile(x, y - 1) && !WorldGen.SolidTile(x, y + 1))
+                        dir = -1;
+                    int cur = (int)t.Slope;
+                    if (dir == 1)
+                    {
+                        if (cur == 0) WorldGen.SlopeTile(x, y, first);
+                        else if (cur == first) WorldGen.SlopeTile(x, y, second);
+                        else if (cur == second) WorldGen.SlopeTile(x, y, first + 2);
+                        else if (cur == first + 2) WorldGen.SlopeTile(x, y, second + 2);
+                        else WorldGen.SlopeTile(x, y, 0);
+                    }
+                    else
+                    {
+                        if (cur == 0) WorldGen.SlopeTile(x, y, first + 2);
+                        else if (cur == first + 2) WorldGen.SlopeTile(x, y, second + 2);
+                        else if (cur == second + 2) WorldGen.SlopeTile(x, y, first);
+                        else if (cur == first) WorldGen.SlopeTile(x, y, second);
+                        else WorldGen.SlopeTile(x, y, 0);
+                    }
+                    changed = true;
+                }
+                else
+                {
+                    changed = WorldGen.PoundTile(x, y);
+                }
+            });
+            return changed;
+        }
 
         // Ray-sphere probe for non-solid 2x2 interactive crystal/orb props
         // (Life Crystal, Shadow Orb, Crimson Heart) so pickaxes/hammers can
         // target them even though Raycast3D passes through non-solid tiles.
-        private static bool TryFindSpecialPropHit(Vector3 eye, Vector3 dir, ushort targetType, out Raycast3D.HitResult result)
+        private static bool TryFindSpecialPropHit(Vector3 eye, Vector3 dir, ushort targetType, float maxReach, out Raycast3D.HitResult result)
         {
             result = default;
             int cx = (int)MathF.Floor(eye.X);
             int cy = (int)MathF.Floor(-eye.Y);
-            int minX = Math.Max(1, cx - 7);
-            int maxX = Math.Min(Main.maxTilesX - 2, cx + 7);
-            int minY = Math.Max(1, cy - 7);
-            int maxY = Math.Min(Main.maxTilesY - 2, cy + 7);
-            float bestT = 7.2f;
+            int range = Math.Max(7, (int)MathF.Ceiling(maxReach) + 1);
+            int minX = Math.Max(1, cx - range);
+            int maxX = Math.Min(Main.maxTilesX - 2, cx + range);
+            int minY = Math.Max(1, cy - range);
+            int maxY = Math.Min(Main.maxTilesY - 2, cy + range);
+            float bestT = maxReach;
             bool found = false;
             for (int tx = minX; tx <= maxX; tx++)
             for (int ty = minY; ty <= maxY; ty++)
@@ -1581,13 +1898,26 @@ namespace Terrarium3D
             return found;
         }
 
-        // Progressive mining: each pickaxe swing deals pickPower damage until
-        // the block's hardness is reached, then it breaks. InstantMine = 1 hit.
+        // Progressive mining: each swing deals vanilla GetPickaxeDamage (or hammer power on
+        // hammer-only tiles) until accumulated damage reaches 100, then breaks. InstantMine = 1 hit.
         private void UpdateMiningProgress(Player local, Raycast3D.HitResult h, Vector3 aim)
         {
             Item held = local.HeldItem;
-            int pickPower = Math.Max(20, held?.pick ?? 20);
-            _mineCooldown = Math.Clamp((held?.useTime ?? 15) / 60f, 0.12f, 0.35f);
+            bool isSpecial = World3D.InBounds(h.Tx, h.Ty, h.Z)
+                && Main.tile[h.Tx, h.Ty].HasTile
+                && Main.tile[h.Tx, h.Ty].TileType is TileID.Heart or TileID.ShadowOrbs or TileID.DemonAltar;
+            bool isPlatform = World3D.TryGetPlatformType(h.Tx, h.Ty, h.Z, out ushort platType);
+            bool isSolid = World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out ushort solidType);
+            ushort propType = 0;
+            bool isProp = !isSpecial && !isPlatform && !isSolid
+                && World3D.TryGetOverride(h.Tx, h.Ty, h.Z, out propType);
+            ushort targetType = isSpecial ? Main.tile[h.Tx, h.Ty].TileType
+                : isPlatform ? platType
+                : isSolid ? solidType
+                : isProp ? propType : (ushort)0;
+
+            bool hammerTile = targetType < Main.tileHammer.Length && Main.tileHammer[targetType];
+            _mineCooldown = ToolCooldown(local, held, usePickSpeed: !hammerTile);
             if (!_hasMineTarget || _mineTx != h.Tx || _mineTy != h.Ty || _mineZ != h.Z)
             {
                 _hasMineTarget = true;
@@ -1597,15 +1927,7 @@ namespace Terrarium3D
                 _mineDamage = 0f;
             }
 
-            bool isHeart = World3D.InBounds(h.Tx, h.Ty, h.Z)
-                && Main.tile[h.Tx, h.Ty].HasTile
-                && (Main.tile[h.Tx, h.Ty].TileType == TileID.Heart
-                    || Main.tile[h.Tx, h.Ty].TileType == TileID.ShadowOrbs);
-            bool isPlatform = World3D.TryGetPlatformType(h.Tx, h.Ty, h.Z, out _);
-            bool isSolid = World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out ushort solidType);
-            bool isProp = !isHeart && !isPlatform && !isSolid
-                && World3D.TryGetOverride(h.Tx, h.Ty, h.Z, out _);
-            if (!isHeart && !isPlatform && !isSolid && !isProp)
+            if (!isSpecial && !isPlatform && !isSolid && !isProp)
             {
                 if (!World3D.MineBlock(h.Tx, h.Ty, h.Z)
                     && !World3D.MinePlatform(h.Tx, h.Ty, h.Z)
@@ -1621,22 +1943,43 @@ namespace Terrarium3D
             }
 
             PlayerBillboard3D.Use(held, aim, _mineCooldown);
-            float hardness = isHeart ? pickPower * 2f
-                : isPlatform ? 50f
-                : isSolid ? GetHardness(solidType) : 50f;
+            bool hurtAltar = false;
+            int damage = hammerTile
+                ? GetHammerDamageAt(h.Tx, h.Ty, h.Z, held?.hammer ?? 0, targetType, out hurtAltar)
+                : GetPickaxeDamageAt(local, h.Tx, h.Ty, h.Z, held?.pick ?? 0, targetType);
+
+            if (hurtAltar)
+            {
+                SandboxHooks.HasMiningTarget = false;
+                SandboxHooks.MiningProgress = 0f;
+                local.Hurt(PlayerDeathReason.ByOther(4), local.statLife / 2, -local.direction);
+                SoundEngine.PlaySound(SoundID.Tink);
+                return;
+            }
             if (SandboxHooks.InstantMine)
-                _mineDamage = hardness;
+            {
+                _mineDamage = 100f;
+            }
+            else if (damage <= 0)
+            {
+                SandboxHooks.HasMiningTarget = false;
+                SandboxHooks.MiningProgress = 0f;
+                SoundEngine.PlaySound(SoundID.Tink);
+                return;
+            }
             else
-                _mineDamage += pickPower;
+            {
+                _mineDamage += damage;
+            }
 
             SandboxHooks.HasMiningTarget = true;
             SandboxHooks.MiningTx = h.Tx;
             SandboxHooks.MiningTy = h.Ty;
             SandboxHooks.MiningZ = h.Z;
-            SandboxHooks.MiningProgress = Math.Clamp(_mineDamage / hardness, 0f, 1f);
+            SandboxHooks.MiningProgress = Math.Clamp(_mineDamage / 100f, 0f, 1f);
             SandboxHooks.MiningHitTick = Main.GameUpdateCount;
 
-            if (_mineDamage < hardness)
+            if (_mineDamage < 100f)
             {
                 SoundEngine.PlaySound(SoundID.Tink);
                 return;
@@ -1645,7 +1988,7 @@ namespace Terrarium3D
             _hasMineTarget = false;
             SandboxHooks.HasMiningTarget = false;
             SandboxHooks.MiningProgress = 0f;
-            if (isHeart)
+            if (isSpecial)
             {
                 ushort specialType = Main.tile[h.Tx, h.Ty].TileType;
                 float pz = World3D.GetPropZ(h.Tx, h.Ty, specialType);
@@ -1659,6 +2002,57 @@ namespace Terrarium3D
                 World3D.MineBlock(h.Tx, h.Ty, h.Z);
             else
                 World3D.MineOverrideProp(h.Tx, h.Ty, h.Z);
+        }
+
+        // Vanilla's Auto Select, asking the 3D crosshair what is being looked at. False: vanilla handles it,
+        // which is also how letting go brings the old item back.
+        private bool TrySmartSelect(Player local)
+        {
+            if (!local.controlTorch || local.selectedItem == 58 || local.itemAnimation != 0 || IsUiOpen(local))
+                return false;
+            int strategy = AimedStrategy(local, out int tx, out int ty);
+            if (!World3D.InBounds(tx, ty, 0))
+                return false;
+            SmartTools3D.Select(local, tx, ty, strategy, keepTool: local.controlUseItem);
+            return true;
+        }
+
+        private int AimedStrategy(Player local, out int tx, out int ty)
+        {
+            float reach = CurrentTarget?.Distance ?? 6.5f;
+            tx = CurrentTarget?.Tx ?? (int)MathF.Floor(_aimEye.X);
+            ty = CurrentTarget?.Ty ?? (int)MathF.Floor(-_aimEye.Y);
+            int strategy = CurrentTarget.HasValue ? SmartTools3D.Pickaxe : local.wet ? SmartTools3D.WetLight : SmartTools3D.FarLight;
+            if (Placing3D.TryFindExtractinator(_aimEye, _aimDir, reach, out int exX, out int exY, out _, out _))
+                (tx, ty, strategy) = (exX, exY, SmartTools3D.Extractinator);
+            else if (TryFindSpecialPropHit(_aimEye, _aimDir, TileID.DemonAltar, reach, out _)
+                || TryFindSpecialPropHit(_aimEye, _aimDir, TileID.ShadowOrbs, reach, out _))
+                strategy = SmartTools3D.Hammer;
+            else if (TryFindSpecialPropHit(_aimEye, _aimDir, TileID.Heart, reach, out _))
+                strategy = SmartTools3D.Pickaxe;
+            else if (TryFindTree(_aimEye, _aimDir, MathF.Min(reach, 6.5f), 0.97f, out int treeX, out int treeY, out _))
+                (tx, ty, strategy) = (treeX, treeY, SmartTools3D.Axe);
+            return strategy;
+        }
+
+        // Where the held block goes: against the block under the crosshair, or where the Smart Cursor puts it.
+        private bool TryFindPlaceCell(Player local, Vector3 eye, Vector3 dir, out SmartTools3D.Point3 cell)
+        {
+            Item held = local.HeldItem;
+            float reach = ToolReach(local, held, 7f, placing: true);
+            if (SandboxHooks.SmartCursorActive && !DioramaMode && SmartTools3D.IsTorch(held))
+                return SmartTools3D.FindTorchCell(eye, dir, reach, out cell);
+            if (CurrentTarget is { } h)
+            {
+                cell = new(h.PlaceTx, h.PlaceTy, h.PlaceZ);
+                return Player.CanPlaceAt(cell.X, cell.Y, cell.Z);
+            }
+            cell = default;
+            if (!SandboxHooks.SmartCursorActive || DioramaMode)
+                return false;
+            bool platform = TileID.Sets.Platforms[held.createTile];
+            return (platform || Main.tileSolid[held.createTile] && !Main.tileSolidTop[held.createTile] && !Main.tileFrameImportant[held.createTile])
+                && SmartTools3D.FindBuildCell(eye, dir, reach, Player, platform, out cell);
         }
 
         // Smart Cursor 3D: pick the next solid block to dig based on pitch.
@@ -1714,34 +2108,33 @@ namespace Terrarium3D
             }
         }
 
-        // Chop a real Terraria tree where it is drawn when an axe is held
-        // and a tree sits inside the look cone within reach.
-        private bool TryChopTree(Vector3 eye, Vector3 dir)
+        // The nearest tree or cactus tile within the cone around the crosshair (cone: cosine of its half angle).
+        private static bool TryFindTree(Vector3 eye, Vector3 dir, float reach, float cone, out int bestTx, out int bestTy, out float bestDist)
         {
-            const float reach = 6.5f;
+            int range = Math.Max(7, (int)MathF.Ceiling(reach) + 1);
             int baseTx = (int)MathF.Floor(eye.X);
             int baseTy = (int)MathF.Floor(-eye.Y);
-            int bestTx = 0;
-            int bestTy = 0;
-            float bestDist = reach;
+            bestTx = bestTy = 0;
+            bestDist = reach;
             bool found = false;
-            for (int tx = baseTx - 7; tx <= baseTx + 7; tx++)
+            for (int tx = baseTx - range; tx <= baseTx + range; tx++)
             {
                 if (tx < 0 || tx >= Main.maxTilesX)
                     continue;
-                for (int ty = baseTy - 7; ty <= baseTy + 7; ty++)
+                for (int ty = baseTy - range; ty <= baseTy + range; ty++)
                 {
                     if (ty < 0 || ty >= Main.maxTilesY)
                         continue;
                     Tile tile = Main.tile[tx, ty];
-                    if (!tile.HasTile || !World3D.IsTree(tile.TileType))
+                    if (!tile.HasTile || (!World3D.IsTree(tile.TileType)
+                        && (tile.TileType >= Main.tileAxe.Length || !Main.tileAxe[tile.TileType])))
                         continue;
                     Vector3 to = new Vector3(tx + 0.5f + World3D.TreeLean(tx, ty), -(ty + 0.5f),
                         World3D.GetPropZ(tx, ty, tile.TileType)) - eye;
                     float dist = to.Length();
                     if (dist > reach || dist < 0.001f)
                         continue;
-                    if (Vector3.Dot(to / dist, dir) <= 0.88f)
+                    if (Vector3.Dot(to / dist, dir) <= cone)
                         continue;
                     if (!found || dist < bestDist)
                     {
@@ -1752,33 +2145,47 @@ namespace Terrarium3D
                     }
                 }
             }
-            if (!found)
+            return found;
+        }
+
+        // Chop a real Terraria tree/cactus where it is drawn when an axe is held
+        // and a tree sits inside the look cone within reach.
+        private bool TryChopTree(Vector3 eye, Vector3 dir)
+        {
+            Player local = Main.LocalPlayer;
+            Item held = local?.HeldItem;
+            int axePower = held != null && held.axe > 0 ? held.axe : 30;
+            if (!TryFindTree(eye, dir, ToolReach(local, held, 6.5f), 0.88f, out int bestTx, out int bestTy, out _))
                 return false;
-            int required = SandboxHooks.InstantMine ? 1 : 3;
+            ushort treeType = Main.tile[bestTx, bestTy].TileType;
+            _mineCooldown = ToolCooldown(local, held, usePickSpeed: false);
+            int dmg = GetAxeDamageAt(bestTx, bestTy, axePower, treeType);
+            if (!SandboxHooks.InstantMine && dmg <= 0)
+            {
+                SoundEngine.PlaySound(SoundID.Tink);
+                return true;
+            }
             if (_treeChopTx != bestTx || _treeChopTy != bestTy)
             {
                 _treeChopTx = bestTx;
                 _treeChopTy = bestTy;
-                _treeChopHits = 0;
+                _treeChopDamage = 0f;
             }
-            _treeChopHits++;
-            if (_treeChopHits < required)
+            _treeChopDamage = SandboxHooks.InstantMine ? 100f : _treeChopDamage + dmg;
+            if (_treeChopDamage < 100f)
             {
                 SandboxHooks.ShakingTreeTx = bestTx;
                 SandboxHooks.TreeShakeTimer = 0.25f;
                 SoundEngine.PlaySound(SoundID.Dig);
-                _mineCooldown = 0.22f;
                 return true;
             }
-            _treeChopHits = 0;
+            _treeChopDamage = 0f;
             // The whole tree above the cut drops, and a hint only reaches a few tiles.
-            ushort treeType = Main.tile[bestTx, bestTy].TileType;
             float treeZ = World3D.GetPropZ(bestTx, bestTy, treeType);
             for (int y = bestTy; y >= 0 && Main.tile[bestTx, y].HasTile && Main.tile[bestTx, y].TileType == treeType; y -= 3)
                 Item3D.RecordDropHint(bestTx + 0.5f, -y - 0.5f, treeZ);
             World3D.EditTiles(bestTx, bestTy, () => WorldGen.KillTile(bestTx, bestTy, noItem: false));
             SoundEngine.PlaySound(SoundID.Dig);
-            _mineCooldown = 0.22f;
             return true;
         }
 

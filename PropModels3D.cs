@@ -107,6 +107,8 @@ namespace Terrarium3D
         {
             public int Fx, Fy;
             public int MinX, MaxX, MinY, MaxY;
+            public int TopX0, TopX1, BotX0, BotX1;
+            public int HingeY0, HingeY1, LatchY0, LatchY1;
             public bool HingeAtMaxX;
             public Vector2 EdgeUv;
             public Vector2 DarkUv;
@@ -767,11 +769,12 @@ namespace Terrarium3D
                         frame.DarkUv, light, cell, 0.30f);
                 }
 
-                // Top cap for this step (full crown on topmost band; front/back/side ledges on lower bands).
+                // Top cap for this step — skip the top 1-2 black pixel-art outline rows so the roof shows real wood/metal/gem color.
+                int topSampleRow = Math.Min(frame.LidRow - 2, band.RyTop + 2);
                 if (b == 0)
                 {
-                    EmitChestTopFace(bucket, frame, root, bx0, bx1, yTop, -bhd, bhd,
-                        band.X0, band.X1, Math.Min(band.RyBot, band.RyTop + 1), light, cell, invW, invH, 1.0f);
+                    EmitChestTopFace(bucket, sheet, frame, root, bx0, bx1, yTop, -bhd, bhd,
+                        band.X0, band.X1, topSampleRow, light, cell, invW, invH, 1.0f);
                 }
                 else
                 {
@@ -783,17 +786,17 @@ namespace Terrarium3D
 
                     if (bhd > uhd + 0.001f)
                     {
-                        EmitChestTopFace(bucket, frame, root, bx0, bx1, yTop, uhd, bhd,
-                            band.X0, band.X1, band.RyTop, light, cell, invW, invH, 0.96f);
-                        EmitChestTopFace(bucket, frame, root, bx0, bx1, yTop, -bhd, -uhd,
-                            band.X0, band.X1, band.RyTop, light, cell, invW, invH, 0.96f);
+                        EmitChestTopFace(bucket, sheet, frame, root, bx0, bx1, yTop, uhd, bhd,
+                            band.X0, band.X1, topSampleRow, light, cell, invW, invH, 0.96f);
+                        EmitChestTopFace(bucket, sheet, frame, root, bx0, bx1, yTop, -bhd, -uhd,
+                            band.X0, band.X1, topSampleRow, light, cell, invW, invH, 0.96f);
                     }
                     if (ux0 > bx0 + 0.001f)
-                        EmitChestTopFace(bucket, frame, root, bx0, ux0, yTop, -uhd, uhd,
-                            band.X0, Math.Min(band.X1, upper.X0), band.RyTop, light, cell, invW, invH, 0.92f);
+                        EmitChestTopFace(bucket, sheet, frame, root, bx0, ux0, yTop, -uhd, uhd,
+                            band.X0, Math.Min(band.X1, upper.X0), topSampleRow, light, cell, invW, invH, 0.92f);
                     if (bx1 > ux1 + 0.001f)
-                        EmitChestTopFace(bucket, frame, root, ux1, bx1, yTop, -uhd, uhd,
-                            Math.Max(band.X0, upper.X1), band.X1, band.RyTop, light, cell, invW, invH, 0.92f);
+                        EmitChestTopFace(bucket, sheet, frame, root, ux1, bx1, yTop, -uhd, uhd,
+                            Math.Max(band.X0, upper.X1), band.X1, topSampleRow, light, cell, invW, invH, 0.92f);
                 }
             }
 
@@ -976,17 +979,26 @@ namespace Terrarium3D
             }
         }
 
-        private static void EmitChestTopFace(Renderer3D.ChunkMesh.BucketData bucket, ChestFrame frame,
+        private static void EmitChestTopFace(Renderer3D.ChunkMesh.BucketData bucket, SheetData sheet, ChestFrame frame,
             Vector3 root, float wx0, float wx1, float wy, float wz0, float wz1,
             int rx0, int rx1, int ry, Vector3 light, uint cell, float invW, float invH, float shade)
         {
             if (rx1 < rx0 || wx1 <= wx0 || wz1 <= wz0) return;
+            // Pick the first row below the dark outline at the middle of this band.
+            int sampleRy = ry;
+            int midRx = (rx0 + rx1) / 2;
+            for (int tryR = ry; tryR <= Math.Min(frame.LidRow - 1, ry + 4); tryR++)
+            {
+                var (tsx, tsy) = FramePx(frame.Fx, frame.Fy, midRx, tryR);
+                Color tc = sheet.At(tsx, tsy);
+                if (tc.A > 128 && tc.R + tc.G + tc.B > 120) { sampleRy = tryR; break; }
+            }
             Color vc = new(light * shade);
             Color sc = new(shade, shade, shade);
             var faces = bucket.Faces;
-            int yPad = ry >= 16 ? 2 : 0;
-            float v0 = (frame.Fy + yPad + ry + 0.1f) * invH;
-            float v1 = (frame.Fy + yPad + ry + 0.9f) * invH;
+            int yPad = sampleRy >= 16 ? 2 : 0;
+            float v0 = (frame.Fy + yPad + sampleRy + 0.1f) * invH;
+            float v1 = (frame.Fy + yPad + sampleRy + 0.9f) * invH;
 
             int xSplits = (rx0 < 16 && rx1 >= 16) ? 2 : 1;
             float rW = rx1 - rx0 + 1f;
@@ -1081,15 +1093,10 @@ namespace Terrarium3D
             if (maxX <= minX || maxY <= minY)
                 return null;
 
-            // In Tiles_11 facing-right columns (0..1), the solid edge touching the frame has more opaque pixels.
-            for (int ry = minY; ry <= maxY; ry++)
-            {
-                var (lsx, lsy) = DoorPx(fx, fy, minX, ry);
-                var (rsx, rsy) = DoorPx(fx, fy, maxX, ry);
-                if (sheet.Solid(lsx, lsy)) edgeCountL++;
-                if (sheet.Solid(rsx, rsy)) edgeCountR++;
-            }
-            bool hingeAtMaxX = edgeCountR >= edgeCountL;
+            // In Tiles_11 facing-right columns (0..1), the hinge is on the left edge (minX) and the latch/knob on the right (maxX).
+            bool hingeAtMaxX = false;
+            _ = edgeCountL;
+            _ = edgeCountR;
 
             // Sample edge color from an interior border pixel (skip 1px dark outline when possible).
             int edgeRx = hingeAtMaxX ? Math.Max(minX, maxX - 1) : Math.Min(maxX, minX + 1);
@@ -1124,11 +1131,13 @@ namespace Terrarium3D
                     }
                 }
 
-            // Sample a trim/frame pixel from the top rail (row minY+1..minY+3).
+            // Sample a trim/frame pixel from the vertical hinge stile away from top ornaments (like pumpkin stems).
             int trimSx = edgeSx, trimSy = edgeSy;
             int bestTrimSum = -1;
-            for (int rx = minX + 2; rx <= maxX - 2; rx++)
-                for (int ry = minY + 1; ry <= Math.Min(maxY, minY + 3); ry++)
+            int stileX0 = hingeAtMaxX ? Math.Max(minX, maxX - 3) : minX;
+            int stileX1 = hingeAtMaxX ? maxX : Math.Min(maxX, minX + 3);
+            for (int ry = Math.Max(minY + 10, 12); ry <= Math.Min(maxY - 10, 36); ry += 2)
+                for (int rx = stileX0; rx <= stileX1; rx++)
                 {
                     var (sx, sy) = DoorPx(fx, fy, rx, ry);
                     Color c = sheet.At(sx, sy);
@@ -1138,6 +1147,28 @@ namespace Terrarium3D
                         if (sum > bestTrimSum && sum < 600) { bestTrimSum = sum; trimSx = sx; trimSy = sy; }
                     }
                 }
+
+            // Measure opaque spans along the outer edges so rounded doors (like Pumpkin) get no floating outline.
+            int topX0 = 32, topX1 = -1, botX0 = 32, botX1 = -1;
+            int leftY0 = 48, leftY1 = -1, rightY0 = 48, rightY1 = -1;
+            for (int rx = minX; rx <= maxX; rx++)
+            {
+                var (tsx, tsy) = DoorPx(fx, fy, rx, minY);
+                if (sheet.Solid(tsx, tsy)) { if (rx < topX0) topX0 = rx; if (rx > topX1) topX1 = rx; }
+                var (bsx, bsy) = DoorPx(fx, fy, rx, maxY);
+                if (sheet.Solid(bsx, bsy)) { if (rx < botX0) botX0 = rx; if (rx > botX1) botX1 = rx; }
+            }
+            for (int ry = minY; ry <= maxY; ry++)
+            {
+                var (lsx, lsy) = DoorPx(fx, fy, minX, ry);
+                if (sheet.Solid(lsx, lsy)) { if (ry < leftY0) leftY0 = ry; if (ry > leftY1) leftY1 = ry; }
+                var (rsx, rsy) = DoorPx(fx, fy, maxX, ry);
+                if (sheet.Solid(rsx, rsy)) { if (ry < rightY0) rightY0 = ry; if (ry > rightY1) rightY1 = ry; }
+            }
+            if (topX1 < topX0) (topX0, topX1) = (minX, maxX);
+            if (botX1 < botX0) (botX0, botX1) = (minX, maxX);
+            if (leftY1 < leftY0) (leftY0, leftY1) = (minY, maxY);
+            if (rightY1 < rightY0) (rightY0, rightY1) = (minY, maxY);
 
             float invW = 1f / sheet.Width, invH = 1f / sheet.Height;
             return new DoorFrame
@@ -1149,6 +1180,12 @@ namespace Terrarium3D
                 MinY = minY,
                 MaxY = maxY,
                 HingeAtMaxX = hingeAtMaxX,
+                TopX0 = topX0, TopX1 = topX1,
+                BotX0 = botX0, BotX1 = botX1,
+                HingeY0 = hingeAtMaxX ? rightY0 : leftY0,
+                HingeY1 = hingeAtMaxX ? rightY1 : leftY1,
+                LatchY0 = hingeAtMaxX ? leftY0 : rightY0,
+                LatchY1 = hingeAtMaxX ? leftY1 : rightY1,
                 EdgeUv = new Vector2((edgeSx + 0.5f) * invW, (edgeSy + 0.5f) * invH),
                 DarkUv = new Vector2((darkSx + 0.5f) * invW, (darkSy + 0.5f) * invH),
                 KnobUv = new Vector2((knobSx + 0.5f) * invW, (knobSy + 0.5f) * invH),
@@ -1307,21 +1344,29 @@ namespace Terrarium3D
                     SolidBox(0.10f, hy, hingeNormal, 0.16f, 0.18f, 0.05f, frame.DarkUv, 0.72f, sideCell);
                 }
 
-                // 3D knob near latch edge (kept compact inside the cell).
-                float knobAlong = MathF.Max(0.25f, span - 0.30f);
+                // 3D knob near latch edge aligned with the sprite's painted knob.
+                float knobAlong = MathF.Max(0.25f, span - 0.22f);
                 SolidBox(knobAlong, 1.25f, normal + side * 0.04f, 0.12f, 0.12f, 0.08f, frame.DarkUv, 0.78f, sideCell);
                 SolidBox(knobAlong, 1.22f, normal + side * 0.11f, 0.16f, 0.16f, 0.09f, frame.KnobUv, 1.0f, sideCell);
             }
 
-            // Narrow leaf edges (top, bottom, hinge, latch) giving real slab thickness.
-            EmitSolidQuad(bucket, ToWorld(0f, 0f, -halfT), ToWorld(0f, doorH, -halfT),
-                ToWorld(0f, doorH, halfT), ToWorld(0f, 0f, halfT), frame.EdgeUv, light, centerCell, 0.66f);
-            EmitSolidQuad(bucket, ToWorld(span, 0f, -halfT), ToWorld(span, 0f, halfT),
-                ToWorld(span, doorH, halfT), ToWorld(span, doorH, -halfT), frame.EdgeUv, light, centerCell, 0.72f);
-            EmitSolidQuad(bucket, ToWorld(0f, doorH, -halfT), ToWorld(span, doorH, -halfT),
-                ToWorld(span, doorH, halfT), ToWorld(0f, doorH, halfT), frame.EdgeUv, light, centerCell, 0.94f);
-            EmitSolidQuad(bucket, ToWorld(0f, 0f, halfT), ToWorld(span, 0f, halfT),
-                ToWorld(span, 0f, -halfT), ToWorld(0f, 0f, -halfT), frame.EdgeUv, light, centerCell, 0.48f);
+            // Narrow leaf edges only along the opaque pixel spans so shaped doors have no floating box outline.
+            float hY0 = doorH * (1f - (frame.HingeY1 + 1 - frame.MinY) / rH);
+            float hY1 = doorH * (1f - (frame.HingeY0 - frame.MinY) / rH);
+            float lY0 = doorH * (1f - (frame.LatchY1 + 1 - frame.MinY) / rH);
+            float lY1 = doorH * (1f - (frame.LatchY0 - frame.MinY) / rH);
+            float tA0 = span * ((frame.TopX0 - frame.MinX) / rW);
+            float tA1 = span * ((frame.TopX1 + 1 - frame.MinX) / rW);
+            float bA0 = span * ((frame.BotX0 - frame.MinX) / rW);
+            float bA1 = span * ((frame.BotX1 + 1 - frame.MinX) / rW);
+            EmitSolidQuad(bucket, ToWorld(0f, hY0, -halfT), ToWorld(0f, hY1, -halfT),
+                ToWorld(0f, hY1, halfT), ToWorld(0f, hY0, halfT), frame.EdgeUv, light, centerCell, 0.66f);
+            EmitSolidQuad(bucket, ToWorld(span, lY0, -halfT), ToWorld(span, lY0, halfT),
+                ToWorld(span, lY1, halfT), ToWorld(span, lY1, -halfT), frame.EdgeUv, light, centerCell, 0.72f);
+            EmitSolidQuad(bucket, ToWorld(tA0, doorH, -halfT), ToWorld(tA1, doorH, -halfT),
+                ToWorld(tA1, doorH, halfT), ToWorld(tA0, doorH, halfT), frame.EdgeUv, light, centerCell, 0.94f);
+            EmitSolidQuad(bucket, ToWorld(bA0, 0f, halfT), ToWorld(bA1, 0f, halfT),
+                ToWorld(bA1, 0f, -halfT), ToWorld(bA0, 0f, -halfT), frame.EdgeUv, light, centerCell, 0.48f);
 
             return true;
         }

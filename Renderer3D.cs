@@ -178,6 +178,7 @@ namespace Terrarium3D
             public readonly Color[] TileLight = new Color[GridWidth * GridHeight];
             public readonly int[] HomeCell = new int[GridWidth * GridHeight]; // vanilla tile type + 1
             public readonly short[] HomeFrameY = new short[GridWidth * GridHeight];
+            public readonly byte[] HomeShape = new byte[GridWidth * GridHeight]; // 0 solid, 1..4 SlopeType, 5 half-block
             public Color Daylight;
             public GrassStyle GrassLook;
             // Painted grass of a core column: its paint, top swatch and painted sheet.
@@ -1522,7 +1523,10 @@ namespace Terrarium3D
                 return 0;
             Tile t = Main.tile[tx, ty];
             uint mark = (t.HasTile ? t.TileType + 1u : 0u) | (uint)(t.WallType & 0x7FFF) << 16 | (t.LiquidAmount > 0 ? 1u << 31 : 0u);
-            return t.HasTile ? mark ^ t.TileColor * 0x9E3779B1u : mark; // painting changes the mesh too
+            if (!t.HasTile)
+                return mark;
+            uint meta = t.TileColor | (uint)t.Slope << 8 | (t.IsHalfBlock ? 1u << 11 : 0u);
+            return mark ^ meta * 0x9E3779B1u; // painting and sloping change the mesh too
         }
 
         private static bool FindUnreportedEdit(Chunk chunk, out World3D.EditRegion region)
@@ -1854,6 +1858,18 @@ namespace Terrarium3D
                 }
             mesh.Cells = _cells;
             ReadTrees(mesh);
+            for (int ty = chunk.Padded.Top; ty < chunk.Padded.Bottom; ty++)
+                for (int tx = chunk.Padded.Left; tx < chunk.Padded.Right; tx++)
+                {
+                    int pt = (ty - chunk.Padded.Y) * GridWidth + tx - chunk.Padded.X;
+                    if ((uint)tx < Main.maxTilesX && (uint)ty < Main.maxTilesY)
+                    {
+                        Tile ptile = Main.tile[tx, ty];
+                        mesh.HomeShape[pt] = !ptile.HasTile ? (byte)0 : ptile.IsHalfBlock ? (byte)5 : (byte)ptile.Slope;
+                    }
+                    else
+                        mesh.HomeShape[pt] = 0;
+                }
 
             for (int ty = chunk.Core.Top; ty < chunk.Core.Bottom; ty++)
                 for (int tx = chunk.Core.Left; tx < chunk.Core.Right; tx++)
@@ -2153,9 +2169,14 @@ namespace Terrarium3D
             if (mesh.Occluders.Length != GridHeight * stepY)
                 mesh.Occluders = new byte[GridHeight * stepY];
             byte[] occ = mesh.Occluders;
+            int homeZ = depth / 2;
             for (int tile = 0; tile < GridWidth * GridHeight; tile++)
+            {
                 for (int z = 0, from = tile * depth, to = tile * stepX + 1; z < depth; z++)
                     occ[to + z] = cells[grid[from + z]].Occ;
+                if (homeZ < depth && mesh.HomeShape[tile] != 0)
+                    occ[tile * stepX + 1 + homeZ] = 0;
+            }
 
             bool lights = mesh.HoldingLight || mesh.PlacedLights.Count > 0;
             var grassTops = mesh.Bucket(Layer.GrassTop);
@@ -2221,9 +2242,14 @@ namespace Terrarium3D
                         }
                         // Sealed rock is solid out to the glass. Nothing inside can see
                         // its outermost faces, and they would block the diorama camera.
-                        EmitVoxelFaces(bucket, tx, ty, z, info, lit, grassTops,
-                            paint == 0 ? info.TopSlot : mesh.Paint[tile].Slot, mesh.GrassLook, occ, i, stepX, stepY,
-                            isSealed && z == 0, isSealed && z == depth - 1);
+                        byte shape = z == homeZ && mesh.HomeCell[tile] == cell ? mesh.HomeShape[tile] : (byte)0;
+                        if (shape != 0)
+                            EmitShapedVoxelFaces(bucket, tx, ty, z, shape, info, lit,
+                                isSealed && z == 0, isSealed && z == depth - 1);
+                        else
+                            EmitVoxelFaces(bucket, tx, ty, z, info, lit, grassTops,
+                                paint == 0 ? info.TopSlot : mesh.Paint[tile].Slot, mesh.GrassLook, occ, i, stepX, stepY,
+                                isSealed && z == 0, isSealed && z == depth - 1);
                     }
                 }
             }
@@ -2873,6 +2899,73 @@ namespace Terrarium3D
                     xSide, Face(stepX, -1, stepY, sideRect), occ[east + stepY] != 0,
                     CornerAo(occ, east, stepY, -1), CornerAo(occ, east, stepY, 1),
                     CornerAo(occ, east, -stepY, 1), CornerAo(occ, east, -stepY, -1));
+        }
+
+        // Half-blocks (shape 5) and sloped wedges (SlopeType 1..4) on the middle slice.
+        private static void EmitShapedVoxelFaces(
+            List<VertexPositionColorTexture> bucket, int tx, int ty, int z, byte shape,
+            in CellInfo info, Color tileLight, bool hideFront, bool hideBack)
+        {
+            float x0 = tx, x1 = tx + 1f;
+            float yBot = -(ty + 1), yTop = shape == 5 ? yBot + 0.5f : -ty;
+            float z0 = z, z1 = z + 1f;
+            Vector3 a = new(x0, yBot, z0), b = new(x1, yBot, z0), c = new(x1, yBot, z1), d = new(x0, yBot, z1);
+            Vector3 e = new(x0, yTop, z0), f = new(x1, yTop, z0), g = new(x1, yTop, z1), h = new(x0, yTop, z1);
+            Color xSide = tileLight * 0.85f, zSide = tileLight * 0.66f, bottom = tileLight * 0.57f, diag = tileLight * 0.92f;
+            UVRect rect = info.Rect;
+            UVRect sideRect = info.SideRect;
+
+            void Tri(Vector3 p0, Vector3 p1, Vector3 p2, Vector2 uv0, Vector2 uv1, Vector2 uv2, Color shade, in UVRect r)
+            {
+                bucket.Add(new VertexPositionColorTexture(p0, shade, MapUv(uv0, r)));
+                bucket.Add(new VertexPositionColorTexture(p1, shade, MapUv(uv1, r)));
+                bucket.Add(new VertexPositionColorTexture(p2, shade, MapUv(uv2, r)));
+            }
+
+            if (shape == 5)
+            {
+                EmitQuad(bucket, e, f, g, h, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, tileLight, rect);
+                EmitQuad(bucket, d, c, b, a, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, bottom, rect);
+                if (!hideFront)
+                    EmitQuad(bucket, a, b, f, e, Vector2.One, Vector2.UnitY, new(0f, 0.5f), new(1f, 0.5f), zSide, sideRect);
+                if (!hideBack)
+                    EmitQuad(bucket, d, h, g, c, Vector2.UnitY, new(0f, 0.5f), new(1f, 0.5f), Vector2.One, zSide, sideRect);
+                EmitQuad(bucket, a, e, h, d, Vector2.UnitY, new(0f, 0.5f), new(1f, 0.5f), Vector2.One, xSide, sideRect);
+                EmitQuad(bucket, b, c, g, f, Vector2.One, Vector2.UnitY, new(0f, 0.5f), new(1f, 0.5f), xSide, sideRect);
+                return;
+            }
+
+            switch ((SlopeType)shape)
+            {
+                case SlopeType.SlopeDownLeft: // solid bottom + west
+                    EmitQuad(bucket, d, c, b, a, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, bottom, rect);
+                    EmitQuad(bucket, a, e, h, d, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, Vector2.One, xSide, sideRect);
+                    EmitQuad(bucket, e, b, c, h, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, diag, rect);
+                    if (!hideFront) Tri(a, b, e, Vector2.UnitY, Vector2.One, Vector2.Zero, zSide, sideRect);
+                    if (!hideBack) Tri(d, h, c, Vector2.UnitY, Vector2.Zero, Vector2.One, zSide, sideRect);
+                    break;
+                case SlopeType.SlopeDownRight: // solid bottom + east
+                    EmitQuad(bucket, d, c, b, a, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, bottom, rect);
+                    EmitQuad(bucket, b, c, g, f, Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, xSide, sideRect);
+                    EmitQuad(bucket, a, f, g, d, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, diag, rect);
+                    if (!hideFront) Tri(a, b, f, Vector2.UnitY, Vector2.One, Vector2.UnitX, zSide, sideRect);
+                    if (!hideBack) Tri(d, g, c, Vector2.UnitY, Vector2.UnitX, Vector2.One, zSide, sideRect);
+                    break;
+                case SlopeType.SlopeUpLeft: // solid top + west
+                    EmitQuad(bucket, e, f, g, h, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, tileLight, rect);
+                    EmitQuad(bucket, a, e, h, d, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, Vector2.One, xSide, sideRect);
+                    EmitQuad(bucket, d, g, f, a, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, diag, rect);
+                    if (!hideFront) Tri(a, f, e, Vector2.UnitY, Vector2.UnitX, Vector2.Zero, zSide, sideRect);
+                    if (!hideBack) Tri(d, h, g, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, zSide, sideRect);
+                    break;
+                case SlopeType.SlopeUpRight: // solid top + east
+                    EmitQuad(bucket, e, f, g, h, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, tileLight, rect);
+                    EmitQuad(bucket, b, c, g, f, Vector2.One, Vector2.UnitY, Vector2.Zero, Vector2.UnitX, xSide, sideRect);
+                    EmitQuad(bucket, c, b, e, h, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, diag, rect);
+                    if (!hideFront) Tri(b, f, e, Vector2.One, Vector2.UnitX, Vector2.Zero, zSide, sideRect);
+                    if (!hideBack) Tri(c, h, g, Vector2.One, Vector2.Zero, Vector2.UnitX, zSide, sideRect);
+                    break;
+            }
         }
 
         // Classic voxel corner AO: side1/side2/corner occluders in the plane one

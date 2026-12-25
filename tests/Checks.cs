@@ -132,6 +132,7 @@ public static class Checks
         ("first-person", FirstPersonChecks.Run),
         ("grapple", GrappleChecks.Run),
         ("tool-pickaxe", ToolChecks.Pickaxe),
+        ("tool-axe-hammer", ToolChecks.AxeAndHammer),
     };
 
     // Opening a door must only clear the doorway: the walls beside it in depth

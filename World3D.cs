@@ -2666,6 +2666,7 @@ public static class World3D
         // Autotile frames of plain blocks do not affect 3D geometry.
         if (type < Main.tileFrameImportant.Length && Main.tileFrameImportant[type])
             signature |= (ulong)(ushort)t.TileFrameX << 17 | (ulong)((ushort)t.TileFrameY & 0x7FFF) << 33;
+        signature ^= ((ulong)t.Slope | (t.IsHalfBlock ? 8UL : 0UL) | (t.IsActuated ? 16UL : 0UL)) << 59;
         return signature;
     }
 

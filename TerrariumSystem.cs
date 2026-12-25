@@ -6,6 +6,7 @@ using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
 using Terraria.Audio;
+using Terraria.DataStructures;
 using Terraria.GameContent;
 using Terraria.ID;
 using Terraria.ModLoader;
@@ -56,7 +57,11 @@ namespace Terrarium3D
         private int _mineTx, _mineTy, _mineZ;
         private bool _hasMineTarget;
         private float _mineIdle;
-        private int _treeChopHits, _treeChopTx, _treeChopTy;
+        private float _treeChopDamage;
+        private int _treeChopTx, _treeChopTy;
+        private bool _poundRelease = true;
+        private int _wallHitTx = -1, _wallHitTy = -1;
+        private float _wallDamage;
         private float _smartCooldown;
 
         private bool _hooksActive;
@@ -190,7 +195,10 @@ namespace Terrarium3D
             _mineDamage = 0f;
             _hasMineTarget = false;
             _mineIdle = 0f;
-            _treeChopHits = 0;
+            _treeChopDamage = 0f;
+            _poundRelease = true;
+            _wallHitTx = _wallHitTy = -1;
+            _wallDamage = 0f;
             _smartCooldown = 0f;
             SandboxHooks.HasMiningTarget = false;
             SandboxHooks.LastPrismActive = false;
@@ -225,7 +233,10 @@ namespace Terrarium3D
             _wasDead = false;
             _mineDamage = 0f;
             _hasMineTarget = false;
-            _treeChopHits = 0;
+            _treeChopDamage = 0f;
+            _poundRelease = true;
+            _wallHitTx = _wallHitTy = -1;
+            _wallDamage = 0f;
             _smartCooldown = 0f;
             SandboxHooks.HasMiningTarget = false;
             SandboxHooks.LastPrismActive = false;
@@ -795,10 +806,12 @@ namespace Terrarium3D
             _smartCooldown -= dt;
             if (mouse.LeftButton != ButtonState.Pressed)
             {
+                _poundRelease = true;
                 _mineIdle += dt;
                 if (_mineIdle > 0.35f)
                 {
                     _mineDamage = 0f;
+                    _wallDamage = 0f;
                     _hasMineTarget = false;
                     SandboxHooks.HasMiningTarget = false;
                 }
@@ -846,6 +859,16 @@ namespace Terrarium3D
                 {
                     PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
                 }
+                else if (local.HeldItem?.hammer > 0
+                    && TryFindSpecialPropHit(eye, dir, TileID.DemonAltar, ToolReach(local, local.HeldItem, 7.2f), out Raycast3D.HitResult altarHit))
+                {
+                    UpdateMiningProgress(local, altarHit, dir);
+                }
+                else if (local.HeldItem?.hammer > 0
+                    && TryFindSpecialPropHit(eye, dir, TileID.ShadowOrbs, ToolReach(local, local.HeldItem, 7.2f), out Raycast3D.HitResult orbHit))
+                {
+                    UpdateMiningProgress(local, orbHit, dir);
+                }
                 else if (local.HeldItem != null && local.HeldItem.pick > 0
                     && Crafting3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine))
                 {
@@ -861,25 +884,23 @@ namespace Terrarium3D
                 {
                     UpdateMiningProgress(local, CurrentTarget.Value, dir);
                 }
-                else if (local.HeldItem?.hammer > 0
-                    && TryFindSpecialPropHit(eye, dir, TileID.ShadowOrbs, ToolReach(local, local.HeldItem, 7.2f), out Raycast3D.HitResult orbHit))
+                else if (CurrentTarget.HasValue && local.HeldItem?.hammer > 0 && _poundRelease
+                    && TryPoundBlock(local, CurrentTarget.Value, dir))
                 {
-                    UpdateMiningProgress(local, orbHit, dir);
+                    _poundRelease = false;
                 }
                 else if (local.HeldItem?.hammer > 0 && Player.CurrentLayer == World3D.HomeZ + 1 && dir.Z > 0f)
                 {
                     // Reach across the corridor depth, limiting aim in the Terraria plane.
+                    float wallReach = ToolReach(local, local.HeldItem, 7f);
                     Vector3 offset = dir * ((Renderer3D.WallZ - eye.Z) / dir.Z);
                     int tx = (int)MathF.Floor(eye.X + offset.X);
                     int ty = (int)MathF.Floor(-eye.Y - offset.Y);
-                    if (offset.X * offset.X + offset.Y * offset.Y <= 49f
+                    if (offset.X * offset.X + offset.Y * offset.Y <= wallReach * wallReach
                         && World3D.InBounds(tx, ty, World3D.HomeZ) && Main.tile[tx, ty].WallType != WallID.None
                         && !Raycast3D.Cast(eye, dir, offset.Length(), out _))
                     {
-                        World3D.EditTiles(tx, ty, () => WorldGen.KillWall(tx, ty));
-                        if (Main.tile[tx, ty].WallType == WallID.None)
-                            PlayerBillboard3D.Use(local.HeldItem, dir, 0.16f);
-                        _mineCooldown = 0.16f;
+                        TryHammerWallAt(local, tx, ty, dir);
                     }
                 }
             }
@@ -1593,6 +1614,187 @@ namespace Terrarium3D
             return Math.Max(0, dmg);
         }
 
+        // Vanilla axe damage per hit: trees use axe*1.2, cactus uses axe*3*1.2, modded tiles divide by MineResist.
+        internal static int GetAxeDamageAt(int tx, int ty, int axePower, ushort tileType)
+        {
+            if (axePower <= 0 || !World3D.InBounds(tx, ty, World3D.HomeZ))
+                return 0;
+            int dmg = tileType < Main.tileNoFail.Length && Main.tileNoFail[tileType] ? 100 : 0;
+            ModTile mod = TileLoader.GetTile(tileType);
+            if (mod != null)
+            {
+                dmg += (int)(axePower / mod.MineResist);
+            }
+            else
+            {
+                dmg += tileType == TileID.Cactus
+                    ? (int)(axePower * 3 * 1.2f)
+                    : (int)(axePower * 1.2f);
+                if (Main.getGoodWorld)
+                    dmg = (int)(dmg * 1.3);
+            }
+            if (!SafeCanKillTile(tx, ty, tileType, homeSlice: true))
+                dmg = 0;
+            return Math.Max(0, dmg);
+        }
+
+        // Vanilla hammer damage on Main.tileHammer tiles (Shadow Orbs, Demon/Crimson Altars, modded).
+        internal static int GetHammerDamageAt(int tx, int ty, int z, int hammerPower, ushort tileType, out bool hurtAltar)
+        {
+            hurtAltar = false;
+            if (hammerPower <= 0 || !World3D.InBounds(tx, ty, z))
+                return 0;
+            int dmg = tileType < Main.tileNoFail.Length && Main.tileNoFail[tileType] ? 100 : 0;
+            ModTile mod = TileLoader.GetTile(tileType);
+            dmg += mod != null ? (int)(hammerPower / mod.MineResist) : hammerPower;
+            if (!SafeCanKillTile(tx, ty, tileType, z == World3D.HomeZ))
+                dmg = 0;
+            if (tileType == TileID.DemonAltar && (hammerPower < 80 || !Main.hardMode))
+            {
+                dmg = 0;
+                hurtAltar = true;
+            }
+            return Math.Max(0, dmg);
+        }
+
+        // Vanilla wall hammering: checks CanPlayerSmashWall and deals hammer * 1.5 per swing at useTime / 2.
+        internal bool TryHammerWallAt(Player local, int tx, int ty, Vector3 aim)
+        {
+            Item held = local?.HeldItem;
+            if (held == null || held.hammer <= 0 || !World3D.InBounds(tx, ty, World3D.HomeZ))
+                return false;
+            if (Main.tile[tx, ty].WallType == WallID.None)
+                return false;
+            if (!Terraria.Player.CanPlayerSmashWall(tx, ty))
+                return false;
+
+            _mineCooldown = ToolCooldown(local, held, usePickSpeed: false, extraMultiplier: 0.5f);
+            PlayerBillboard3D.Use(held, aim, _mineCooldown);
+            if (_wallHitTx != tx || _wallHitTy != ty)
+            {
+                _wallHitTx = tx;
+                _wallHitTy = ty;
+                _wallDamage = 0f;
+            }
+            int damage = (int)(held.hammer * 1.5f);
+            _wallDamage = SandboxHooks.InstantMine ? 100f : _wallDamage + damage;
+            if (_wallDamage < 100f)
+            {
+                SoundEngine.PlaySound(SoundID.Dig);
+                return true;
+            }
+            _wallDamage = 0f;
+            _wallHitTx = _wallHitTy = -1;
+            World3D.EditTiles(tx, ty, () => WorldGen.KillWall(tx, ty));
+            SoundEngine.PlaySound(SoundID.Dig);
+            return true;
+        }
+
+        // Vanilla block sloping/pounding on HomeZ (where the 3D view renders half-blocks and wedges).
+        internal bool TryPoundBlock(Player local, Raycast3D.HitResult h, Vector3 aim)
+        {
+            Item held = local?.HeldItem;
+            if (held == null || held.hammer <= 0 || h.Z != World3D.HomeZ || !World3D.InBounds(h.Tx, h.Ty, h.Z))
+                return false;
+            int x = h.Tx, y = h.Ty;
+            Tile tile = Main.tile[x, y];
+            if (!tile.HasTile)
+                return false;
+            if (tile.TileType < Main.tileHammer.Length && Main.tileHammer[tile.TileType])
+                return false;
+            bool canPound = (tile.TileType < Main.tileSolid.Length && Main.tileSolid[tile.TileType])
+                || tile.TileType is TileID.MinecartTrack or TileID.Traps or TileID.WirePipe or TileID.LogicSensor
+                || (tile.TileType < TileID.Sets.CanBeSloped.Length && TileID.Sets.CanBeSloped[tile.TileType]);
+            if (!canPound)
+                return false;
+            if (WorldGen.IsLockedDoor(x, y - 1) || WorldGen.IsLockedDoor(x, y + 1))
+                return false;
+
+            _mineCooldown = ToolCooldown(local, held, usePickSpeed: false);
+            PlayerBillboard3D.Use(held, aim, _mineCooldown);
+
+            bool changed = false;
+            World3D.EditTiles(x, y, () =>
+            {
+                bool modHandled = false;
+                try { modHandled = TileLoader.Slope(x, y, Main.tile[x, y].TileType); } catch { }
+                if (modHandled)
+                {
+                    changed = true;
+                    return;
+                }
+                Tile t = Main.tile[x, y];
+                if (t.TileType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[t.TileType])
+                {
+                    if (t.IsHalfBlock)
+                    {
+                        WorldGen.PoundTile(x, y);
+                    }
+                    else
+                    {
+                        int first = 1, second = 2;
+                        if ((x + 1 < Main.maxTilesX && y > 0 && Main.tile[x + 1, y - 1].TileType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[Main.tile[x + 1, y - 1].TileType])
+                            || (x > 0 && y + 1 < Main.maxTilesY && Main.tile[x - 1, y + 1].TileType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[Main.tile[x - 1, y + 1].TileType])
+                            || (WorldGen.SolidTile(x + 1, y) && !WorldGen.SolidTile(x - 1, y)))
+                        {
+                            first = 2;
+                            second = 1;
+                        }
+                        if ((int)t.Slope == 0)
+                            WorldGen.SlopeTile(x, y, first);
+                        else if ((int)t.Slope == first)
+                            WorldGen.SlopeTile(x, y, second);
+                        else
+                        {
+                            WorldGen.SlopeTile(x, y, 0);
+                            WorldGen.PoundTile(x, y);
+                        }
+                    }
+                    changed = true;
+                }
+                else if (t.TileType == TileID.MinecartTrack)
+                {
+                    changed = Minecart.FrameTrack(x, y, pound: true);
+                }
+                else if ((t.IsHalfBlock || t.Slope != SlopeType.Solid)
+                    && (t.TileType >= Main.tileSolidTop.Length || !Main.tileSolidTop[t.TileType]))
+                {
+                    int dir = 1, first = 1, second = 2;
+                    if ((WorldGen.SolidTile(x + 1, y) || Main.tile[x + 1, y].Slope is SlopeType.SlopeDownLeft or SlopeType.SlopeUpLeft)
+                        && !WorldGen.SolidTile(x - 1, y))
+                    {
+                        first = 2;
+                        second = 1;
+                    }
+                    if (WorldGen.SolidTile(x, y - 1) && !WorldGen.SolidTile(x, y + 1))
+                        dir = -1;
+                    int cur = (int)t.Slope;
+                    if (dir == 1)
+                    {
+                        if (cur == 0) WorldGen.SlopeTile(x, y, first);
+                        else if (cur == first) WorldGen.SlopeTile(x, y, second);
+                        else if (cur == second) WorldGen.SlopeTile(x, y, first + 2);
+                        else if (cur == first + 2) WorldGen.SlopeTile(x, y, second + 2);
+                        else WorldGen.SlopeTile(x, y, 0);
+                    }
+                    else
+                    {
+                        if (cur == 0) WorldGen.SlopeTile(x, y, first + 2);
+                        else if (cur == first + 2) WorldGen.SlopeTile(x, y, second + 2);
+                        else if (cur == second + 2) WorldGen.SlopeTile(x, y, first);
+                        else if (cur == first) WorldGen.SlopeTile(x, y, second);
+                        else WorldGen.SlopeTile(x, y, 0);
+                    }
+                    changed = true;
+                }
+                else
+                {
+                    changed = WorldGen.PoundTile(x, y);
+                }
+            });
+            return changed;
+        }
+
         // Ray-sphere probe for non-solid 2x2 interactive crystal/orb props
         // (Life Crystal, Shadow Orb, Crimson Heart) so pickaxes/hammers can
         // target them even though Raycast3D passes through non-solid tiles.
@@ -1637,8 +1839,7 @@ namespace Terrarium3D
             Item held = local.HeldItem;
             bool isSpecial = World3D.InBounds(h.Tx, h.Ty, h.Z)
                 && Main.tile[h.Tx, h.Ty].HasTile
-                && (Main.tile[h.Tx, h.Ty].TileType == TileID.Heart
-                    || Main.tile[h.Tx, h.Ty].TileType == TileID.ShadowOrbs);
+                && Main.tile[h.Tx, h.Ty].TileType is TileID.Heart or TileID.ShadowOrbs or TileID.DemonAltar;
             bool isPlatform = World3D.TryGetPlatformType(h.Tx, h.Ty, h.Z, out ushort platType);
             bool isSolid = World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out ushort solidType);
             ushort propType = 0;
@@ -1676,10 +1877,19 @@ namespace Terrarium3D
             }
 
             PlayerBillboard3D.Use(held, aim, _mineCooldown);
+            bool hurtAltar = false;
             int damage = hammerTile
-                ? (held?.hammer ?? 0)
+                ? GetHammerDamageAt(h.Tx, h.Ty, h.Z, held?.hammer ?? 0, targetType, out hurtAltar)
                 : GetPickaxeDamageAt(local, h.Tx, h.Ty, h.Z, held?.pick ?? 0, targetType);
 
+            if (hurtAltar)
+            {
+                SandboxHooks.HasMiningTarget = false;
+                SandboxHooks.MiningProgress = 0f;
+                local.Hurt(PlayerDeathReason.ByOther(4), local.statLife / 2, -local.direction);
+                SoundEngine.PlaySound(SoundID.Tink);
+                return;
+            }
             if (SandboxHooks.InstantMine)
             {
                 _mineDamage = 100f;
@@ -1781,27 +1991,32 @@ namespace Terrarium3D
             }
         }
 
-        // Chop a real Terraria tree where it is drawn when an axe is held
+        // Chop a real Terraria tree/cactus where it is drawn when an axe is held
         // and a tree sits inside the look cone within reach.
         private bool TryChopTree(Vector3 eye, Vector3 dir)
         {
-            const float reach = 6.5f;
+            Player local = Main.LocalPlayer;
+            Item held = local?.HeldItem;
+            int axePower = held != null && held.axe > 0 ? held.axe : 30;
+            float reach = ToolReach(local, held, 6.5f);
+            int range = Math.Max(7, (int)MathF.Ceiling(reach) + 1);
             int baseTx = (int)MathF.Floor(eye.X);
             int baseTy = (int)MathF.Floor(-eye.Y);
             int bestTx = 0;
             int bestTy = 0;
             float bestDist = reach;
             bool found = false;
-            for (int tx = baseTx - 7; tx <= baseTx + 7; tx++)
+            for (int tx = baseTx - range; tx <= baseTx + range; tx++)
             {
                 if (tx < 0 || tx >= Main.maxTilesX)
                     continue;
-                for (int ty = baseTy - 7; ty <= baseTy + 7; ty++)
+                for (int ty = baseTy - range; ty <= baseTy + range; ty++)
                 {
                     if (ty < 0 || ty >= Main.maxTilesY)
                         continue;
                     Tile tile = Main.tile[tx, ty];
-                    if (!tile.HasTile || !World3D.IsTree(tile.TileType))
+                    if (!tile.HasTile || (!World3D.IsTree(tile.TileType)
+                        && (tile.TileType >= Main.tileAxe.Length || !Main.tileAxe[tile.TileType])))
                         continue;
                     Vector3 to = new Vector3(tx + 0.5f + World3D.TreeLean(tx, ty), -(ty + 0.5f),
                         World3D.GetPropZ(tx, ty, tile.TileType)) - eye;
@@ -1821,31 +2036,35 @@ namespace Terrarium3D
             }
             if (!found)
                 return false;
-            int required = SandboxHooks.InstantMine ? 1 : 3;
+            ushort treeType = Main.tile[bestTx, bestTy].TileType;
+            _mineCooldown = ToolCooldown(local, held, usePickSpeed: false);
+            int dmg = GetAxeDamageAt(bestTx, bestTy, axePower, treeType);
+            if (!SandboxHooks.InstantMine && dmg <= 0)
+            {
+                SoundEngine.PlaySound(SoundID.Tink);
+                return true;
+            }
             if (_treeChopTx != bestTx || _treeChopTy != bestTy)
             {
                 _treeChopTx = bestTx;
                 _treeChopTy = bestTy;
-                _treeChopHits = 0;
+                _treeChopDamage = 0f;
             }
-            _treeChopHits++;
-            if (_treeChopHits < required)
+            _treeChopDamage = SandboxHooks.InstantMine ? 100f : _treeChopDamage + dmg;
+            if (_treeChopDamage < 100f)
             {
                 SandboxHooks.ShakingTreeTx = bestTx;
                 SandboxHooks.TreeShakeTimer = 0.25f;
                 SoundEngine.PlaySound(SoundID.Dig);
-                _mineCooldown = 0.22f;
                 return true;
             }
-            _treeChopHits = 0;
+            _treeChopDamage = 0f;
             // The whole tree above the cut drops, and a hint only reaches a few tiles.
-            ushort treeType = Main.tile[bestTx, bestTy].TileType;
             float treeZ = World3D.GetPropZ(bestTx, bestTy, treeType);
             for (int y = bestTy; y >= 0 && Main.tile[bestTx, y].HasTile && Main.tile[bestTx, y].TileType == treeType; y -= 3)
                 Item3D.RecordDropHint(bestTx + 0.5f, -y - 0.5f, treeZ);
             World3D.EditTiles(bestTx, bestTy, () => WorldGen.KillTile(bestTx, bestTy, noItem: false));
             SoundEngine.PlaySound(SoundID.Dig);
-            _mineCooldown = 0.22f;
             return true;
         }
 

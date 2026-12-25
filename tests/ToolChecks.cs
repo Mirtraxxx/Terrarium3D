@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Microsoft.Xna.Framework;
+using MonoMod.RuntimeDetour;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
@@ -15,12 +16,19 @@ public static class ToolChecks
     private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
     private const int FloorY = 150;
     private static bool _loadersReady;
+    private static Hook _combatTextHook;
 
     private static void EnsureLoaders()
     {
         if (_loadersReady)
             return;
         _loadersReady = true;
+        _combatTextHook = new Hook(
+            typeof(CombatText).GetMethod("NewText", new[] { typeof(Rectangle), typeof(Color), typeof(string), typeof(bool), typeof(bool) }),
+            new Func<Func<Rectangle, Color, string, bool, bool, int>, Rectangle, Color, string, bool, bool, int>((_, _, _, _, _, _) => Main.maxCombatText));
+        Main.SceneMetrics ??= new SceneMetrics();
+        Main.rand ??= new Terraria.Utilities.UnifiedRandom(42);
+        Framing.Initialize();
         foreach (string loader in new[] { "ItemLoader", "TileLoader", "WallLoader", "PlayerLoader", "CombinedHooks" })
         {
             Type t = typeof(Main).Assembly.GetType("Terraria.ModLoader." + loader);
@@ -45,6 +53,8 @@ public static class ToolChecks
         Main.rockLayer = 220;
         Main.hardMode = false;
         Main.getGoodWorld = false;
+        for (int i = 0; i < Main.player.Length; i++)
+            Main.player[i] ??= new Player { whoAmI = i };
         for (int i = 0; i < Main.item.Length; i++)
             Main.item[i] = new Item();
         for (int i = 0; i < Main.projectile.Length; i++)
@@ -302,5 +312,187 @@ public static class ToolChecks
         int instantHits = SwingUntilBreak(sys, updateMine, p, 156, 148, World3D.HomeZ, 3);
         SandboxHooks.InstantMine = false;
         Checks.Assert(instantHits == 1, $"InstantMine took {instantHits} hits");
+    }
+
+    private static Item MakeTool(int id, int pick = 0, int axe = 0, int hammer = 0, int useTime = 15, int tileBoost = 0) => new()
+    {
+        type = id,
+        pick = pick,
+        axe = axe,
+        hammer = hammer,
+        useTime = useTime,
+        useAnimation = useTime,
+        tileBoost = tileBoost,
+        stack = 1,
+        maxStack = 1,
+        attackSpeedOnlyAffectsWeaponAnimation = true
+    };
+
+    // Item 2: Axe power/speed on trees & cactus, hammer power on Shadow Orbs & walls,
+    // Demon/Crimson Altar hardmode + >=80% hammer gate (hurts for half HP if not allowed),
+    // and vanilla block sloping on HomeZ with 3D mesh geometry for half/sloped blocks.
+    public static void AxeAndHammer()
+    {
+        Player p = SetupArena();
+        var sys = new TerrariumSystem();
+        MethodInfo updateMine = typeof(TerrariumSystem).GetMethod("UpdateMiningProgress", Any);
+        MethodInfo chopTree = typeof(TerrariumSystem).GetMethod("TryChopTree", Any);
+        FieldInfo cooldownField = typeof(TerrariumSystem).GetField("_mineCooldown", Any);
+
+        // 1. Axe power & speed on Trees and Cactus
+        Item copperAxe = MakeTool(ItemID.CopperAxe, axe: 7, useTime: 21);
+        Item moltenHamaxe = MakeTool(ItemID.MoltenHamaxe, axe: 30, hammer: 70, useTime: 14);
+
+        int ChopCount(Item axe, ushort tileType, int tx, int ty, out float cd)
+        {
+            SyntheticWorld.Set(tx, ty, tileType);
+            World3D.Reset();
+            p.inventory[0] = axe;
+            p.selectedItem = 0;
+            float z = World3D.GetPropZ(tx, ty, tileType);
+            var eye = new Vector3(tx + 0.5f, -ty - 0.5f, z + 2.5f);
+            cd = 0f;
+            for (int hit = 1; hit <= 30; hit++)
+            {
+                bool did = (bool)chopTree.Invoke(sys, new object[] { eye, -Vector3.UnitZ });
+                Checks.Assert(did, $"axe failed to hit {tileType} on swing {hit}");
+                cd = (float)cooldownField.GetValue(sys);
+                if (!Main.tile[tx, ty].HasTile)
+                    return hit;
+            }
+            return -1;
+        }
+
+        // Copper Axe (axe=7 -> 8 dmg/hit -> 13 hits, cd=21/60=0.35s) vs Molten Hamaxe (axe=30 -> 36 dmg/hit -> 3 hits, cd=14/60)
+        int copperTreeHits = ChopCount(copperAxe, TileID.Trees, 140, FloorY - 1, out float copperTreeCd);
+        int moltenTreeHits = ChopCount(moltenHamaxe, TileID.Trees, 142, FloorY - 1, out float moltenTreeCd);
+        int copperCactusHits = ChopCount(copperAxe, TileID.Cactus, 144, FloorY - 1, out _);
+        Checks.Assert(copperTreeHits == 13, $"copper axe tree took {copperTreeHits} hits, expected 13");
+        Checks.Assert(moltenTreeHits == 3, $"molten hamaxe tree took {moltenTreeHits} hits, expected 3");
+        Checks.Assert(MathF.Abs(copperTreeCd - 21f / 60f) < 0.005f, $"copper axe cd={copperTreeCd:F3}s, expected 0.350s");
+        Checks.Assert(MathF.Abs(moltenTreeCd - 14f / 60f) < 0.005f, $"molten hamaxe cd={moltenTreeCd:F3}s, expected 0.233s");
+        Checks.Assert(copperCactusHits == 4, $"copper axe cactus took {copperCactusHits} hits, expected 4");
+
+        // 2. Hammer power on Shadow Orbs
+        Item woodHammer = MakeTool(ItemID.WoodenHammer, hammer: 25, useTime: 25);
+        Item copperHammer = MakeTool(ItemID.CopperHammer, hammer: 35, useTime: 23);
+        Item pwnhammer = MakeTool(ItemID.Pwnhammer, hammer: 80, useTime: 19);
+
+        int HitSpecialUntilBreak(Item tool, ushort tileType, int tx, int ty, int maxSwings)
+        {
+            SyntheticWorld.Set(tx, ty, tileType);
+            World3D.Reset();
+            p.inventory[0] = tool;
+            p.selectedItem = 0;
+            var hit = new Raycast3D.HitResult(tx, ty, World3D.HomeZ, -1, 0, 0, 2f);
+            for (int s = 1; s <= maxSwings; s++)
+            {
+                updateMine.Invoke(sys, new object[] { p, hit, Vector3.UnitX });
+                if (!Main.tile[tx, ty].HasTile)
+                    return s;
+            }
+            return -1;
+        }
+
+        Checks.Assert(HitSpecialUntilBreak(woodHammer, TileID.ShadowOrbs, 146, FloorY - 1, 10) == 4, "wooden hammer shadow orb should take 4 hits");
+        Checks.Assert(HitSpecialUntilBreak(pwnhammer, TileID.ShadowOrbs, 146, FloorY - 1, 10) == 2, "pwnhammer shadow orb should take 2 hits");
+
+        // 3. Demon Altar: pre-Hardmode or hammer < 80 fails and hurts player for half HP; Hardmode + hammer >= 80 breaks in 2 hits
+        Main.hardMode = false;
+        p.statLife = 500;
+        p.immune = false;
+        p.immuneTime = 0;
+        Checks.Assert(HitSpecialUntilBreak(pwnhammer, TileID.DemonAltar, 148, FloorY - 1, 1) == -1, "altar broke pre-hardmode");
+        Checks.Assert(p.statLife < 400, $"hitting altar pre-hardmode did not hurt player (life={p.statLife})");
+
+        Main.hardMode = true;
+        p.statLife = 500;
+        p.immune = false;
+        p.immuneTime = 0;
+        Checks.Assert(HitSpecialUntilBreak(copperHammer, TileID.DemonAltar, 148, FloorY - 1, 1) == -1, "altar broke with hammer<80");
+        Checks.Assert(p.statLife < 400, $"hitting altar with weak hammer did not hurt player (life={p.statLife})");
+
+        p.statLife = 500;
+        p.immune = false;
+        p.immuneTime = 0;
+        int altarHits = HitSpecialUntilBreak(pwnhammer, TileID.DemonAltar, 148, FloorY - 1, 5);
+        Checks.Assert(altarHits == 2 && p.statLife == 500, $"pwnhammer hardmode altar took {altarHits} hits, life={p.statLife}");
+
+        // 4. Wall hammering: CanPlayerSmashWall + hammer * 1.5 damage
+        MethodInfo hammerWall = typeof(TerrariumSystem).GetMethod("TryHammerWallAt", Any);
+        Checks.Assert(hammerWall != null, "TerrariumSystem.TryHammerWallAt missing");
+        // Enclosed 3x3 unsafe dirt wall -> center cannot be hammered
+        Checks.Assert(!Main.wallHouse[WallID.DirtUnsafe], "2D ref failed: DirtUnsafe is a house wall");
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                SyntheticWorld.Wall(155 + dx, FloorY - 3 + dy, WallID.DirtUnsafe);
+        p.inventory[0] = pwnhammer;
+        p.selectedItem = 0;
+        hammerWall.Invoke(sys, new object[] { p, 155, FloorY - 3, Vector3.UnitZ });
+        Checks.Assert(Main.tile[155, FloorY - 3].WallType == WallID.DirtUnsafe, "broke enclosed natural wall");
+        // House wall (Wood): wooden hammer (25 * 1.5 = 37) takes 3 hits; pwnhammer (80 * 1.5 = 120) takes 1 hit
+        SyntheticWorld.Wall(160, FloorY - 3, WallID.Wood);
+        p.inventory[0] = woodHammer;
+        int wallHits = 0;
+        for (int s = 1; s <= 5 && Main.tile[160, FloorY - 3].WallType != WallID.None; s++)
+        {
+            hammerWall.Invoke(sys, new object[] { p, 160, FloorY - 3, Vector3.UnitZ });
+            wallHits = s;
+        }
+        Checks.Assert(wallHits == 3 && Main.tile[160, FloorY - 3].WallType == WallID.None, $"wood hammer wall took {wallHits} hits, expected 3");
+        SyntheticWorld.Wall(161, FloorY - 3, WallID.Wood);
+        p.inventory[0] = pwnhammer;
+        hammerWall.Invoke(sys, new object[] { p, 161, FloorY - 3, Vector3.UnitZ });
+        Checks.Assert(Main.tile[161, FloorY - 3].WallType == WallID.None, "pwnhammer did not break house wall in 1 hit");
+
+        // 5. Block sloping on HomeZ + 3D mesh renders half-block & sloped wedge
+        MethodInfo poundBlock = typeof(TerrariumSystem).GetMethod("TryPoundBlock", Any);
+        Checks.Assert(poundBlock != null, "TerrariumSystem.TryPoundBlock missing");
+        SyntheticWorld.Set(165, FloorY - 1, TileID.Stone);
+        World3D.Reset();
+        p.inventory[0] = pwnhammer;
+        var blockHit = new Raycast3D.HitResult(165, FloorY - 1, World3D.HomeZ, -1, 0, 0, 2f);
+        Checks.Assert((bool)poundBlock.Invoke(sys, new object[] { p, blockHit, Vector3.UnitX }), "pound 1 failed");
+        Checks.Assert(Main.tile[165, FloorY - 1].IsHalfBlock && Main.tile[165, FloorY - 1].Slope == 0, "click 1 did not make half block");
+
+        var seenSlopes = new HashSet<SlopeType>();
+        for (int i = 0; i < 4; i++)
+        {
+            Checks.Assert((bool)poundBlock.Invoke(sys, new object[] { p, blockHit, Vector3.UnitX }), $"pound slope {i} failed");
+            seenSlopes.Add(Main.tile[165, FloorY - 1].Slope);
+        }
+        Checks.Assert(seenSlopes.Count == 4 && !seenSlopes.Contains(SlopeType.Solid), $"did not cycle all 4 slopes: {string.Join(",", seenSlopes)}");
+        Checks.Assert((bool)poundBlock.Invoke(sys, new object[] { p, blockHit, Vector3.UnitX }), "pound back to solid failed");
+        Checks.Assert(!Main.tile[165, FloorY - 1].IsHalfBlock && Main.tile[165, FloorY - 1].Slope == SlopeType.Solid, "did not return to solid block");
+
+        // Verify 3D chunk mesh actually emits half-block and wedge vertices on HomeZ
+        Checks.Assert(World3D.PlaceBlock(170, FloorY - 1, World3D.HomeZ, TileID.Stone), "place half block");
+        Tile halfT = Main.tile[170, FloorY - 1];
+        halfT.IsHalfBlock = true;
+        Checks.Assert(World3D.PlaceBlock(174, FloorY - 1, World3D.HomeZ, TileID.Stone), "place slope block");
+        Tile slopeT = Main.tile[174, FloorY - 1];
+        slopeT.Slope = SlopeType.SlopeDownLeft;
+        var renderer = (Renderer3D)typeof(RendererChecks).GetMethod("NewRenderer", Any).Invoke(null, null);
+        typeof(RendererChecks).GetMethod("Settle", Any).Invoke(null, new object[] { renderer,
+            typeof(RendererChecks).GetMethod("View", Any).Invoke(null, new object[] { 172, FloorY - 2, false }) });
+        var chunk = renderer.Chunks.Single(c => c.Core.Contains(170, FloorY - 1));
+        float yBot = -FloorY;
+        float yTop = -(FloorY - 1);
+        var halfVerts = chunk.CpuVertices.Where(v =>
+            v.Position.X >= 169.99f && v.Position.X <= 171.01f
+            && v.Position.Y >= yBot + 0.01f && v.Position.Y <= yTop + 0.01f
+            && v.Position.Z >= World3D.HomeZ - 0.01f && v.Position.Z <= World3D.HomeZ + 1.01f).ToList();
+        Checks.Assert(halfVerts.Count > 0 && halfVerts.Max(v => v.Position.Y) <= yBot + 0.51f,
+            $"half-block mesh not half height (count={halfVerts.Count}, maxY={(halfVerts.Count > 0 ? halfVerts.Max(v => v.Position.Y) : 0)})");
+        var slopeChunk = renderer.Chunks.Single(c => c.Core.Contains(174, FloorY - 1));
+        var slopeVerts = slopeChunk.CpuVertices.Where(v =>
+            v.Position.X >= 173.99f && v.Position.X <= 175.01f
+            && v.Position.Y >= yBot + 0.01f && v.Position.Y <= yTop + 0.01f
+            && v.Position.Z >= World3D.HomeZ - 0.01f && v.Position.Z <= World3D.HomeZ + 1.01f).ToList();
+        // SlopeDownLeft has no vertex at top-right (x=175, y=yTop)
+        bool hasTopRight = slopeVerts.Any(v => MathF.Abs(v.Position.X - 175f) < 0.01f && MathF.Abs(v.Position.Y - yTop) < 0.01f);
+        bool hasTopLeft = slopeVerts.Any(v => MathF.Abs(v.Position.X - 174f) < 0.01f && MathF.Abs(v.Position.Y - yTop) < 0.01f);
+        Checks.Assert(slopeVerts.Count > 0 && hasTopLeft && !hasTopRight,
+            $"SlopeDownLeft mesh wrong (count={slopeVerts.Count}, topLeft={hasTopLeft}, topRight={hasTopRight})");
     }
 }

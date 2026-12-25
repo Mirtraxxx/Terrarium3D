@@ -98,7 +98,7 @@ internal static class CraftingChecks
 
     private static void Stand(Player player, float tx, int floor, int z)
     {
-        TerrariumSystem.Player.Position = new Vector3(tx, -floor, z + 0.5f);
+        TerrariumSystem.Player.TeleportTo(new Vector3(tx, -floor, z + 0.5f)); // not a fall from where the last check stood
         TerrariumSystem.Player.SyncToTerraria(player);
     }
 

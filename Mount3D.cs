@@ -65,8 +65,8 @@ public static partial class Mount3D
     }
 
     public static string Hint => IsDrill
-        ? "Escavadora | [R] Sair  [Espaco/Ctrl] Subir/Descer  [Esq] Blocos  [Dir] Paredes"
-        : Main.LocalPlayer.mount.CanHover() ? "Montaria | [R] Sair  [Espaco/Ctrl] Subir/Descer"
+        ? "Escavadora | [R] Sair  [Espaco/C] Subir/Descer  [Esq] Blocos  [Dir] Paredes"
+        : Main.LocalPlayer.mount.CanHover() ? "Montaria | [R] Sair  [Espaco/C] Subir/Descer"
         : "Montaria | [R] Sair  [Espaco] Pular";
 
     private static bool IsCart(Mount m) => m.Cart
@@ -793,7 +793,12 @@ public static partial class Mount3D
         // The 2D body stands still between syncs: animate from the 3D motion.
         On_Mount.UpdateFrame += (orig, self, player, state, velocity) =>
         {
-            if (!In3D(player) || IsCart(self) || _lastType != self.Type)
+            if (In3D(player) && IsCart(self))
+            {
+                orig(self, player, state, Minecart3D.Motion);
+                return;
+            }
+            if (!In3D(player) || _lastType != self.Type)
             {
                 orig(self, player, state, velocity);
                 return;
@@ -820,6 +825,44 @@ public static partial class Mount3D
             orig(self);
             if (self.mount.Active != was)
                 _toggleTick = Main.GameUpdateCount;
+        };
+        // Minecart3D rides, rams and presses plates. Vanilla's own cart, on the 2D body under it, would do all
+        // of it again without knowing the depth; it only keeps the effects, which want the cart's real speed.
+        On_Mount.UpdateEffects += (orig, self, player) =>
+        {
+            if (!In3D(player) || !IsCart(self))
+            {
+                orig(self, player);
+                return;
+            }
+            Vector2 saved = player.velocity;
+            player.velocity = Minecart3D.Motion;
+            try { orig(self, player); }
+            finally { player.velocity = saved; }
+        };
+        On_Player.JumpMovement += (orig, self) =>
+        {
+            if (!In3D(self) || !Minecart3D.IsRiding)
+                orig(self);
+        };
+        On_Minecart.TrackCollision += (On_Minecart.orig_TrackCollision orig, Player player, ref Vector2 position, ref Vector2 velocity,
+            ref Vector2 lastBoost, int width, int height, bool down, bool up, int fallStart, bool trackOnly, Mount.MountDelegatesData sounds) =>
+            In3D(player) ? default : orig(player, ref position, ref velocity, ref lastBoost, width, height, down, up, fallStart, trackOnly, sounds);
+        // Off the track vanilla lets go of the cart at the first step, also in the middle of a jump.
+        On_Minecart.OnTrack += (orig, position, width, height) =>
+            TerrariumSystem.Active3D && Minecart3D.IsRiding || orig(position, width, height);
+        // The Digging Molecart digs where the cart is steered.
+        On_Player.TryUsingDiggerCart += (orig, self) =>
+        {
+            if (!In3D(self) || !Minecart3D.IsRiding)
+            {
+                orig(self);
+                return;
+            }
+            (bool up, bool down) = (self.controlUp, self.controlDown);
+            (self.controlUp, self.controlDown) = (Minecart3D.SteersUp, Minecart3D.SteersDown);
+            try { orig(self); }
+            finally { (self.controlUp, self.controlDown) = (up, down); }
         };
         On_Player.QuickMinecart += (orig, self) =>
         {

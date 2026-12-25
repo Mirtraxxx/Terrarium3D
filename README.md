@@ -19,15 +19,16 @@ O arquivo foi compilado no tModLoader 2026.10.3.1. Se não carregar, atualiza o 
 | Tecla | O que faz |
 |---|---|
 | V | Liga e desliga o 3D |
-| K | Troca a câmera (J se o Cheat Sheet estiver instalado) |
-| WASD, Espaço, Shift | Andar, pular, correr |
+| K | Troca a câmera (L se o Cheat Sheet estiver instalado) |
+| WASD, Espaço | Correr e pular |
+| Shift (segurar) | Pega sozinho a ferramenta certa pro que está na mira |
 | X ou dois toques em WASD | Dash |
 | Botão esquerdo / direito | Minerar e atacar / colocar |
-| Ctrl ou C | Descer de plataforma |
-| F | Colocar tocha |
+| C | Descer de plataforma |
+| F | Colocar tocha, de qualquer tipo |
 | G | Voltar pra camada do meio |
 | R | Montaria e carrinho |
-| Alt ou Tab | Smart Cursor 3D |
+| Ctrl | Smart Cursor: abre túnel, constrói além da beirada e espaça as tochas |
 
 ## Compilar
 

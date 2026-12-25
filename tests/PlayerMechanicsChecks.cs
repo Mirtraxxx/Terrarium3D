@@ -409,4 +409,109 @@ public static class PlayerMechanicsChecks
         Set3D(false);
         Console.WriteLine("  spikes, thorns, hot blocks, pressure plates, lava, honey, shimmer, drowning: all 3D-exact");
     }
+
+    // Check 2: Area buffs (campfire, heart lantern, star in a bottle, sunflower, bast statue,
+    // banners, water candle) count when near in 3D (depth included) and not 40 layers away,
+    // while biome detection keeps working as today.
+    public static void AreaBuffs3DCheck()
+    {
+        int offLayer = World3D.HomeZ + 20;
+        int zombieBanner = Item.NPCtoBanner(NPCID.Zombie);
+
+        void Scan(Player player)
+        {
+            Main.SceneMetrics.ScanAndExportToMain(new SceneMetricsScanSettings
+            {
+                VisualScanArea = new Rectangle(120, FloorY - 40, 80, 60),
+                BiomeScanCenterPositionInWorld = player.Center,
+                ScanOreFinderData = false
+            });
+        }
+
+        void PlaceItemOffZ(Player player, int itemId, int tx, int ty, int z)
+        {
+            var it = new Item();
+            it.SetDefaults(itemId);
+            it.stack = 5;
+            Checks.Assert(Placing3D.Place(player, it, tx, ty, z), $"fixture: failed to place {itemId} at {tx},{ty},{z}");
+        }
+
+        // 1. Placed off-HomeZ (at HomeZ + 20): active nearby at OffZ, inactive 40 layers away at HomeZ - 20.
+        ResetArena();
+        Set3D(true);
+        Player p = MakePlayer(160, OffZ);
+        PlaceItemOffZ(p, ItemID.Campfire, 156, FloorY - 1, offLayer);
+        PlaceItemOffZ(p, ItemID.HeartLantern, 158, FloorY - 3, offLayer);
+        PlaceItemOffZ(p, ItemID.StarinaBottle, 160, FloorY - 3, offLayer);
+        PlaceItemOffZ(p, ItemID.Sunflower, 162, FloorY - 1, offLayer);
+        PlaceItemOffZ(p, ItemID.CatBast, 164, FloorY - 1, offLayer);
+        PlaceItemOffZ(p, ItemID.ZombieBanner, 166, FloorY - 3, offLayer);
+        PlaceItemOffZ(p, ItemID.WaterCandle, 168, FloorY - 1, offLayer);
+
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Scan(p);
+        Checks.Assert(Main.SceneMetrics.HasCampfire, "OffZ Campfire not detected");
+        Checks.Assert(Main.SceneMetrics.HasHeartLantern, "OffZ Heart Lantern not detected");
+        Checks.Assert(Main.SceneMetrics.HasStarInBottle, "OffZ Star in a Bottle not detected");
+        Checks.Assert(Main.SceneMetrics.HasSunflower, "OffZ Sunflower not detected");
+        Checks.Assert(Main.SceneMetrics.HasCatBast, "OffZ Bast Statue not detected");
+        Checks.Assert(Main.SceneMetrics.hasBanner && Main.SceneMetrics.NPCBannerBuff[zombieBanner], "OffZ Zombie Banner not detected");
+        Checks.Assert(Main.SceneMetrics.WaterCandleCount > 0, "OffZ Water Candle not detected");
+
+        // Verify Player.Update applies the actual buffs from SceneMetrics.
+        Tick3D(p);
+        Checks.Assert(p.HasBuff(BuffID.Campfire) && p.HasBuff(BuffID.HeartLamp) && p.HasBuff(BuffID.StarInBottle)
+            && p.HasBuff(BuffID.Sunflower) && p.HasBuff(BuffID.CatBast) && p.HasBuff(BuffID.MonsterBanner)
+            && p.HasBuff(BuffID.WaterCandle),
+            "OffZ SceneMetrics did not grant all vanilla area buffs to Player");
+
+        // Move 40 layers away from OffZ (to HomeZ - 20): none of the OffZ area buffs should count.
+        TerrariumSystem.Player.Position = new Vector3(160.5f, -FloorY, World3D.HomeZ - 20.5f);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Scan(p);
+        Checks.Assert(!Main.SceneMetrics.HasCampfire && !Main.SceneMetrics.HasHeartLantern
+            && !Main.SceneMetrics.HasStarInBottle && !Main.SceneMetrics.HasSunflower
+            && !Main.SceneMetrics.HasCatBast && !Main.SceneMetrics.hasBanner
+            && Main.SceneMetrics.WaterCandleCount == 0,
+            "OffZ area buffs still active 40 layers away");
+
+        // 2. Placed on HomeZ: active at HomeZ, NOT active 40 layers away at HomeZ + 40;
+        //    meanwhile biome detection (Corruption) keeps working at HomeZ + 40.
+        ResetArena();
+        SyntheticWorld.Set(156, FloorY - 1, TileID.Campfire, 0, 0);
+        SyntheticWorld.Set(158, FloorY - 3, TileID.HangingLanterns, 0, 9 * 36); // Heart Lantern (frameY 324)
+        SyntheticWorld.Set(160, FloorY - 3, TileID.HangingLanterns, 0, 7 * 36); // Star in a Bottle (frameY 252)
+        SyntheticWorld.Set(162, FloorY - 1, TileID.Sunflower, 0, 0);
+        SyntheticWorld.Set(164, FloorY - 1, TileID.CatBast, 0, 0);
+        SyntheticWorld.Set(166, FloorY - 3, TileID.Banners, (short)((zombieBanner + 21) * 18), 0);
+        SyntheticWorld.Set(168, FloorY - 1, TileID.WaterCandle, 0, 0);
+        // 350 Ebonstone tiles for Corruption biome check.
+        SyntheticWorld.Fill(135, FloorY + 2, 184, FloorY + 8, TileID.Ebonstone);
+        World3D.Reset();
+        OpenCorridor();
+
+        Set3D(true);
+        p = MakePlayer(160, Home);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Scan(p);
+        Checks.Assert(Main.SceneMetrics.HasCampfire && Main.SceneMetrics.HasHeartLantern
+            && Main.SceneMetrics.HasStarInBottle && Main.SceneMetrics.HasSunflower
+            && Main.SceneMetrics.HasCatBast && Main.SceneMetrics.hasBanner
+            && Main.SceneMetrics.NPCBannerBuff[zombieBanner] && Main.SceneMetrics.WaterCandleCount > 0,
+            "HomeZ area buffs not detected at HomeZ");
+        Checks.Assert(Main.SceneMetrics.EnoughTilesForCorruption, "Corruption biome not detected at HomeZ");
+
+        TerrariumSystem.Player.Position = new Vector3(160.5f, -FloorY, World3D.HomeZ + 40.5f);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Scan(p);
+        Checks.Assert(!Main.SceneMetrics.HasCampfire && !Main.SceneMetrics.HasHeartLantern
+            && !Main.SceneMetrics.HasStarInBottle && !Main.SceneMetrics.HasSunflower
+            && !Main.SceneMetrics.HasCatBast && !Main.SceneMetrics.hasBanner
+            && Main.SceneMetrics.WaterCandleCount == 0,
+            "HomeZ area buffs leaked 40 layers away in depth");
+        Checks.Assert(Main.SceneMetrics.EnoughTilesForCorruption, "Corruption biome broke off HomeZ");
+
+        Set3D(false);
+        Console.WriteLine("  campfire, heart lantern, star in bottle, sunflower, bast, banner, water candle + biomes: all 3D-exact");
+    }
 }

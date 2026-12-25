@@ -111,6 +111,7 @@ install: `-p:tML=<folder>\`.
 | first-person | danger arrows point the right way (also for a shot moving only in depth, and the hit from it), stay off the HUD and the control hints and obey their switch; field-of-view and jolt limits, aim kept; the liquid at the 3D eye without surface flicker; rain blocked by a roof; event light, a readable daytime storm and eclipse sky; storm cost and allocations |
 | projectile-depth | real `Projectile.Update`: an NPC's aimed shot reaches a player 20 layers from HomeZ at vanilla speed, a shot on another layer does no damage, a wall that exists only off HomeZ blocks in Z and in X, a reused slot inherits nothing, no per-tick allocation in open air, sprite angle from front and back, 2D mode unchanged |
 | hazards-3d | spikes, thorns, hot blocks, pressure plates, lava, honey, shimmer and drowning act strictly from the 3D cells the player body touches on every layer with vanilla damage, immunities and i-frames |
+| area-buffs-3d | campfire, heart lantern, star in a bottle, sunflower, bast statue, banners and water candle count near the player in 3D depth on any layer without leaking 40 layers away, while biome detection stays intact |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 

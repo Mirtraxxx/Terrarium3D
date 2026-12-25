@@ -132,6 +132,7 @@ public static class Checks
         ("first-person", FirstPersonChecks.Run),
         ("grapple", GrappleChecks.Run),
         ("hazards-3d", PlayerMechanicsChecks.Hazards3DCheck),
+        ("area-buffs-3d", PlayerMechanicsChecks.AreaBuffs3DCheck),
     };
 
     // Opening a door must only clear the doorway: the walls beside it in depth

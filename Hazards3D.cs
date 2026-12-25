@@ -1,9 +1,13 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
+using Terraria.ObjectData;
+using Terraria.WorldBuilding;
 
 namespace Terrarium3D;
 
@@ -13,6 +17,15 @@ public sealed class Hazards3D : ModSystem
 {
     private const float TouchMargin = 0.035f; // ~0.56 px, matches vanilla HurtTiles +/-0.5 px + Skin
     private const float SuffocateInset = 0.125f; // 2 px inset, matches vanilla Suffocate
+    private const float BuffReachZ = 28f; // depth radius for 3D area buffs (covers arenas, blocks 40-layer leaks)
+    private const long TyStride = 256L;
+    private const long TxStride = 65536L * 256L;
+
+    private static readonly Dictionary<long, ushort> WorldOverrides =
+        (Dictionary<long, ushort>)typeof(World3D).GetField("Overrides", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
+    private static readonly Dictionary<(int Tx, int Ty, int Z), int> PlacedItems =
+        (Dictionary<(int Tx, int Ty, int Z), int>)typeof(Placing3D).GetField("PlacedItems", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
+    private static Dictionary<int, int> _itemToBanner;
 
     private static bool _installed;
     private static bool _inLocalUpdate;
@@ -145,6 +158,14 @@ public sealed class Hazards3D : ModSystem
             if (_inLocalUpdate)
                 return StickyTiles3D(TerrariumSystem.Player);
             return orig(position, velocity, width, height);
+        };
+
+        On_SceneMetrics.ScanAndExportToMain += (orig, self, settings) =>
+        {
+            orig(self, settings);
+            if (TerrariumSystem.Active3D && !Main.gameMenu && Main.netMode == NetmodeID.SinglePlayer
+                && settings.BiomeScanCenterPositionInWorld.HasValue)
+                ApplyAreaBuffs3D(self, settings.BiomeScanCenterPositionInWorld.Value);
         };
     }
 
@@ -522,5 +543,223 @@ public sealed class Hazards3D : ModSystem
                 return new Vector2(ix, ty);
         }
         return new Vector2(-1f, -1f);
+    }
+
+    // Recomputes SceneMetrics area buffs in 3D (depth included) while leaving
+    // vanilla biome tile counts and visual scan outputs untouched.
+    private static void ApplyAreaBuffs3D(SceneMetrics metrics, Vector2 scanCenterWorld)
+    {
+        float playerZ = TerrariumSystem.Player.Position.Z;
+        Point center = scanCenterWorld.ToTileCoordinates();
+        Rectangle rect = WorldUtils.ClampToWorld(new Rectangle(
+            center.X - Main.buffScanAreaWidth / 2,
+            center.Y - Main.buffScanAreaHeight / 2,
+            Main.buffScanAreaWidth,
+            Main.buffScanAreaHeight));
+
+        metrics.HasCampfire = false;
+        metrics.HasHeartLantern = false;
+        metrics.HasStarInBottle = false;
+        metrics.HasSunflower = false;
+        metrics.HasCatBast = false;
+        metrics.HasGardenGnome = false;
+        metrics.WaterCandleCount = 0;
+        metrics.PeaceCandleCount = 0;
+        metrics.ShadowCandleCount = 0;
+        metrics.hasBanner = false;
+        Array.Clear(metrics.NPCBannerBuff, 0, metrics.NPCBannerBuff.Length);
+
+        int waterCandles = 0, peaceCandles = 0, shadowCandles = 0;
+
+        // 1. Vanilla 2D tiles at their actual 3D prop Z (HomeZ for placed/interactive, scattered Z for plants).
+        for (int i = rect.Left; i < rect.Right; i++)
+        for (int j = rect.Top; j < rect.Bottom; j++)
+        {
+            Tile tile = Main.tile[i, j];
+            if (!tile.HasTile)
+                continue;
+            ushort type = tile.TileType;
+            if (type is not (TileID.Campfire or TileID.Fireplace or TileID.HangingLanterns
+                or TileID.Sunflower or TileID.CatBast or TileID.Banners
+                or TileID.WaterCandle or TileID.PeaceCandle or TileID.ShadowCandle
+                or TileID.GardenGnome))
+                continue;
+
+            float propZ = GetHomeTilePropZ(i, j, tile);
+            if (MathF.Abs(propZ - playerZ) > BuffReachZ)
+                continue;
+
+            switch (type)
+            {
+                case TileID.Campfire:
+                    if (tile.TileFrameY < 36)
+                        metrics.HasCampfire = true;
+                    break;
+                case TileID.Fireplace:
+                    if (tile.TileFrameX < 54)
+                        metrics.HasCampfire = true;
+                    break;
+                case TileID.WaterCandle:
+                    if (tile.TileFrameX < 18)
+                        waterCandles++;
+                    break;
+                case TileID.PeaceCandle:
+                    if (tile.TileFrameX < 18)
+                        peaceCandles++;
+                    break;
+                case TileID.ShadowCandle:
+                    if (tile.TileFrameX < 18)
+                        shadowCandles++;
+                    break;
+                case TileID.CatBast:
+                    if (tile.TileFrameX < 72)
+                        metrics.HasCatBast = true;
+                    break;
+                case TileID.HangingLanterns:
+                    if (tile.TileFrameY >= 324 && tile.TileFrameY <= 358)
+                        metrics.HasHeartLantern = true;
+                    else if (tile.TileFrameY >= 252 && tile.TileFrameY <= 286)
+                        metrics.HasStarInBottle = true;
+                    break;
+                case TileID.Banners:
+                    if (tile.TileFrameX >= 396 || tile.TileFrameY >= 54)
+                    {
+                        int bannerId = tile.TileFrameX / 18 - 21;
+                        for (int fy = tile.TileFrameY; fy >= 54; fy -= 54)
+                            bannerId += 111;
+                        GrantBannerBuff(metrics, bannerId);
+                    }
+                    break;
+                case TileID.Sunflower:
+                    metrics.HasSunflower = true;
+                    break;
+                case TileID.GardenGnome:
+                    metrics.HasGardenGnome = true;
+                    break;
+            }
+        }
+
+        // 2. Sparse 3D overrides placed on any layer (including off-HomeZ).
+        if (WorldOverrides != null && WorldOverrides.Count > 0)
+        {
+            foreach (var kv in WorldOverrides)
+            {
+                ushort stored = kv.Value;
+                if (stored == 0)
+                    continue;
+                int type = stored - 1;
+                if (type is not (TileID.Campfire or TileID.Fireplace or TileID.HangingLanterns
+                    or TileID.Sunflower or TileID.CatBast or TileID.Banners
+                    or TileID.WaterCandle or TileID.PeaceCandle or TileID.ShadowCandle
+                    or TileID.GardenGnome))
+                    continue;
+
+                long key = kv.Key;
+                int tx = (int)(key / TxStride);
+                long rem = key % TxStride;
+                int ty = (int)(rem / TyStride);
+                int z = (int)(rem % TyStride);
+
+                if (tx < rect.Left || tx >= rect.Right || ty < rect.Top || ty >= rect.Bottom)
+                    continue;
+                if (MathF.Abs((z + 0.5f) - playerZ) > BuffReachZ)
+                    continue;
+                // Avoid double-counting HomeZ tiles already counted in the Main.tile pass.
+                if (z == World3D.HomeZ && Main.tile[tx, ty].HasTile && Main.tile[tx, ty].TileType == type)
+                    continue;
+
+                switch (type)
+                {
+                    case TileID.Campfire:
+                    case TileID.Fireplace:
+                        metrics.HasCampfire = true;
+                        break;
+                    case TileID.WaterCandle:
+                        waterCandles++;
+                        break;
+                    case TileID.PeaceCandle:
+                        peaceCandles++;
+                        break;
+                    case TileID.ShadowCandle:
+                        shadowCandles++;
+                        break;
+                    case TileID.CatBast:
+                        metrics.HasCatBast = true;
+                        break;
+                    case TileID.Sunflower:
+                        metrics.HasSunflower = true;
+                        break;
+                    case TileID.GardenGnome:
+                        metrics.HasGardenGnome = true;
+                        break;
+                    case TileID.HangingLanterns:
+                        if (PlacedItems != null && PlacedItems.TryGetValue((tx, ty, z), out int lanternItem))
+                        {
+                            if (lanternItem == ItemID.HeartLantern)
+                                metrics.HasHeartLantern = true;
+                            else if (lanternItem == ItemID.StarinaBottle)
+                                metrics.HasStarInBottle = true;
+                        }
+                        break;
+                    case TileID.Banners:
+                        if (PlacedItems != null && PlacedItems.TryGetValue((tx, ty, z), out int bannerItem))
+                        {
+                            int bannerId = ItemToBannerId(bannerItem, metrics.NPCBannerBuff.Length);
+                            if (bannerId > 0)
+                                GrantBannerBuff(metrics, bannerId);
+                        }
+                        break;
+                }
+            }
+        }
+
+        metrics.WaterCandleCount = waterCandles;
+        metrics.PeaceCandleCount = peaceCandles;
+        metrics.ShadowCandleCount = shadowCandles;
+        if (metrics.GraveyardTileCount > SceneMetrics.GraveyardTileMin)
+            metrics.HasSunflower = false;
+    }
+
+    private static float GetHomeTilePropZ(int tx, int ty, Tile tile)
+    {
+        if (World3D.TryGetOverride(tx, ty, World3D.HomeZ, out ushort ov) && ov == tile.TileType)
+            return World3D.HomeZ + 0.5f;
+        if (Crafting3D.IsPlacedAtHome(tx, ty))
+            return World3D.HomeZ + 0.5f;
+        TileObjectData data = TileObjectData.GetTileData(tile);
+        if (data != null)
+        {
+            tx -= tile.TileFrameX % data.CoordinateFullWidth / 18;
+            ty -= tile.TileFrameY % data.CoordinateFullHeight / 18;
+        }
+        return World3D.GetPropZ(tx, ty, tile.TileType);
+    }
+
+    private static void GrantBannerBuff(SceneMetrics metrics, int bannerId)
+    {
+        if (bannerId <= 0 || bannerId >= metrics.NPCBannerBuff.Length)
+            return;
+        int itemType = Item.BannerToItem(bannerId);
+        if (ItemID.Sets.BannerStrength.IndexInRange(itemType) && ItemID.Sets.BannerStrength[itemType].Enabled)
+        {
+            metrics.NPCBannerBuff[bannerId] = true;
+            metrics.hasBanner = true;
+        }
+    }
+
+    private static int ItemToBannerId(int itemId, int maxBanner)
+    {
+        if (_itemToBanner == null)
+        {
+            var map = new Dictionary<int, int>(maxBanner);
+            for (int b = 1; b < maxBanner; b++)
+            {
+                int item = Item.BannerToItem(b);
+                if (item > 0)
+                    map[item] = b;
+            }
+            _itemToBanner = map;
+        }
+        return _itemToBanner.TryGetValue(itemId, out int id) ? id : 0;
     }
 }

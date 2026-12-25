@@ -275,7 +275,7 @@ namespace Terrarium3D
         internal struct CellInfo
         {
             public CellFlags Flags;
-            public bool Known, NoTexture;
+            public bool Known, NoTexture, Mowed;
             public Texture2D Texture;
             public int Width, Height;
             public UVRect Rect, SideRect; // SideRect: the sides of grass drawn as Stripes
@@ -1619,6 +1619,7 @@ namespace Terrarium3D
             if (!furniture && !Main.tileSolidTop[type]) learned.Flags |= CellFlags.Occluder;
             if (Main.tileSolid[type] && !Main.tileSolidTop[type]) learned.Flags |= CellFlags.Solid;
             if (GrassTop3D.IsGrass(type)) learned.Flags |= CellFlags.Grass;
+            learned.Mowed = TileID.Sets.Conversion.GolfGrass[type];
             if (IsDistantClutter(type)) learned.Flags |= CellFlags.Clutter;
             if (type is TileID.Cobweb or TileID.Grate or TileID.GrateClosed) learned.Flags |= CellFlags.Cutout;
             if ((learned.Flags & CellFlags.Occluder) != 0)
@@ -2852,8 +2853,10 @@ namespace Terrarium3D
             Vector3 h = new Vector3(x0, yTop, z1);
 
             bool grass = (info.Flags & CellFlags.Grass) != 0;
-            Color xSide = tileLight * 0.85f;
-            Color zSide = tileLight * 0.66f;
+            bool wild = grass && look == GrassStyle.Wild;
+            Color sides = wild ? GrassTop3D.Soil(tileLight, tx, ty, z) : tileLight;
+            Color xSide = sides * 0.85f;
+            Color zSide = sides * 0.66f;
             Color bottom = tileLight * 0.57f;
             UVRect rect = info.Rect;
             // Every face of grass comes from the grass atlas, its picture chosen by what
@@ -2870,12 +2873,17 @@ namespace Terrarium3D
             int up = i - stepY, down = i + stepY, front = i - 1, back = i + 1, west = i - stepX, east = i + stepX;
             // Top (+Y): E,F,G,H.
             if (occ[up] == 0)
+            {
+                if (wild) tileLight = GrassTop3D.Tint(tileLight, tx, ty, z);
                 EmitQuad(grass ? grassVerts : bucket, e, f, g, h,
                     new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f),
-                    tileLight, grass && look != GrassStyle.Skin ? GrassTop3D.Uv(slot, tx, ty, z)
+                    tileLight, wild ? GrassTop3D.WildTop(slot, tx, ty, z, info.Mowed)
+                        : grass && look != GrassStyle.Skin ? GrassTop3D.Uv(slot, tx, ty, z)
                         : Face(-stepY, stepX, 1, rect), false,
                     CornerAo(occ, up, -stepX, -1), CornerAo(occ, up, stepX, -1),
                     CornerAo(occ, up, stepX, 1), CornerAo(occ, up, -stepX, 1));
+                if (wild && !info.Mowed) EmitBlades(grassVerts, tx, ty, z, slot, tileLight);
+            }
             // Bottom (-Y): D,C,B,A.
             if (occ[down] == 0)
                 EmitQuad(faces, d, c, b, a,
@@ -2911,6 +2919,28 @@ namespace Terrarium3D
                     xSide, Face(stepX, -1, stepY, sideRect), occ[east + stepY] != 0,
                     CornerAo(occ, east, stepY, -1), CornerAo(occ, east, stepY, 1),
                     CornerAo(occ, east, -stepY, 1), CornerAo(occ, east, -stepY, -1));
+        }
+
+        // Blades of wild grass on top of a block: a triangle each, seen from both sides.
+        private static void EmitBlades(List<VertexPositionColorTexture> verts, int tx, int ty, int z, int slot, Color light)
+        {
+            int count = GrassTop3D.Blades(tx, z);
+            if (count == 0) return;
+            UVRect lawn = GrassTop3D.WildTop(slot, tx, ty, z, true);
+            for (int k = 0; k < count; k++)
+            {
+                uint h = TreeHash(tx, ty, z, 40 + k);
+                float tall = 0.16f + (h >> 16 & 63) / 63f * 0.3f, bright = 0.92f + (h >> 12 & 15) * 0.02f;
+                var (sin, cos) = MathF.SinCos((h >> 22) * 0.0123f);
+                Vector3 foot = new(tx + (h & 255) / 255f, -ty - 0.02f, z + (h >> 8 & 255) / 255f);
+                Vector3 wide = new Vector3(cos, 0, sin) * 0.075f;
+                Color low = new(light.ToVector3() * bright * 0.75f), high = new(light.ToVector3() * bright * 1.2f);
+                VertexPositionColorTexture a = new(foot - wide, low, MapUv(Vector2.Zero, lawn)),
+                    b = new(foot + wide, low, MapUv(Vector2.UnitX, lawn)),
+                    tip = new(foot + new Vector3(sin * 0.12f, tall, cos * 0.12f), high, MapUv(new Vector2(0.5f, 1f), lawn));
+                verts.Add(a); verts.Add(b); verts.Add(tip);
+                verts.Add(b); verts.Add(a); verts.Add(tip);
+            }
         }
 
         // Classic voxel corner AO: side1/side2/corner occluders in the plane one

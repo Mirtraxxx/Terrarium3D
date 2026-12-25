@@ -301,6 +301,11 @@ Configs: {
 			Label: Old: stripes on every block
 			Tooltip: ""
 		}
+
+		Wild: {
+			Label: C: wild grass over dirt
+			Tooltip: ""
+		}
 	}
 
 	WeaponVfxStyle: {

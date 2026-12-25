@@ -13,7 +13,7 @@ namespace Terrarium3D
     /// swatch and the pictures of a face whose sides are grass or dirt, coloured from that
     /// type's own tile sheet, so every face of every grass block draws from one texture.
     /// </summary>
-    internal sealed class GrassTop3D : IDisposable
+    internal sealed partial class GrassTop3D : IDisposable
     {
         // What the pictures in the atlas are drawn for. Dispose before changing it.
         internal GrassStyle Style;
@@ -21,8 +21,9 @@ namespace Terrarium3D
         // What a neighbour is, beside the occluder bit (1) the mesher keeps per voxel.
         internal const byte Cover = 2, Grassy = 4; // solid and opaque; and grass
 
-        // A slot is 8x8 cells: the 4x4 speckled swatch, then one cell per face picture.
-        private const int Cell = 16, Block = 8 * Cell, Columns = 16, Rows = 8;
+        // A slot is 16x16 cells: the 4x4 speckled swatch, then one cell per face picture, in
+        // its first 8x8. Wild has a layout of its own that takes all of it.
+        private const int Cell = 16, Block = 16 * Cell, Columns = 16, Rows = 8;
         private const int Width = Columns * Block, Height = Rows * Block;
 
         // The sides of a face that are marked: with grass (Rim) or with dirt (Skin).
@@ -222,6 +223,11 @@ namespace Terrarium3D
         private void Fill(int slot, ushort type, bool unpainted, Vector3? sheetColour, Color[] soil)
         {
             _pixels ??= new Color[Width * Height];
+            if (Style == GrassStyle.Wild)
+            {
+                FillWild(slot, type, unpainted, sheetColour, soil);
+                return;
+            }
             Vector3[] shades = Shades(type, unpainted, sheetColour);
             int left = slot % Columns * Block, top = slot / Columns * Block;
             Color Speckle(int x, int y)
@@ -323,6 +329,9 @@ namespace Terrarium3D
         internal static Renderer3D.UVRect Face(GrassStyle look, byte[] occ, int at, int n, int du, int dv,
             int slot, int tx, int ty, int z)
         {
+            if (look == GrassStyle.Wild) // its underside is lawn
+                return Math.Abs(dv) < Math.Abs(n) ? WildTop(slot, tx, ty, z, true)
+                    : WildSide(slot, tx, ty, z, n, Marked(RimMarks, occ, at, -dv, n) != 0);
             bool rim = look == GrassStyle.Rim;
             int marks = rim ? RimMarks : SkinMarks;
             int mask = Marked(marks, occ, at, -du, n) * Left | Marked(marks, occ, at, du, n) * Right

@@ -2765,6 +2765,9 @@ namespace Terrarium3D
                         if (shape != 0)
                             EmitShapedVoxelFaces(bucket, tx, ty, z, shape, info, own,
                                 isSealed && z == 0, isSealed && z == depth - 1, placedField, mesh.Core, lightScale);
+                        else if (RampDrop > 0f && EmitRamp(bucket, grassTops, tx, ty, z, info, own,
+                            paint == 0 ? info.TopSlot : mesh.Paint[tile].Slot, mesh.GrassLook, occ, i, stepX, stepY, depth, placedField, mesh.Core, lightScale, isSealed && z == 0, isSealed && z == depth - 1))
+                            continue;
                         else
                             EmitVoxelFaces(bucket.Faces, tx, ty, z, info, own, grassTops.Faces,
                                 paint == 0 ? info.TopSlot : mesh.Paint[tile].Slot, mesh.GrassLook, occ, i, stepX, stepY,
@@ -3521,6 +3524,123 @@ namespace Terrarium3D
                     CornerAo(occ, east, stepY, -1), CornerAo(occ, east, stepY, 1),
                     CornerAo(occ, east, -stepY, 1), CornerAo(occ, east, -stepY, -1));
             }
+        }
+
+        // PROTOTYPE for pictures: how far an edge that meets open air drops (0 = cubes, 1 = 45 degree ramps).
+        internal static float RampDrop;
+
+        // Corners shared by an open cell drop, the same for the four cells round them, so blocks stay joined.
+        private static bool EmitRamp(ChunkMesh.BucketData bucket, ChunkMesh.BucketData grassTops, int tx, int ty, int z,
+            in CellInfo info, Color light, int slot, GrassStyle look, byte[] occ, int i, int stepX, int stepY, int depth,
+            VoxelLight3D.LightField field, Rectangle core, float lightScale, bool hideFront, bool hideBack)
+        {
+            bool Solid(int at, int zz) => zz < 0 || zz >= depth || occ[at] != 0;
+            // sx, sz: which corner; dy: the side looked at (-stepY above, stepY below).
+            bool Drops(int sx, int sz, int dy)
+            {
+                int x = sx * stepX;
+                bool open = !Solid(i + x, z) || !Solid(i + sz, z + sz) || !Solid(i + x + sz, z + sz);
+                int o = i + dy;
+                return open && occ[o] == 0 && occ[o + x] == 0 && (z + sz < 0 || z + sz >= depth || occ[o + sz] == 0 && occ[o + x + sz] == 0);
+            }
+            Span<bool> up = stackalloc bool[4], down = stackalloc bool[4];
+            Span<int> xs = stackalloc int[] { -1, 1, 1, -1 }, zs = stackalloc int[] { -1, -1, 1, 1 };
+            int ups = 0, downs = 0;
+            for (int k = 0; k < 4; k++)
+            {
+                if (up[k] = Drops(xs[k], zs[k], -stepY)) ups++;
+                if (down[k] = Drops(xs[k], zs[k], stepY)) downs++;
+            }
+            if (ups + downs == 0)
+                return false;
+            Span<Vector3> top = stackalloc Vector3[5], bot = stackalloc Vector3[5];
+            for (int k = 0; k < 4; k++)
+            {
+                float lim = up[k] && down[k] ? Math.Min(RampDrop, 0.5f) : RampDrop;
+                float x = tx + (xs[k] + 1) / 2, zz = z + (zs[k] + 1) / 2;
+                top[k] = new(x, -ty - (up[k] ? lim : 0f), zz);
+                bot[k] = new(x, -ty - 1 + (down[k] ? lim : 0f), zz);
+            }
+            top[4] = new(tx + 0.5f, -ty - RampDrop * 0.45f, z + 0.5f);
+            bot[4] = new(tx + 0.5f, -ty - 1 + RampDrop * 0.45f, z + 0.5f);
+
+            bool grass = (info.Flags & CellFlags.Grass) != 0, wild = grass && look == GrassStyle.Wild, joined = grass && look != GrassStyle.Stripes;
+            Vector3 tint = wild ? GrassTop3D.Tint(Color.White, tx, ty, z).ToVector3() : Vector3.One;
+            var sides = joined ? grassTops : bucket;
+            var tops = grass ? grassTops : bucket;
+            UVRect rect = info.Rect, sideRect = info.SideRect;
+            bool mowed = info.Mowed;
+            UVRect Face(int n, int du, int dv, UVRect plain) => joined ? GrassTop3D.Face(look, occ, i, n, du, dv, slot, tx, ty, z) : plain;
+
+            void Tri(ChunkMesh.BucketData to, Vector3 p, Vector3 q, Vector3 r, Vector2 up0, Vector2 uq, Vector2 ur, UVRect uv, Vector3 tone,
+                int nx, int ny, int nz, float ap = 1f, float aq = 1f, float ar = 1f)
+            {
+                Vector3 n = Vector3.Cross(q - p, r - p);
+                if (n.LengthSquared() < 1e-6f)
+                    return;
+                n.Normalize();
+                // The same tones as a cube's faces, blended by how the slope lies.
+                Vector3 s = tone * (lightScale * (n.X * n.X * 0.85f + n.Z * n.Z * 0.66f + n.Y * n.Y * (ny > 0 ? 0.57f : 1f)));
+                float w = field?.SampleWeight(tx + nx, ty + ny, z + nz) ?? 0f;
+                Vector3 own = light.ToVector3();
+                if (w > 0f) own = Vector3.Max(own, field.ApplyTo(light, w).ToVector3());
+                VertexPositionColorTexture V(Vector3 at, Vector2 u, float ao) => new(at, new Color(own * s * ao), MapUv(u, uv));
+                to.Faces.Add(V(p, up0, ap)); to.Faces.Add(V(q, uq, aq)); to.Faces.Add(V(r, ur, ar));
+                to.AddTriMeta(new Color(s * ap), new Color(s * aq), new Color(s * ar), VoxelLight3D.PackCell(tx + nx - core.Left, ty + ny - core.Top, z + nz));
+            }
+
+            Vector2 P(Vector3 v) => new(v.X - tx, v.Z - z);
+            if (occ[i - stepY] == 0)
+            {
+                UVRect uv = wild ? GrassTop3D.WildTop(slot, tx, ty, z, mowed) : grass && look != GrassStyle.Skin ? GrassTop3D.Uv(slot, tx, ty, z) : Face(-stepY, stepX, 1, rect);
+                Span<float> ao = stackalloc float[4];
+                for (int k = 0; k < 4; k++) ao[k] = up[k] ? 1f : CornerAo(occ, i - stepY, xs[k] * stepX, zs[k]);
+                if (ups == 4)
+                    for (int k = 0; k < 4; k++)
+                        Tri(tops, top[k], top[(k + 1) % 4], top[4], P(top[k]), P(top[(k + 1) % 4]), P(top[4]), uv, tint, 0, -1, 0);
+                else
+                {
+                    int s = up[0] == up[2] ? 0 : 1; // the seam that keeps the odd corner on its own triangle
+                    for (int k = s; k < s + 4; k += 2)
+                    {
+                        int p = k % 4, q = (k + 1) % 4, r = (k + 2) % 4;
+                        Tri(tops, top[p], top[q], top[r], P(top[p]), P(top[q]), P(top[r]), uv, tint, 0, -1, 0, ao[p], ao[q], ao[r]);
+                    }
+                }
+                if (wild && !mowed && ups == 0)
+                    EmitBlades(grassTops.Faces, tx, ty, z, slot, new Color(light.ToVector3() * tint), grassTops, tint * lightScale,
+                        VoxelLight3D.PackCell(tx - core.Left, ty - 1 - core.Top, z));
+            }
+            if (occ[i + stepY] == 0)
+            {
+                UVRect uv = Face(stepY, stepX, -1, rect);
+                Vector2 Q(Vector3 v) => new(v.X - tx, 1f - (v.Z - z));
+                if (downs == 4)
+                    for (int k = 0; k < 4; k++)
+                        Tri(sides, bot[(k + 1) % 4], bot[k], bot[4], Q(bot[(k + 1) % 4]), Q(bot[k]), Q(bot[4]), uv, Vector3.One, 0, 1, 0);
+                else
+                {
+                    int s = down[0] == down[2] ? 0 : 1;
+                    for (int k = s; k < s + 4; k += 2)
+                    {
+                        int p = k % 4, q = (k + 1) % 4, r = (k + 2) % 4;
+                        Tri(sides, bot[r], bot[q], bot[p], Q(bot[r]), Q(bot[q]), Q(bot[p]), uv, Vector3.One, 0, 1, 0);
+                    }
+                }
+            }
+            // What is left of the upright faces, between the two edges.
+            void Side(int k0, int k1, int nx, int nz, UVRect uv, Span<Vector3> tp, Span<Vector3> bt)
+            {
+                Vector3 b0 = bt[k0], b1 = bt[k1], t0 = tp[k0], t1 = tp[k1];
+                Vector2 U(Vector3 v, float u) => new(u, -ty - v.Y);
+                Tri(sides, b0, b1, t1, U(b0, 1), U(b1, 0), U(t1, 0), uv, Vector3.One, nx, 0, nz);
+                Tri(sides, b0, t1, t0, U(b0, 1), U(t1, 0), U(t0, 1), uv, Vector3.One, nx, 0, nz);
+            }
+            if (!hideFront && occ[i - 1] == 0) Side(0, 1, 0, -1, Face(-1, -stepX, stepY, sideRect), top, bot);
+            if (!hideBack && occ[i + 1] == 0) Side(2, 3, 0, 1, Face(1, stepX, stepY, sideRect), top, bot);
+            if (occ[i - stepX] == 0) Side(3, 0, -1, 0, Face(-stepX, 1, stepY, sideRect), top, bot);
+            if (occ[i + stepX] == 0) Side(1, 2, 1, 0, Face(stepX, -1, stepY, sideRect), top, bot);
+            return true;
         }
 
         // Half-blocks (shape 5) and sloped wedges (SlopeType 1..4) on the vanilla 2D layer.

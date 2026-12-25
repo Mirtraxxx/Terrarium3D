@@ -233,7 +233,6 @@ namespace Terrarium3D
             MobilityVfx3D.Reset();
             CurrentCameraMode = TerrariumConfig.Instance?.DefaultCameraMode ?? CameraMode.FirstPerson;
             Enemy3D.Reset();
-            Footsteps3D.Reset();
             Melee3D.Reset();
             RangedMagic3D.Reset();
             Item3D.Reset();
@@ -255,7 +254,6 @@ namespace Terrarium3D
             _renderer = null;
             DisposeGraphicsOnMainThread(renderer, null);
             Enemy3D.Reset();
-            Footsteps3D.Reset();
             Melee3D.Reset();
             RangedMagic3D.Reset();
             Item3D.Reset();
@@ -820,7 +818,6 @@ namespace Terrarium3D
                 Liquid3D.UpdatePlayerBreath(local, Player);
             Enemy3D.Update(dt, Player);
             if (!ridingCart)
-                Footsteps3D.Update(dt, Player, sprint);
             Melee3D.Update(dt, local, Player);
             RangedMagic3D.Update(dt, local, Player);
             Item3D.Update(dt, Player);
@@ -874,6 +871,8 @@ namespace Terrarium3D
 
             if (mouse.LeftButton == ButtonState.Pressed && _mineCooldown <= 0f)
             {
+                bool broke = local.HeldItem is { IsAir: false } tool && (tool.pick > 0 || tool.axe > 0 || tool.hammer > 0)
+                    && Breakables3D.Swing(eye, dir, 3f) > 0;
                 Vector3 meleeOrigin = DioramaMode ? Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f) : eye;
                 Vector3 meleeDir = dir;
                 if (DioramaMode)
@@ -972,6 +971,11 @@ namespace Terrarium3D
                         TryHammerWallAt(local, tx, ty, dir);
                     }
                 }
+                if (broke && _mineCooldown <= 0f)
+                {
+                    _mineCooldown = ToolCooldown(local, local.HeldItem, usePickSpeed: true);
+                    PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
+                }
             }
 
             if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && _rightPress.CanInteract && !Minecart3D.IsRiding)
@@ -1052,6 +1056,10 @@ namespace Terrarium3D
             // "Terrarium3D: Scene" insertion, so vanilla UI runs as-is.
             if (!Active3D && !AutoBoss2D)
                 return;
+            if (Active3D && !Main.gameMenu)
+                foreach (GameInterfaceLayer layer in layers)
+                    if (FloatingHud3D.Marks2DWorld(layer.Name))
+                        layer.Active = false;
             // Hide Terraria's red cursor in 1st/3rd person gameplay; UI,
             // Diorama and 2D modes keep it automatically.
             if (Active3D && !DioramaMode && !Main.gameMenu && !IsUiOpen(Main.LocalPlayer))
@@ -1232,6 +1240,7 @@ namespace Terrarium3D
                 else
                     camEye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
                 Liquid3D.DrawUnderwaterOverlay(spriteBatch, Player, camEye);
+                FloatingHud3D.Draw(spriteBatch);
 
                 DrawCrosshairAndStatus(spriteBatch, _renderer?.SampleHandLight(Player) ?? Color.White);
                 Danger3D.DrawHud(spriteBatch);
@@ -1269,6 +1278,13 @@ namespace Terrarium3D
                 spriteBatch.Draw(_backgroundPixel, bar, Color.Black);
                 if (frac > 0.001f)
                     spriteBatch.Draw(_backgroundPixel, new Rectangle(bar.X + 1, bar.Y + 1, (int)(54f * frac), 3), new Color(180, 240, 255));
+            }
+
+            if (Yoyo3D.Label is { } reachLabel)
+            {
+                Vector2 at = center + new Vector2(16f, -26f);
+                spriteBatch.DrawString(font, reachLabel, at + Vector2.One, Color.Black);
+                spriteBatch.DrawString(font, reachLabel, at, Color.White);
             }
 
             if (CurrentTarget.HasValue)

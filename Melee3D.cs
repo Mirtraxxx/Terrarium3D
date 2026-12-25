@@ -287,7 +287,7 @@ public static class Melee3D
         var swing = Attack(kind, hand, aim, kind is Kind.Boomerang or Kind.Flail ? 1.65f : cooldown, 1);
         swing.Velocity = aim * (kind == Kind.Flail ? 22f : 26f);
         if (kind == Kind.Chop) Strike(local, swing, hand, Trace(hand, aim, reach), .56f);
-        SmashBreakableProps(hand, aim, reach);
+        Breakables3D.Swing(hand, aim, reach, at => Burst(at, ItemID.CopperBroadsword, 0.7f));
         switch (type)
         {
             case ItemID.Starfury:
@@ -319,49 +319,6 @@ public static class Melee3D
         }
         SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
         return true;
-    }
-
-    // Break pots, cobwebs, grass, vines, thorns and icicles in the swing arc
-    // so holding left-click with any melee weapon continuously smashes props.
-    private static void SmashBreakableProps(Vector3 origin, Vector3 aim, float reach)
-    {
-        float maxReach = MathF.Max(reach + 1.2f, 4.5f);
-        int cx = (int)MathF.Floor(origin.X);
-        int cy = (int)MathF.Floor(-origin.Y);
-        int r = (int)MathF.Ceiling(maxReach);
-        int minX = Math.Max(1, cx - r);
-        int maxX = Math.Min(Main.maxTilesX - 2, cx + r);
-        int minY = Math.Max(1, cy - r);
-        int maxY = Math.Min(Main.maxTilesY - 2, cy + r);
-        int smashed = 0;
-
-        for (int tx = minX; tx <= maxX && smashed < 4; tx++)
-        for (int ty = minY; ty <= maxY && smashed < 4; ty++)
-        {
-            Tile t = Main.tile[tx, ty];
-            if (!t.HasTile)
-                continue;
-            ushort tt = t.TileType;
-            bool breakable = tt == TileID.Pots || tt == TileID.Cobweb
-                || (tt < Main.tileCut.Length && Main.tileCut[tt]);
-            if (!breakable)
-                continue;
-
-            float propZ = World3D.GetPropZ(tx, ty, tt);
-            Vector3 tilePos = new(tx + 0.5f, -(ty + 0.5f), propZ);
-            Vector3 to = tilePos - origin;
-            float distSq = to.LengthSquared();
-            if (distSq > maxReach * maxReach || distSq < 0.0001f)
-                continue;
-            float dist = MathF.Sqrt(distSq);
-            if (dist > 2.2f && Vector3.Dot(to / dist, aim) < 0.55f)
-                continue;
-
-            int killX = tx, killY = ty; // the loop variables move on
-            World3D.EditTiles(killX, killY, () => WorldGen.KillTile(killX, killY, noItem: false));
-            Burst(tilePos, ItemID.CopperBroadsword, 0.7f);
-            smashed++;
-        }
     }
 
     private static void Damage(Player local, Effect3D e, NPC n, Vector3 point, float scale)

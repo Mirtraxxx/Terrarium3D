@@ -584,6 +584,7 @@ namespace Terrarium3D
                     ? FirstPerson3D.View(eye, forward, target is { } aimed
                         ? Vector3.Distance(eye, new Vector3(aimed.Tx + 0.5f, -aimed.Ty - 0.5f, aimed.Z + 0.5f)) : 8f)
                     : Matrix.CreateLookAt(eye, eye + forward, Vector3.Up);
+                FloatingHud3D.SetCamera(eye, _effect.View, _effect.Projection);
 
                 // TerrariumSystem already drew the static real biome
                 // background; clear only depth so it stays behind the glass.

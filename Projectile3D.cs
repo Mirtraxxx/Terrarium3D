@@ -794,10 +794,9 @@ public static partial class Projectile3D
         On_Collision.SolidTiles_int_int_int_int_bool += (orig, x0, x1, y0, y1, tops) =>
             OffSlice(out int z) ? VoxelSolidTiles(x0, x1, y0, y1, z, tops) : orig(x0, x1, y0, y1, tops);
 
-        // Nothing on another layer may press plates, cut pots or dig the vanilla slice.
+        // Nothing on another layer may press plates or dig the vanilla slice.
         On_Collision.SwitchTiles_Entity_Vector2_int_int_Vector2_int += (orig, entity, position, width, height, old, kind) =>
             !(entity is Projectile p && OffSlice(p, out _)) && orig(entity, position, width, height, old, kind);
-        On_Projectile.CanCutTiles += (orig, self) => !OffSlice(self, out _) && orig(self);
         On_Projectile.ExplodeCrackedTiles += (orig, self, spot, radius, x0, x1, y0, y1) =>
         {
             if (!In3D || !Owns(self))

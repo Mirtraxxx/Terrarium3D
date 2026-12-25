@@ -172,6 +172,8 @@ public static class Checks
         ("tool-falling-blocks", ToolChecks.FallingBlocks),
         ("tool-seeds-extractinator", ToolChecks.SeedsRegrowthExtractinator),
         ("smart-tools", ToolChecks.SmartTools),
+        ("platform-laying", ToolChecks.PlatformLaying),
+        ("platform-clearing", ToolChecks.PlatformClearing),
         ("cave-height", CaveHeightChecks.Run),
         ("two-worlds", WorldSwitchChecks.CreatedInARow),
         ("round-land", ReliefChecks.Run),

@@ -66,6 +66,9 @@ public class TerrariumConfig : ModConfig
     [DefaultValue(WebStyle.Tuft)]
     public WebStyle WebStyle { get; set; } = WebStyle.Tuft;
 
+    [DefaultValue(PlatformStyle.Wood)]
+    public PlatformStyle PlatformStyle { get; set; } = PlatformStyle.Wood;
+
     [DefaultValue(CaveWidth.Larga)]
     public CaveWidth CaveWidth { get; set; } = CaveWidth.Larga;
 

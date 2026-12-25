@@ -1,0 +1,135 @@
+using System;
+using Microsoft.Xna.Framework;
+using Terraria;
+
+namespace Terrarium3D;
+
+// How solid a platform is drawn at a point. It clears where it hides an enemy from the camera, and where
+// the player is jumping up or dropping through it. Everything moves smoothly with place and time, so
+// nothing pops: the renderer asks for one value per corner of a platform and blends between them.
+internal sealed class PlatformClearing3D
+{
+    private const int MaxWindows = 8;
+    private const float Soft = 1.5f;          // blocks from clear to solid; wider than the corners are apart
+    private const float WindowAlpha = 0.18f, PassAlpha = 0.12f;
+    private const float BossRange = 90f, EnemyRange = 36f;
+
+    private struct Window
+    {
+        public Vector3 Way;                   // unit, from the eye to the enemy
+        public float Length, Radius, Bottom, Top, Strength;
+    }
+
+    private readonly float[] _strength = new float[Main.maxNPCs];
+    private readonly bool[] _seen = new bool[Main.maxNPCs];
+    private readonly (int Npc, float Rank)[] _wanted = new (int, float)[MaxWindows];
+    private readonly Window[] _windows = new Window[MaxWindows * 2]; // those fading out as well
+    private int _count, _frame;
+    private float _rise, _drop;
+    private Vector3 _eye, _feet;
+
+    public bool Any => _count > 0 || _rise > 0f || _drop > 0f;
+
+    public void Update(Vector3 eye, Player3D player, float seconds)
+    {
+        (_eye, _feet) = (eye, player.Position);
+        _frame++;
+        static void Move(ref float value, bool on, float seconds, float up, float down)
+            => value = on ? Math.Min(1f, value + seconds * up) : Math.Max(0f, value - seconds * down);
+        Move(ref _rise, !player.OnGround && player.Velocity.Y > 1f, seconds, 10f, 5f);
+        Move(ref _drop, player.DroppingThrough, seconds, 10f, 5f);
+
+        int wanted = 0;
+        for (int i = 0; i < Main.maxNPCs; i++)
+        {
+            NPC npc = Main.npc[i];
+            if (npc is not { active: true } || npc.friendly || npc.townNPC || npc.lifeMax <= 5 || npc.hide)
+                continue;
+            Vector3 centre = Enemy3D.GetWorldCenter(npc);
+            float distance = Vector3.Distance(eye, centre);
+            if (distance > (npc.boss ? BossRange : EnemyRange))
+                continue;
+            if (_strength[i] == 0f && !_seen[i] || (_frame + i) % 8 == 0)
+                _seen[i] = Enemy3D.InSight(eye, centre);
+            if (!_seen[i])
+                continue;
+            float rank = distance - (npc.boss ? 1000f : 0f);
+            int at = wanted;
+            if (wanted == MaxWindows)
+            {
+                at = 0;
+                for (int k = 1; k < wanted; k++)
+                    if (_wanted[k].Rank > _wanted[at].Rank) at = k;
+                if (_wanted[at].Rank <= rank) continue;
+            }
+            else wanted++;
+            _wanted[at] = (i, rank);
+        }
+
+        _count = 0;
+        for (int i = 0; i < Main.maxNPCs; i++)
+        {
+            bool on = false;
+            for (int k = 0; k < wanted; k++) on |= _wanted[k].Npc == i;
+            if (!on && _strength[i] == 0f)
+                continue;
+            NPC npc = Main.npc[i];
+            if (npc is not { active: true })
+            {
+                _strength[i] = 0f; // nothing left to look at
+                continue;
+            }
+            Move(ref _strength[i], on, seconds, 5f, 3f);
+            if (_strength[i] == 0f || _count == _windows.Length)
+                continue;
+            Vector3 bottom = Enemy3D.GetWorldBottom(npc), to = Enemy3D.GetWorldCenter(npc) - eye;
+            float length = to.Length();
+            if (length < 1f)
+                continue;
+            _windows[_count++] = new Window
+            {
+                Way = to / length, Length = length, Strength = _strength[i],
+                Radius = Math.Max(npc.width, npc.height) / 32f,
+                Bottom = bottom.Y, Top = bottom.Y + npc.height / 16f
+            };
+        }
+    }
+
+    public float Alpha(Vector3 at)
+    {
+        float alpha = 1f;
+        for (int i = 0; i < _count; i++)
+        {
+            ref readonly Window w = ref _windows[i];
+            Vector3 to = at - _eye;
+            float along = Vector3.Dot(to, w.Way);
+            if (along <= 0f || along >= w.Length)
+                continue;
+            float outer = w.Radius * along / w.Length + Soft, off2 = to.LengthSquared() - along * along;
+            if (off2 >= outer * outer)
+                continue;
+            // A level floor is in the way only when the sight line has to cross it.
+            float crossed = at.Y < _eye.Y ? at.Y - w.Bottom : w.Top - at.Y;
+            float edge = Math.Min(Math.Min(crossed, MathF.Abs(at.Y - _eye.Y) * 1.5f), (w.Length - along) * 0.5f);
+            if (edge <= 0f)
+                continue;
+            float inside = Ease((outer - MathF.Sqrt(Math.Max(0f, off2))) / Soft) * Ease(edge) * w.Strength;
+            alpha *= 1f - (1f - WindowAlpha) * inside;
+        }
+        alpha = Math.Max(alpha, WindowAlpha);
+        if (_rise > 0f || _drop > 0f)
+        {
+            float dx = at.X - _feet.X, dz = at.Z - _feet.Z, high = at.Y - _feet.Y;
+            float near = Ease((5f - MathF.Sqrt(dx * dx + dz * dz)) / 2.5f);
+            float above = Ease(high / 0.7f) * Ease((9f - high) / 2f), below = Ease((2.5f - high) / 0.7f) * Ease((high + 4f) / 2f); // not the next floor to land on
+            alpha = Math.Min(alpha, 1f - (1f - PassAlpha) * near * Math.Max(above * _rise, below * _drop));
+        }
+        return alpha;
+    }
+
+    private static float Ease(float t)
+    {
+        t = Math.Clamp(t, 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+}

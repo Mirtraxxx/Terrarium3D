@@ -828,6 +828,7 @@ namespace Terrarium3D
             _aimed = CurrentTarget = Raycast3D.Cast(eye, dir, reach, out Raycast3D.HitResult hit) ? hit : null;
             (_aimEye, _aimDir) = (eye, dir);
             SmartTools3D.Tunnel.Clear();
+            SmartTools3D.PlaceTarget = null;
             float toolLimit = _aimed?.Distance ?? reach;
             if (!Mount3D.IsDrill && PropTarget3D.TryFind(eye, dir, toolLimit, local.HeldItem, out Raycast3D.HitResult prop))
             {
@@ -836,6 +837,9 @@ namespace Terrarium3D
             }
             else if (SandboxHooks.SmartCursorActive && !DioramaMode && !Mount3D.IsDrill && local.HeldItem != null && local.HeldItem.pick > 0)
                 ApplySmartCursor(eye, dir, reach);
+            else if (SandboxHooks.SmartCursorActive && !DioramaMode && !Mount3D.IsDrill && SmartTools3D.IsPlatformItem(local.HeldItem)
+                && SmartTools3D.FindPlatformCell(eye, dir, reach, Player, out SmartTools3D.Point3 platCell))
+                SmartTools3D.PlaceTarget = platCell;
             RangedMagic3D.UpdateChanneling(dt, local, Player, eye, dir, mouse.LeftButton == ButtonState.Pressed && !Mount3D.BlocksItems);
             _enemyInView = FindEnemyInCone(eye, dir);
             // Refresh vanilla lighting for 3D torches/campfires on outer Z
@@ -1026,8 +1030,11 @@ namespace Terrarium3D
                 {
                     if (Placing3D.Place(local, local.HeldItem, cell.X, cell.Y, cell.Z))
                     {
-                        PlayerBillboard3D.Use(local.HeldItem, dir, 0.18f);
-                        _placeCooldown = 0.18f;
+                        float placeCd = SmartTools3D.IsPlatformItem(local.HeldItem)
+                            ? ToolCooldown(local, local.HeldItem, usePickSpeed: false, extraMultiplier: MathF.Max(0.05f, local.tileSpeed))
+                            : 0.18f;
+                        PlayerBillboard3D.Use(local.HeldItem, dir, placeCd);
+                        _placeCooldown = placeCd;
                         _rightPress.Placed();
                         _placeBounce = 1f;
                     }
@@ -2118,6 +2125,16 @@ namespace Terrarium3D
             float reach = ToolReach(local, held, 7f, placing: true);
             if (SandboxHooks.SmartCursorActive && !DioramaMode && SmartTools3D.IsTorch(held))
                 return SmartTools3D.FindTorchCell(eye, dir, reach, out cell);
+            if (SandboxHooks.SmartCursorActive && !DioramaMode && SmartTools3D.IsPlatformItem(held))
+            {
+                if (SmartTools3D.FindPlatformCell(eye, dir, reach, Player, out cell))
+                {
+                    SmartTools3D.PlaceTarget = cell;
+                    return true;
+                }
+                SmartTools3D.PlaceTarget = null;
+                return false;
+            }
             if (CurrentTarget is { } h)
             {
                 cell = new(h.PlaceTx, h.PlaceTy, h.PlaceZ);

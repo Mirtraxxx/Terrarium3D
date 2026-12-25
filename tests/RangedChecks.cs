@@ -506,4 +506,77 @@ public static class RangedChecks
         posF.SetValue(st, pos);
         states.SetValue(st, npc.whoAmI);
     }
+
+    // Non-boss worms (Wyvern, Giant Worm, Digger, Bone Serpent, Crawltipede) hunt
+    // the player in depth with segments following the head in 3D, and hit only at
+    // their own depth.
+    public static void Worms3D()
+        => AtDepth(failures =>
+        {
+            void Check(bool ok, string what) { if (!ok) failures.Add(what); }
+            var global = new Enemy3DGlobalNPC();
+            foreach (var (name, headType, bodyType, tailType, gap, underground) in new[]
+            {
+                ("Wyvern", (int)NPCID.WyvernHead, (int)NPCID.WyvernBody, (int)NPCID.WyvernTail, 42, false),
+                ("Giant Worm", (int)NPCID.GiantWormHead, (int)NPCID.GiantWormBody, (int)NPCID.GiantWormTail, 22, true),
+                ("Digger", (int)NPCID.DiggerHead, (int)NPCID.DiggerBody, (int)NPCID.DiggerTail, 38, true),
+                ("Bone Serpent", (int)NPCID.BoneSerpentHead, (int)NPCID.BoneSerpentBody, (int)NPCID.BoneSerpentTail, 22, true),
+                ("Crawltipede", (int)NPCID.SolarCrawltipedeHead, (int)NPCID.SolarCrawltipedeBody, (int)NPCID.SolarCrawltipedeTail, 34, false),
+            })
+            {
+                Setup();
+                Main.worldSurface = underground ? FloorY - 40 : FloorY + 40;
+                Main.rockLayer = Main.worldSurface + 20;
+                float playerZ = Home + 20f;
+                Stand(Px, playerZ);
+                if (underground)
+                    player.ZoneUnderworldHeight = true;
+                NPC head = Spawn(headType, Px - 12, Home);
+                if (!underground)
+                    SetProbeY(head, -(FloorY - 22));
+                if (headType == NPCID.SolarCrawltipedeHead)
+                    TerrariumSystem.Player.Position = new Vector3(Px + 0.5f, -(FloorY - 24), playerZ);
+                Check(Enemy3D.IsControlling(head), $"{name}: Enemy3D.IsControlling returned false");
+                float startZ = Enemy3D.GetZ(head);
+                int maxSegs = 0;
+                float worstGap = 0f;
+                float maxHeadMoveZ = 0f;
+                bool bodyFollowed = false;
+                for (int t = 0; t < 240; t++)
+                {
+                    Tick();
+                    var segs = Main.npc.Take(Main.maxNPCs)
+                        .Where(n => n.active && n.aiStyle == NPCAIStyleID.Worm && (n.type == headType || n.type == bodyType || n.type == tailType || n.realLife == head.whoAmI))
+                        .ToArray();
+                    if (segs.Length > maxSegs) maxSegs = segs.Length;
+                    float hz = Enemy3D.GetZ(head);
+                    maxHeadMoveZ = MathF.Max(maxHeadMoveZ, MathF.Abs(hz - startZ));
+                    foreach (NPC seg in segs)
+                    {
+                        if (seg == head || t < 5) continue;
+                        int ahead = (int)seg.ai[1];
+                        if (ahead >= 0 && ahead < Main.maxNPCs && Main.npc[ahead].active)
+                        {
+                            float d = Vector3.Distance(Enemy3D.GetWorldCenter(seg), Enemy3D.GetWorldCenter(Main.npc[ahead])) * 16f;
+                            worstGap = MathF.Max(worstGap, MathF.Abs(d - gap));
+                            if (MathF.Abs(Enemy3D.GetZ(seg) - startZ) > 2f)
+                                bodyFollowed = true;
+                        }
+                    }
+                }
+                Check(maxSegs >= 3, $"{name}: never spawned segments (count={maxSegs})");
+                Check(maxHeadMoveZ > 3f, $"{name}: head never hunted into depth (moved {maxHeadMoveZ:0.##} tiles)");
+                Check(bodyFollowed, $"{name}: segments never followed head into depth");
+                Check(worstGap < 20f, $"{name}: segment spacing drifted by {worstGap:0.##} px");
+
+                // Depth-gated contact damage.
+                int cd = 0;
+                TerrariumSystem.Player.Position = Enemy3D.GetWorldBottom(head);
+                TerrariumSystem.Player.SyncToTerraria(player);
+                Check(global.CanHitPlayer(head, player, ref cd), $"{name}: cannot hit player at same depth");
+                TerrariumSystem.Player.Position = Enemy3D.GetWorldBottom(head) + new Vector3(0f, 0f, 15f);
+                TerrariumSystem.Player.SyncToTerraria(player);
+                Check(!global.CanHitPlayer(head, player, ref cd), $"{name}: hit player 15 layers away in depth");
+            }
+        });
 }

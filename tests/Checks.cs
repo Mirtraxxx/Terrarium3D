@@ -125,6 +125,7 @@ public static class Checks
         ("projectile-depth", ProjectileChecks.Run),
         ("ranged-mobs", RangedChecks.Run),
         ("special-npcs", RangedChecks.SpecialNpcs),
+        ("worms-3d", RangedChecks.Worms3D),
         ("shot-homing", RangedChecks.ShotHoming),
         ("shot-following", RangedChecks.ShotFollowing),
         ("walker-doors", DoorChecks.Steered),

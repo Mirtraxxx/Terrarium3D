@@ -3666,6 +3666,8 @@ namespace Terrarium3D
                     Enemy3D.DrawQueenSlime(gd, _propEffect, npc, tex, right, shade);
                 else if (Enemy3D.IsDestroyer(npc))
                     Enemy3D.DrawDestroyer(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
+                else if (Enemy3D.IsRegularWorm(npc))
+                    Enemy3D.DrawRegularWorm(gd, _propEffect, npc, tex, frame, right, npc.GetAlpha(shade));
                 else if (npc.type == NPCID.Deerclops)
                     Enemy3D.DrawDeerclops(gd, _propEffect, npc, tex, right, shade);
                 else if (Enemy3D.IsHive(npc))

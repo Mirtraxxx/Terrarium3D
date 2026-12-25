@@ -83,7 +83,7 @@ public static partial class Enemy3D
             return false;
         if (!IsBossSupportedIn3D(npc) && npc.boss)
             return false;
-        if ((npc.realLife >= 0 || npc.aiStyle == NPCAIStyleID.Worm) && !IsBossWorm(npc) && !IsWallPart(npc))
+        if (npc.realLife >= 0 && !IsBossWorm(npc) && !IsWallPart(npc) && !IsRegularWorm(npc))
             return false;
         if (NPC.IsMechQueenUp && IsPrimeArm(npc))
             return false;
@@ -188,6 +188,8 @@ public static partial class Enemy3D
                     InitBrain(ref s, npc, player);
                 else if (IsBossWorm(npc))
                     InitEater(ref s, npc, player);
+                else if (IsRegularWorm(npc))
+                    InitRegularWorm(ref s, npc, player);
                 else if (npc.type == NPCID.EyeofCthulhu)
                 {
                     s.Pos = player.Position + new Vector3(12f, 10f, 0f);
@@ -254,6 +256,14 @@ public static partial class Enemy3D
                     continue;
                 }
             }
+            else if (IsRegularWorm(npc))
+            {
+                if (!UpdateRegularWorm(ref s, npc, player))
+                {
+                    s.Active = false;
+                    continue;
+                }
+            }
             else if (IsWallPart(npc))
                 UpdateWallPart(ref s, npc, player, dt);
             else if (IsDragon(npc))
@@ -297,7 +307,7 @@ public static partial class Enemy3D
 
             if (Main.maxTilesX > 4)
                 s.Pos.X = Math.Clamp(s.Pos.X, 2f, Main.maxTilesX - 2f);
-            if (!IsBossWorm(npc)) // a worm turns around in the solid past the edge
+            if (!IsBossWorm(npc) && !IsRegularWorm(npc)) // a worm turns around in the solid past the edge
                 s.Pos.Z = Math.Clamp(s.Pos.Z, halfW + 0.1f, World3D.Depth - halfW - 0.1f);
             SyncBack(npc, s);
         }

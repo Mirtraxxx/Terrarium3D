@@ -106,7 +106,8 @@ internal sealed class PlatformClearing3D
         }
     }
 
-    public float Alpha(Vector3 at)
+    // `rim`: 1 on the platform's outline, which the look circle leaves whole so its shape stays readable.
+    public float Alpha(Vector3 at, float rim = 0f)
     {
         float alpha = 1f;
         for (int i = 0; i < _count; i++)
@@ -128,17 +129,17 @@ internal sealed class PlatformClearing3D
             alpha *= 1f - (1f - WindowAlpha) * inside;
         }
         alpha = Math.Max(alpha, WindowAlpha);
-        if (_look > 0f)
+        if (_look > 0f && rim < 1f)
         {
             Vector3 to = at - _eye;
             float along = Vector3.Dot(to, _forward);
             if (along > 0f)
             {
                 float off = MathF.Sqrt(Math.Max(0f, to.LengthSquared() - along * along)) / along;
-                float focus = Ease(_focus), middle = MathHelper.Lerp(GlanceMiddle, FocusMiddle, focus), rim = MathHelper.Lerp(GlanceRim, FocusRim, focus);
-                float spot = off < LookRim ? MathHelper.Lerp(rim, middle, Ease((LookRim - off) / (LookRim - LookCore)))
-                    : MathHelper.Lerp(1f, rim, Ease((LookEdge - off) / (LookEdge - LookRim)));
-                alpha = Math.Min(alpha, 1f - (1f - spot) * _look);
+                float focus = Ease(_focus), middle = MathHelper.Lerp(GlanceMiddle, FocusMiddle, focus), ring = MathHelper.Lerp(GlanceRim, FocusRim, focus);
+                float spot = off < LookRim ? MathHelper.Lerp(ring, middle, Ease((LookRim - off) / (LookRim - LookCore)))
+                    : MathHelper.Lerp(1f, ring, Ease((LookEdge - off) / (LookEdge - LookRim)));
+                alpha = Math.Min(alpha, 1f - (1f - spot) * _look * (1f - rim));
             }
         }
         if (_rise > 0f || _drop > 0f)

@@ -516,7 +516,10 @@ namespace Terrarium3D
         private long _clearedAt;
         private int _floorFrame;
         private readonly List<(float Far, Texture2D Texture, int Start, int Size)> _clearFloor = new(); // see-through quads
-        private readonly VertexPositionColorTexture[] _corners = new VertexPositionColorTexture[25];
+        private const float RimWidth = 0.11f; // blocks of a platform's outline that stay when it is looked through
+        private static readonly float[] CutsClose = { 0f, 0.25f, 0.5f, 0.75f, 1f }, CutsNear = { 0f, 0.5f, 1f }, CutsFar = { 0f, 1f },
+            CutsRim = { 0f, RimWidth, 0.2f, 0.5f, 0.8f, 1f - RimWidth, 1f };
+        private readonly VertexPositionColorTexture[] _corners = new VertexPositionColorTexture[CutsRim.Length * CutsRim.Length];
         private int _clearCount;
         private VertexPositionColorTexture[] _clearVerts = new VertexPositionColorTexture[1536], _clearSorted = Array.Empty<VertexPositionColorTexture>();
         private Texture2D _webTexture;
@@ -3019,8 +3022,11 @@ namespace Terrarium3D
             for (int i = start; i + 6 <= start + count; i += 6)
             {
                 // Corners 0, 1, 2 and 5 of a quad are its own; 3 and 4 repeat 0 and 2.
-                float a = Clearing.Alpha(floor[i].Position), b = Clearing.Alpha(floor[i + 1].Position),
-                    c = Clearing.Alpha(floor[i + 2].Position), d = Clearing.Alpha(floor[i + 5].Position);
+                Vector3 p0 = floor[i].Position, p2 = floor[i + 2].Position;
+                bool flat = p0.Y == p2.Y;
+                float rim = flat ? 0f : 1f;
+                float a = Clearing.Alpha(p0, rim), b = Clearing.Alpha(floor[i + 1].Position, rim),
+                    c = Clearing.Alpha(p2, rim), d = Clearing.Alpha(floor[i + 5].Position, rim);
                 if (Math.Min(Math.Min(a, b), Math.Min(c, d)) >= 1f && floor[i].Color.A >= Whole)
                     continue;
                 if (chunk.ClearedFrame != _floorFrame)
@@ -3030,29 +3036,41 @@ namespace Terrarium3D
                         chunk.SolidFloor = new VertexPositionColorTexture[floor.Length];
                     floor.CopyTo(chunk.SolidFloor, 0);
                 }
-                Vector3 middle = (floor[i].Position + floor[i + 2].Position) * 0.5f;
+                Vector3 middle = (p0 + p2) * 0.5f;
                 float far = Vector3.DistanceSquared(middle, eye);
-                int cuts = far < 5f * 5f ? 4 : far < 11f * 11f ? 2 : 1; // close blocks fade within themselves, or the circle turns square
-                int at = _clearCount, size = cuts * cuts * 6;
+                // Close blocks fade within themselves, or the circle turns square. Blocks at the platform's
+                // outline get their cuts along it, so a thin rim stays and shows the shape.
+                float[] even = far < 5f * 5f ? CutsClose : far < 11f * 11f ? CutsNear : CutsFar, us = even, vs = even;
+                bool left = false, right = false, front = false, back = false;
+                int tx = (int)MathF.Floor(middle.X), z = (int)MathF.Floor(middle.Z);
+                if (flat)
+                {
+                    int ty = -(int)MathF.Ceiling(middle.Y - 0.01f);
+                    static bool Open(int x, int y, int z) => !World3D.IsPlatform(x, y, z) && !World3D.IsSolid(x, y, z);
+                    (left, right, front, back) = (Open(tx - 1, ty, z), Open(tx + 1, ty, z), Open(tx, ty, z - 1), Open(tx, ty, z + 1));
+                    if (left || right) us = CutsRim;
+                    if (front || back) vs = CutsRim;
+                }
+                int across = us.Length - 1, down = vs.Length - 1, at = _clearCount, size = across * down * 6;
                 if (at + size > _clearVerts.Length)
                     Array.Resize(ref _clearVerts, Math.Max(at + size, _clearVerts.Length * 2));
-                VertexPositionColorTexture Corner(int u, int v)
-                {
-                    var corner = Mix(Mix(floor[i], floor[i + 1], u / (float)cuts), Mix(floor[i + 5], floor[i + 2], u / (float)cuts), v / (float)cuts);
-                    corner.Color *= cuts == 1 ? (u, v) switch { (0, 0) => a, (1, 0) => b, (1, 1) => c, _ => d } : Clearing.Alpha(corner.Position);
-                    return corner;
-                }
-                for (int v = 0; v <= cuts; v++)
-                    for (int u = 0; u <= cuts; u++)
-                        _corners[v * 5 + u] = Corner(u, v);
-                for (int v = 0, to = at; v < cuts; v++)
-                    for (int u = 0; u < cuts; u++, to += 6)
+                for (int v = 0; v <= down; v++)
+                    for (int u = 0; u <= across; u++)
                     {
-                        int k = v * 5 + u;
+                        var corner = Mix(Mix(floor[i], floor[i + 1], us[u]), Mix(floor[i + 5], floor[i + 2], us[u]), vs[v]);
+                        float x = corner.Position.X - tx, deep = corner.Position.Z - z;
+                        float edge = Math.Min(Math.Min(left ? x : 1f, right ? 1f - x : 1f), Math.Min(front ? deep : 1f, back ? 1f - deep : 1f));
+                        corner.Color *= Clearing.Alpha(corner.Position, flat ? edge < RimWidth + 0.01f ? 1f : 0f : 1f);
+                        _corners[v * CutsRim.Length + u] = corner;
+                    }
+                for (int v = 0, to = at; v < down; v++)
+                    for (int u = 0; u < across; u++, to += 6)
+                    {
+                        int k = v * CutsRim.Length + u;
                         _clearVerts[to] = _clearVerts[to + 3] = _corners[k];
                         _clearVerts[to + 1] = _corners[k + 1];
-                        _clearVerts[to + 2] = _clearVerts[to + 4] = _corners[k + 6];
-                        _clearVerts[to + 5] = _corners[k + 5];
+                        _clearVerts[to + 2] = _clearVerts[to + 4] = _corners[k + CutsRim.Length + 1];
+                        _clearVerts[to + 5] = _corners[k + CutsRim.Length];
                     }
                 _clearCount += size;
                 _clearFloor.Add((far, texture, at, size));

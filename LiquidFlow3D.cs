@@ -67,7 +67,7 @@ public static class LiquidFlow3D
         }
         if (World3D.IsSolid(x, y, z)) return 0;
         Tile tile = Main.tile[x, y];
-        if (tile.LiquidAmount > 0)
+        if (tile.LiquidAmount > 0 && !Relief3D.Dry(x, y, z, World3D.Depth))
         {
             type = (byte)tile.LiquidType;
             return tile.LiquidAmount;

@@ -323,7 +323,8 @@ internal static class LivingTree3D
         private readonly Tree _t;
         private readonly (int X0, int X1, int Top, int Bottom) _trunk;
         private readonly List<Rectangle> _clumps;
-        private readonly float _axis, _size;
+        private readonly float _axis, _size, _waist;
+        private readonly int _gate;    // the layer of the way through
         private readonly int _base;    // the ground row at the trunk
         private uint _random;
 
@@ -343,7 +344,7 @@ internal static class LivingTree3D
             _base = Math.Min(grounds[grounds.Count / 3], trunk.Bottom + 8);
 
             int depth = World3D.Depth, reach = (int)(_size * 2.4f) + 14;
-            int x0 = trunk.X0 - reach, x1 = trunk.X1 + reach, y0 = trunk.Top, y1 = _base + 24;
+            int x0 = trunk.X0 - reach, x1 = trunk.X1 + reach, y0 = trunk.Top, y1 = _base + 44;
             foreach (var c in clumps)
             {
                 x0 = Math.Min(x0, c.Left - 6);
@@ -369,6 +370,9 @@ internal static class LivingTree3D
                 Base = _base,
                 RoomHalf = Math.Max(depth / 2 - World3D.RoomZMin, World3D.RoomZMax - depth / 2) + 1,
             };
+            float half = (trunk.X1 - trunk.X0 + 1) * 0.5f;
+            _waist = Math.Clamp(half * 2f + _size * 0.6f, 13f, 20f);
+            _gate = _t.HomeZ + (_t.HomeZ > depth / 2 ? -1 : 1) * Math.Max(12, (int)(_waist * 0.7f));
         }
 
         // The vanilla layer returns to the middle of the depth under the ground.
@@ -520,56 +524,117 @@ internal static class LivingTree3D
             }
         }
 
+        // The foot of the tree: where a root leaves the trunk, how far it runs, how high and how
+        // wide it is where it starts and where it ends, and how much it bends on its way.
+        private readonly record struct Root(float Angle, float Length, float High, float Low, float Wide, float Thin, float Bend);
+
         private void Trunk()
         {
-            float half = (_trunk.X1 - _trunk.X0 + 1) * 0.5f;
-            float body = Math.Max(half + 2f, 5f), wide = Math.Max(half * 1.5f + 6f, 11f), phase = Next(0, MathHelper.TwoPi);
-            int top = _clumps[0].Y + _clumps[0].Height / 2;
-            const int Flare = 20, Under = 22;
-            const float Foot = 10f;
+            float half = (_trunk.X1 - _trunk.X0 + 1) * 0.5f, waist = _waist, neck = Math.Max(half + 2f, waist * 0.72f);
+            int top = _clumps[0].Y + _clumps[0].Height / 2, home = _t.HomeZ, depth = _t.Depth;
+            const int Under = 22;
+            Root[] roots = Grown(waist);
+            float[] ridge = new float[72]; // the trunk's folds run down into the roots
+            for (int i = 0; i < ridge.Length; i++)
+                foreach (Root root in roots)
+                {
+                    float off = MathF.Abs(MathF.IEEERemainder(i * 5f - root.Angle, 360f)) / 15f;
+                    ridge[i] = MathF.Max(ridge[i], MathF.Max(0f, 1f - off * off));
+                }
+
+            // The vanilla trunk is thinner: a fold leads in to it, instead of a slit one layer wide.
+            float Fold(float edge, float dz) => MathHelper.Lerp(edge, half + 1f, MathF.Exp(-dz * dz / 7f));
             for (int y = top; y <= _base + Under; y++)
             {
-                float h = Math.Clamp((y - (_base - Flare)) / (float)Flare, 0f, 1f);
-                float r = MathHelper.Lerp(body, wide, Math.Clamp((y - top) / (float)Math.Max(1, _base - Flare - top), 0f, 1f)) + Foot * h * h * h;
+                float f = Math.Clamp((y - top) / (float)Math.Max(1, _base - 12 - top), 0f, 1f);
+                float r = MathHelper.Lerp(neck, waist, f), lean = Noise(y * 0.07f, 0, 17) * 0.8f;
                 if (y > _base + 2) // below the ground it narrows again, where the ground is washed away
-                    r = MathHelper.Lerp(wide + Foot, 2.5f, (y - _base - 2) / (float)(Under - 2));
-                float fins = 0.06f + 0.22f * h, lean = Noise(y * 0.07f, 0, 17) * 0.8f;
-                int most = (int)(r * (1 + fins)) + 2, home = HomeAt(y);
+                    r = MathHelper.Lerp(waist, 2.5f, (y - _base - 2) / (float)(Under - 2));
+                int most = (int)(r * 1.2f) + 2, middle = HomeAt(y);
                 for (int x = (int)_axis - most; x <= (int)_axis + most; x++)
-                    for (int z = home - most; z <= home + most; z++)
+                    for (int z = middle - most; z <= middle + most; z++)
                     {
-                        float dx = x + 0.5f - _axis - lean, dz = z - home;
-                        float edge = r * (1f + fins * MathF.Cos(MathF.Atan2(dz, dx) * 7f + phase + y * 0.05f));
-                        // The vanilla trunk is thinner: a fold leads in to it, instead of a slit one layer wide.
-                        float fold = MathHelper.Lerp(edge, half + 1f, MathF.Exp(-dz * dz / 7f));
-                        if (dx * dx + dz * dz <= edge * edge && Math.Abs(dx) <= fold)
-                            Set(_t.WoodBits, x, y, z, z + 1);
+                        float dx = x + 0.5f - _axis - lean, dz = z - middle;
+                        float angle = MathHelper.ToDegrees(MathF.Atan2(dz, dx)) + 360f;
+                        float bark = MathF.Cos(MathHelper.ToRadians(angle) * 11f + y * 0.05f);
+                        float edge = r * (0.94f + (0.08f + 0.1f * f) * ridge[(int)(angle / 5f) % 72] + 0.03f * bark);
+                        if (dx * dx + dz * dz <= edge * edge && Math.Abs(dx) <= Fold(edge, dz))
+                            Wood(x, y, z);
                     }
+            }
+
+            // Everything at its foot rises out of the ground: no root ever hangs over a gap.
+            int reach = (int)waist + 34;
+            for (int x = (int)_axis - reach; x <= (int)_axis + reach; x++)
+                for (int z = 0; z < depth; z++)
+                {
+                    float dx = x + 0.5f - _axis, dz = z - home, far = MathF.Sqrt(dx * dx + dz * dz);
+                    float high = 0f, flare = 1f - (far - waist + 1f) / 11f;
+                    if (flare > 0f)
+                        high = 17f * MathF.Min(flare, 1f) * MathF.Min(flare, 1f);
+                    foreach (Root root in roots)
+                    {
+                        Vector2 way = Turn(root.Angle);
+                        float along = dx * way.X + dz * way.Y, u = (along - waist + 4f) / (root.Length - waist + 4f);
+                        if (u < 0f || u > 1f)
+                            continue;
+                        float side = dz * way.X - dx * way.Y - root.Bend * MathF.Sin(u * 4.4f);
+                        float wide = MathHelper.Lerp(root.Wide, root.Thin, u) * (1f + 0.12f * MathF.Sin(along * 0.45f + root.Angle));
+                        float round = 1f - MathF.Pow(MathF.Abs(side) / wide, 3f);
+                        if (round <= 0f)
+                            continue;
+                        float crest = (root.Low + (root.High - root.Low) * MathF.Pow(1f - u, 1.8f)) * MathF.Pow(round, 0.6f);
+                        // Where two of them meet the wood fills the corner.
+                        float gap = MathF.Max(0f, 5f - MathF.Abs(crest - high));
+                        high = MathF.Max(crest, high) + (high > 0f ? gap * gap * 0.05f : 0f);
+                    }
+                    if (high < 0.5f || Math.Abs(dx) > Fold(reach, dz))
+                        continue;
+                    int ground = (int)GroundAt(x, z);
+                    // Up the slopes beside the glass a root digs in instead of climbing with them.
+                    high = Math.Min(high, Math.Max(6f, ground - _base + 19f - Math.Clamp((far - waist) * 0.4f, 0f, 7f)));
+                    for (int y = ground - (int)MathF.Round(high + 0.7f * Noise(x * 0.3f, z * 0.3f, 23)); y <= ground + 2; y++)
+                        Wood(x, y, z);
+                }
+
+            // The way through: a gate between the roots, beside the vanilla trunk.
+            int gate = _gate;
+            for (int x = (int)_axis - reach; x <= (int)_axis + reach; x++)
+            {
+                float middle = gate + 1.3f * MathF.Sin((x - _axis) * 0.13f);
+                int floor = (int)GroundAt(x, middle);
+                for (int z = (int)middle - 5; z <= (int)middle + 5; z++)
+                {
+                    float off = MathF.Abs(z + 0.5f - middle) / 4.2f;
+                    if (off >= 1f)
+                        continue;
+                    int tall = (int)MathF.Round(8.5f * MathF.Sqrt(1f - off * off));
+                    for (int y = floor - tall; y < floor; y++)
+                        if (_t.Box.Contains(x, y))
+                            _t.WoodBits[(y - _t.Box.Y) * _t.Box.Width + x - _t.Box.X] &= ~(UInt128.One << z);
+                }
             }
         }
 
-        private void Roots()
+        private void Wood(int x, int y, int z)
         {
-            float half = (_trunk.X1 - _trunk.X0 + 1) * 0.5f;
-            float thick = Math.Clamp(_size * 0.24f, 3.6f, 5f);
-            float[] angles = { 38, 78, 112, 148, 212, 248, 282, 322 };
-            for (int i = 0; i < angles.Length; i++)
-            {
-                Vector2 way = Turn(angles[i] + Next(-11, 11));
-                float length = Math.Clamp(_size * 2f, 28f, 46f) * Next(0.75f, 1.1f);
-                var from = new Vector3(_axis + way.X * half, _base - (i % 2 == 0 ? Next(16, 22) : Next(12, 16)), _t.HomeZ + way.Y * 5f);
-                length = Fit(from.Z, way.Y, length, 6);
-                var to = from + new Vector3(way.X * length, 0, way.Y * length);
-                to.Y = GroundAt(to.X, to.Z) + 1.5f;
-                to.Y = Math.Min(to.Y, _base + 14);
-                Vector3 elbow = Limb(from, to, thick * Next(0.85f, 1.15f), 2.6f, Next(2f, 8f), Next(1.6f, 3f), Next(1.5f, 4.5f), Next(0.4f, 0.65f));
+            if (z >= 0 && z < _t.Depth && _t.Box.Contains(x, y))
+                _t.WoodBits[(y - _t.Box.Y) * _t.Box.Width + x - _t.Box.X] |= UInt128.One << z;
+        }
 
-                Vector2 fork = Turn(MathHelper.ToDegrees(MathF.Atan2(way.Y, way.X)) + (i % 2 == 0 ? 48 : -48));
-                float shorter = Fit(elbow.Z, fork.Y, length * 0.45f, 5);
-                var foot = elbow + new Vector3(fork.X * shorter, 0, fork.Y * shorter);
-                foot.Y = Math.Min(GroundAt(foot.X, foot.Z) + 1.5f, _base + 14);
-                Limb(elbow, foot, 2.7f, 1.6f, 1.5f, 1.8f, 1f, 0f);
+        // One great root to either glass, too high to jump, and shorter ones along the way.
+        private Root[] Grown(float waist)
+        {
+            var roots = new List<Root>();
+            int open = _gate > _t.HomeZ ? 1 : -1; // the side with the gate has the longer way to the glass
+            foreach (int side in new[] { 1, -1 })
+            {
+                float glass = side > 0 ? _t.Depth - _t.HomeZ : _t.HomeZ;
+                roots.Add(new Root(side * (90f + Next(-9, 9)), glass + 12f, 19f, 9f, 6.5f, 4.5f, Next(1.5f, 3f)));
+                foreach (float angle in side == open ? new[] { 52f, 128f } : new[] { 30f, 58f, 122f, 150f })
+                    roots.Add(new Root(side * (angle + Next(-7, 7)), waist + Next(14, 27), Next(12, 17), 1.5f, Next(4.2f, 5.4f), 2.2f, Next(-3.5f, 3.5f)));
             }
+            return roots.ToArray();
         }
 
         private void Boughs()
@@ -582,7 +647,7 @@ internal static class LivingTree3D
             for (int i = 0; i < count; i++)
             {
                 Vector2 way = Turn(angles[i] + Next(-16, 16));
-                var from = new Vector3(_axis, _base - height * (0.45f + 0.5f * (i + Next(0, 0.6f)) / count), _t.HomeZ);
+                var from = new Vector3(_axis + way.X * _waist * 0.5f, _base - height * (0.5f + 0.45f * (i + Next(0, 0.6f)) / count), _t.HomeZ + way.Y * _waist * 0.5f);
                 float length = Fit(from.Z, way.Y, Math.Clamp(_size * Next(0.75f, 1.05f), 11f, 24f), 12);
                 var to = from + new Vector3(way.X * length, -Next(3, 7), way.Y * length);
                 Limb(from, to, 2.2f, 1.2f, -Next(0.5f, 2f), 1f, 1.5f, 0f);
@@ -603,7 +668,6 @@ internal static class LivingTree3D
             }
             Trunk();
             Boughs();
-            Roots();
             Clear();
             return _t;
         }

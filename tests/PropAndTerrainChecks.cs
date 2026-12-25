@@ -560,7 +560,7 @@ public static class PropAndTerrainChecks
             && World3D.IsSolid(320, g - 10, World3D.HomeZ + 5),
             "hollow shaft flanks must seal at HomeZ±5");
         foreach (int dz in new[] { -30, -22, 22, 30 })
-            Checks.Assert(!World3D.IsSolid(320, g - 10, World3D.HomeZ + dz),
+            Checks.Assert(!World3D.IsSolid(320, g - 22, World3D.HomeZ + dz), // over its roots
                 $"the hollow trunk is a full-depth slab: solid at HomeZ{dz:+0;-0;+0}");
 
         // The entrance platform closes the hollow; it does not cross the forest.

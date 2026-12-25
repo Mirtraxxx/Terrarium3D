@@ -235,6 +235,74 @@ internal static class ReliefChecks
     }
 
     // A Living Tree of vanilla's own making, off the middle: in the way, but not a wall.
+    // The user's jungle shelf: land 100 wide over a gap, held up by nothing but a wall, with pools on it.
+    internal const int Shelf = 290;
+    internal static void BuildShelf()
+    {
+        Build();
+        for (int x = Shelf; x <= Shelf + 100; x++)
+        {
+            int top = 240 + (int)Math.Round(1.5 * Math.Sin(x * 0.2)), ground = Ground(x);
+            for (int y = 225; y < ground; y++) Dig(x, y);
+            for (int y = top; y < top + 7; y++) Set(x, y, y == top || y == top + 6 ? TileID.Grass : TileID.Dirt);
+            for (int y = top + 1; y < ground; y++) Main.tile[x, y].WallType = WallID.FlowerUnsafe;
+        }
+        foreach (var (from, to) in new[] { (Shelf + 14, Shelf + 50), (Shelf + 66, Shelf + 80) })
+            for (int x = from; x <= to; x++)
+                for (int y = 241; y < 244; y++)
+                {
+                    Dig(x, y - 3);
+                    Dig(x, y);
+                    Tile t = Main.tile[x, y];
+                    t.LiquidAmount = 255;
+                }
+        for (int x = Shelf - 24; x <= Shelf - 14; x++) // and a ledge in the air with water on it
+        {
+            Set(x, 240, TileID.Dirt);
+            if (x is Shelf - 24 or Shelf - 14) Set(x, 239, TileID.Dirt);
+            else { Tile t = Main.tile[x, 239]; t.LiquidAmount = 255; }
+        }
+        World3D.Reset();
+    }
+
+    private static void Shelves()
+    {
+        BuildShelf();
+        foreach (LandShape shape in new[] { LandShape.Centered, LandShape.Round })
+        {
+            Relief3D.SetShape(shape);
+            int depth = World3D.Depth, layers = 0, wide = 0;
+            for (int x = Shelf + 30; x <= Shelf + 70; x += 10)
+            {
+                int home = World3D.Home(x, 243);
+                int high = Enumerable.Range(0, depth).Count(z => Top(x, z) < Ground(x) - 14);
+                Checks.Assert(high >= 20 && high <= 72, $"{shape}: at {x} the shelf stands on {high} of {depth} layers");
+                Checks.Assert(!World3D.IsSolid(x, Ground(x) - 6, World3D.Home(x, Ground(x) - 6) + 4), $"{shape}: the gap under the shelf is shut at {x}");
+            }
+            // Every water block has water or a wall on all sides and below, but where the 2D map spills it.
+            for (int x = Shelf + 13; x <= Shelf + 81; x++)
+                for (int y = 238; y < 246; y++)
+                    for (int z = 0; z < depth; z++)
+                    {
+                        if (!Liquid3D.TryGetFill(x, y, z, out _, out _)) continue;
+                        layers = Math.Max(layers, Math.Abs(z - World3D.Home(x, y)));
+                        wide++;
+                        foreach (var (dx, dy, dz) in new[] { (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, -1) })
+                            Checks.Assert(z + dz < 0 || z + dz >= depth || World3D.IsSolid(x + dx, y + dy, z + dz) || Liquid3D.TryGetFill(x + dx, y + dy, z + dz, out _, out _)
+                                || Math.Abs(z + dz - World3D.Home(x + dx, y + dy)) <= 1, $"{shape}: the pool is open at {x + dx},{y + dy},{z + dz}");
+                    }
+            // Water in the air keeps to its ledge: no layer has it over open ground.
+            for (int x = 1; x < Width - 1; x++)
+                for (int z = 0; z < depth; z++)
+                    if (Relief3D.GroundRow(x, z, depth) is > 0 and int row && Math.Abs(z - World3D.Home(x, row)) > 3)
+                        for (int y = 200; y < row; y++)
+                            Checks.Assert(!Liquid3D.TryGetFill(x, y, z, out _, out _), $"{shape}: water hangs in the air at {x},{y},{z}");
+            Checks.Assert(wide > 800 && layers is >= 6 and <= 30, $"{shape}: the pool has {wide} blocks and goes {layers} layers from its slice");
+        }
+        Relief3D.SetShape(LandShape.Stretched);
+        World3D.Reset();
+    }
+
     private static void Tree()
     {
         Build(2400);
@@ -289,8 +357,11 @@ internal static class ReliefChecks
             }
             return false;
         }
-        Checks.Assert(Crosses(home, 1, depth - 2, 12), "the tree is a wall from glass to glass");
-        Checks.Assert(!Crosses(home, home - 8, home + 8, 12), "the tree is not in the way: a path 17 wide leads straight past it");
+        // Its roots are a wall from glass to glass with one gate: past it only by climbing them.
+        Checks.Assert(Crosses(home, 1, depth - 2, 8), "no way through the tree without mining");
+        int gate = home + (home > World3D.HomeZ ? -13 : 13);
+        Checks.Assert(!Crosses(gate + 7, gate + 7, depth - 2, 5), "the tree is not in the way behind the gate");
+        Checks.Assert(!Crosses(gate - 7, 1, gate - 7, 5), "the tree is not in the way before the gate");
     }
 
     public static void Run()
@@ -354,6 +425,7 @@ internal static class ReliefChecks
             Checks.Assert(Top(Hill + 32, home + 20) - top <= 2, "switching back did not bring the stretched hill back");
 
             Spread();
+            Shelves();
             Tree();
 
             Build(8400);

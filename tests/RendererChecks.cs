@@ -241,6 +241,112 @@ public static class RendererChecks
                 }
     }
 
+    // Spatial biome background prototypes: defaults stay on today's look, surface and
+    // underground biome fields blend smoothly across space (including open cavern air),
+    // and ReliefRock produces non-flat sculpted walls that never intrude near HomeZ.
+    public static void BiomeBackground()
+    {
+        var cfg = new TerrariumConfig();
+        Checks.Assert(cfg.BackgroundMode == BackgroundStyle.CurvedHorizonMist, "surface default changed");
+        Checks.Assert(cfg.UndergroundBackgroundMode == UndergroundBackgroundStyle.Today, "underground default changed");
+
+        Fresh();
+        Main.worldID = 881122;
+        // Build a Forest [20..220) -> Snow [220..420) surface and Jungle [20..220) -> Crimson [220..420) open cavern.
+        for (int x = 20; x < 420; x++)
+        {
+            for (int y = 90; y < 260; y++)
+            {
+                SyntheticWorld.Clear(x, y);
+                SyntheticWorld.Wall(x, y, WallID.None);
+            }
+            ushort top = x < 220 ? TileID.Grass : TileID.SnowBlock;
+            ushort sub = x < 220 ? TileID.Dirt : TileID.SnowBlock;
+            for (int y = 105; y < 145; y++)
+                SyntheticWorld.Set(x, y, y == 105 ? top : sub);
+
+            ushort caveRock = x < 220 ? TileID.Mud : TileID.Crimstone;
+            for (int y = 170; y < 230; y++)
+            {
+                if (y <= 185 || y >= 210)
+                    SyntheticWorld.Set(x, y, caveRock);
+            }
+        }
+        World3D.Reset();
+
+        using var bg = new BiomeBackground3D();
+        bg.UpdateSurface(220, World3D.Depth);
+        var surfForest = bg.SampleSurface(140f);
+        var surfBorder = bg.SampleSurface(220f);
+        var surfSnow = bg.SampleSurface(300f);
+        Checks.Assert(surfForest.Primary == BiomeBackground3D.BiomeKind.Forest && surfForest.SecondaryWeight == 0f,
+            $"expected pure Forest, got {surfForest.Primary} ({surfForest.SecondaryWeight:F2})");
+        Checks.Assert(surfSnow.Primary == BiomeBackground3D.BiomeKind.Snow && surfSnow.SecondaryWeight == 0f,
+            $"expected pure Snow, got {surfSnow.Primary} ({surfSnow.SecondaryWeight:F2})");
+        Checks.Assert(surfBorder.SecondaryWeight > 0.25f
+            && (surfBorder.Primary == BiomeBackground3D.BiomeKind.Forest && surfBorder.Secondary == BiomeBackground3D.BiomeKind.Snow
+                || surfBorder.Primary == BiomeBackground3D.BiomeKind.Snow && surfBorder.Secondary == BiomeBackground3D.BiomeKind.Forest),
+            $"surface border did not blend smoothly: {surfBorder.Primary}/{surfBorder.Secondary} w={surfBorder.SecondaryWeight:F2}");
+        Checks.Assert(MathF.Abs(surfForest.GroundY - 105f) < 2f, $"surface ground anchor off: {surfForest.GroundY}");
+
+        bg.UpdateUnderground(220, 198);
+        // Open cavern air at y=198 must inherit Jungle/Crimson from the cave floor/ceiling, not generic Cavern.
+        var ugJungle = bg.SampleUnderground(150f, 198f);
+        var ugRamp = bg.SampleUnderground(220f, 198f);
+        var ugBorder = bg.SampleUnderground(224f, 198f);
+        var ugCrimson = bg.SampleUnderground(290f, 198f);
+        Checks.Assert(ugJungle.Primary == BiomeBackground3D.BiomeKind.Jungle, $"open jungle cave misclassified as {ugJungle.Primary}");
+        Checks.Assert(ugCrimson.Primary == BiomeBackground3D.BiomeKind.Crimson, $"open crimson cave misclassified as {ugCrimson.Primary}");
+        Checks.Assert(ugRamp.SecondaryWeight > 0.1f && ugBorder.SecondaryWeight > 0.35f,
+            $"underground border did not blend smoothly: ramp={ugRamp.SecondaryWeight:F2}, mid={ugBorder.SecondaryWeight:F2}");
+
+        float fs = 38f, fe = 74f;
+        Vector3 fc = Vector3.Zero;
+        bg.GetUndergroundFog(UndergroundBackgroundStyle.Today, new(150, -198, 48), Vector3.UnitX, false, ref fs, ref fe, ref fc);
+        Checks.Assert(fs == 38f && fe == 74f && fc == Vector3.Zero, "Today fog was altered");
+        bg.GetUndergroundFog(UndergroundBackgroundStyle.BiomeHaze, new(150, -198, 48), Vector3.UnitX, false, ref fs, ref fe, ref fc);
+        Checks.Assert(fc.Y > fc.X && fc.Y > 0.15f, $"Jungle haze fog not green-tinted: {fc}");
+
+        // ReliefRock emits sculpted (non-flat) vertices strictly outside HomeZ +/- 12.
+        var fakeTex = FakeTexture(160, 96);
+        var renderer = NewRenderer();
+        renderer.WantedUndergroundBackground = () => UndergroundBackgroundStyle.ReliefRock;
+        // Inject loaded background texture so ReliefRock can emit in headless mode without a GraphicsDevice.
+        int jungleId = BiomeBackground3D.UndergroundTextureId(BiomeBackground3D.BiomeKind.Jungle);
+        var prevAsset = Terraria.GameContent.TextureAssets.Background[jungleId];
+        var asset = (ReLogic.Content.Asset<Texture2D>)Activator.CreateInstance(
+            typeof(ReLogic.Content.Asset<Texture2D>), BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+            null, new object[] { "bg_test" }, null);
+        typeof(ReLogic.Content.Asset<Texture2D>).GetField("ownValue", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(asset, fakeTex);
+        typeof(ReLogic.Content.Asset<Texture2D>).GetProperty("State").GetSetMethod(true).Invoke(asset, new object[] { ReLogic.Content.AssetState.Loaded });
+        Terraria.GameContent.TextureAssets.Background[jungleId] = asset;
+        try
+        {
+            Settle(renderer, View(140, 125, true) with { BiomeBg = fakeTex });
+            int count = 0;
+            float minZ = float.MaxValue, maxZ = float.MinValue;
+            foreach (var chunk in renderer.Chunks)
+                foreach (var range in chunk.Ranges)
+                {
+                    if (range.Layer != Layer.BiomeBack) continue;
+                    for (int i = range.Start; i < range.Start + range.Count; i++)
+                    {
+                        float z = chunk.CpuVertices[i].Position.Z;
+                        Checks.Assert(z >= World3D.HomeZ + 12f && z <= World3D.Depth, $"relief vertex intrudes into cave: z={z}");
+                        minZ = MathF.Min(minZ, z);
+                        maxZ = MathF.Max(maxZ, z);
+                        count++;
+                    }
+                }
+            Checks.Assert(count > 0 && maxZ - minZ > 0.5f, $"relief rock was empty or flat (count={count}, span={maxZ - minZ:F2})");
+        }
+        finally
+        {
+            Terraria.GameContent.TextureAssets.Background[jungleId] = prevAsset;
+            renderer.Dispose();
+        }
+    }
+
     private static HashSet<Renderer3D.Chunk> Rebuilt(Renderer3D renderer, Dictionary<Renderer3D.Chunk, int> before)
         => renderer.Chunks.Where(c => before.TryGetValue(c, out int serial) && c.MeshSerial != serial).ToHashSet();
 

@@ -35,6 +35,7 @@ public static class Checks
         ("mesh-torches", RendererChecks.MeshTorches),
         ("mining-swell", RendererChecks.MiningSwell),
         ("mesh-backdrop", RendererChecks.MeshBackdrop),
+        ("biome-bg", RendererChecks.BiomeBackground),
         ("mesh-bomb", RendererChecks.MeshBomb),
         ("mesh-stations", RendererChecks.MeshStations),
         ("mesh-palms", RendererChecks.MeshPalms),

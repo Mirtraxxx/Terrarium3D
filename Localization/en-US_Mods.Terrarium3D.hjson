@@ -158,8 +158,13 @@ Configs: {
 		}
 
 		BackgroundMode: {
-			Label: Background Mode
-			Tooltip: ""
+			Label: Surface Background
+			Tooltip: How distant surface biome mountains and treelines are drawn.
+		}
+
+		UndergroundBackgroundMode: {
+			Label: Underground Background
+			Tooltip: How underground biome backgrounds and cave depth atmosphere are drawn.
 		}
 
 		WeaponVfxMode: {
@@ -213,6 +218,40 @@ Configs: {
 		ElevatedClassicParallax: {
 			Label: Elevated Classic Parallax
 			Tooltip: ""
+		}
+
+		HorizonAnchoredLayers: {
+			Label: S1: Horizon-Anchored Biome Layers
+			Tooltip: Layered vanilla biome art anchored to the 3D horizon terrain, blending smoothly across biomes.
+		}
+
+		TerracedBiomeRidges: {
+			Label: S2: 3D Biome Ridges + Vanilla Canopy
+			Tooltip: 3D terraced foothills extending from the valley rim, backed by spatially blended vanilla biome art.
+		}
+	}
+
+	UndergroundBackgroundStyle: {
+		Tooltip: ""
+
+		Today: {
+			Label: Today (Flat Glass Backdrop)
+			Tooltip: Existing flat biome wallpaper on the outer depth planes.
+		}
+
+		ReliefRock: {
+			Label: U1: Sculpted Biome Relief Rock
+			Tooltip: Caves end in sculpted 3D faceted biome rock strata instead of a flat wallpaper.
+		}
+
+		BiomeHaze: {
+			Label: U2: Atmospheric Biome Haze
+			Tooltip: Biome-colored cave mist and spatial depth veils that blend across biome borders.
+		}
+
+		ParallaxLayers: {
+			Label: U3: Closer Layered Vanilla Cave Art
+			Tooltip: Three closer depth-separated parallax layers of vanilla underground biome art.
 		}
 	}
 

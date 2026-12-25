@@ -54,6 +54,9 @@ public class TerrariumConfig : ModConfig
     [DefaultValue(BackgroundStyle.CurvedHorizonMist)]
     public BackgroundStyle BackgroundMode { get; set; } = BackgroundStyle.CurvedHorizonMist;
 
+    [DefaultValue(UndergroundBackgroundStyle.Today)]
+    public UndergroundBackgroundStyle UndergroundBackgroundMode { get; set; } = UndergroundBackgroundStyle.Today;
+
     [DefaultValue(GrassStyle.Skin)]
     public GrassStyle GrassStyle { get; set; } = GrassStyle.Skin;
 

@@ -4,7 +4,18 @@ public enum BackgroundStyle
 {
     CloseDiorama = 0,
     CurvedHorizonMist = 1,
-    ElevatedClassicParallax = 2
+    ElevatedClassicParallax = 2,
+    HorizonAnchoredLayers = 3,
+    TerracedBiomeRidges = 4
+}
+
+// Underground biome backdrop style. Today keeps the flat picture on the outer glass.
+public enum UndergroundBackgroundStyle : byte
+{
+    Today = 0,
+    ReliefRock = 1,
+    BiomeHaze = 2,
+    ParallaxLayers = 3
 }
 
 public enum WeaponVfxStyle

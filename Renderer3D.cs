@@ -30,7 +30,7 @@ namespace Terrarium3D
         private const int ChunkWidth = 16;
         private const int ChunkHeight = 32;
         // Voxel grids carry one extra tile per side for face exposure and AO.
-        private const int GridWidth = ChunkWidth + 2;
+        internal const int GridWidth = ChunkWidth + 2;
         private const int GridHeight = ChunkHeight + 2;
         // Outdoor daylight goes this many tiles into blocks from open air. Its grid
         // carries that many extra tiles per side.
@@ -50,6 +50,7 @@ namespace Terrarium3D
         {
             Opaque, GrassTop, Models,           // BasicEffect
             BiomeBack, BiomeFront,              // BasicEffect, wrapped and two-sided
+            BiomeBlendBack, BiomeBlendFront,    // BasicEffect, alpha-blended biome transition overlay
             WallBack, WallFront, Prop, Trunk, TreeTop, // AlphaTestEffect
             Count
         }
@@ -167,6 +168,9 @@ namespace Terrarium3D
             public Task Task;
             public bool IsDistant;
             public Texture2D BiomeBg;
+            public UndergroundBackgroundStyle UndergroundBg;
+            public BiomeBackground3D.UndergroundSlice BiomeSlice;
+            public int SurfaceY;
 
             public Rectangle Core, Padded;
             public int Depth;
@@ -305,6 +309,10 @@ namespace Terrarium3D
         private Texture2D _glassTexture;
         internal readonly GrassTop3D GrassTops = new();
         internal Func<GrassStyle> WantedGrass = () => TerrariumConfig.Instance?.GrassStyle ?? GrassStyle.Skin;
+        internal Func<BackgroundStyle> WantedSurfaceBackground = () => TerrariumConfig.Instance?.BackgroundMode ?? BackgroundStyle.CurvedHorizonMist;
+        internal Func<UndergroundBackgroundStyle> WantedUndergroundBackground = () => TerrariumConfig.Instance?.UndergroundBackgroundMode ?? UndergroundBackgroundStyle.Today;
+        internal readonly BiomeBackground3D BiomeBackground = new();
+        private UndergroundBackgroundStyle _lastUndergroundBg = UndergroundBackgroundStyle.Today;
         private readonly HashSet<(Chunk Chunk, ushort Type, byte Paint)> _awaitingPaint = new();
         private Texture2D _biomeBg;
         private VertexPositionColorTexture[] _skyDomeVerts;
@@ -392,8 +400,18 @@ namespace Terrarium3D
                 // background; clear only depth so it stays behind the glass.
                 GetBiomeColors(out _, out Color fogColor, out _);
                 gd.Clear(ClearOptions.DepthBuffer, Color.Transparent, 1f, 0);
+                BackgroundStyle surfBgMode = WantedSurfaceBackground();
+                UndergroundBackgroundStyle ugBgMode = WantedUndergroundBackground();
                 if (!_underground)
+                {
+                    if (surfBgMode is BackgroundStyle.HorizonAnchoredLayers or BackgroundStyle.TerracedBiomeRidges)
+                        BiomeBackground.UpdateSurface((int)MathF.Floor(player.Position.X), depth);
                     DrawSkyDome(gd, eye, player.Position.X, diorama);
+                }
+                else if (ugBgMode != UndergroundBackgroundStyle.Today)
+                {
+                    BiomeBackground.UpdateUnderground((int)MathF.Floor(player.Position.X), (int)MathF.Floor(-player.Position.Y));
+                }
 
                 // Surface fog follows contiguous committed pages during streaming.
                 // Caves: black fog pushed out so torch light matters.
@@ -403,6 +421,8 @@ namespace Terrarium3D
                 float fogEnd = inHell ? 125f : (_underground ? 74f : Horizon.FogEnd);
                 float fogStart = inHell ? 52f : (_underground ? 38f : fogEnd * (550f / 850f));
                 Vector3 fogVec = (_underground && !inHell) ? Vector3.Zero : fogColor.ToVector3();
+                if (_underground)
+                    BiomeBackground.GetUndergroundFog(ugBgMode, eye, forward, inHell, ref fogStart, ref fogEnd, ref fogVec);
                 FirstPerson3D.LiquidFog(ref fogStart, ref fogEnd, ref fogVec, _underground);
 
                 _visibleChunks.Clear();
@@ -426,12 +446,33 @@ namespace Terrarium3D
                 {
                     Liquid3D.Prepare(player, diorama, false);
                     Horizon.Draw(gd, _effect, _whiteTexture, _frustum);
+                    if (surfBgMode == BackgroundStyle.TerracedBiomeRidges)
+                    {
+                        Color sky = Weather3D.ViewSky(Main.ColorOfTheSkies);
+                        BiomeBackground.DrawSurfaceRidges(gd, _effect, _whiteTexture,
+                            (int)MathF.Floor(player.Position.X), depth, SurfaceDaylight(), SkyHorizon(sky));
+                    }
                 }
                 DrawLayers(gd, _effect, Layer.Opaque, Layer.Models);
                 // Biome picture walls: wrapped UVs, visible from both sides.
                 gd.SamplerStates[0] = SamplerState.PointWrap;
                 gd.RasterizerState = RasterizerState.CullNone;
-                DrawLayers(gd, _effect, Layer.BiomeBack, Layer.BiomeFront, diorama ? Layer.BiomeFront : null);
+                if (ugBgMode != UndergroundBackgroundStyle.ParallaxLayers || !_underground)
+                {
+                    DrawLayers(gd, _effect, Layer.BiomeBack, Layer.BiomeFront, diorama ? Layer.BiomeFront : null);
+                    if (ugBgMode == UndergroundBackgroundStyle.ReliefRock)
+                    {
+                        gd.BlendState = BlendState.AlphaBlend;
+                        gd.DepthStencilState = DepthStencilState.DepthRead;
+                        DrawLayers(gd, _effect, Layer.BiomeBlendBack, Layer.BiomeBlendFront, diorama ? Layer.BiomeBlendFront : null);
+                        gd.BlendState = BlendState.Opaque;
+                        gd.DepthStencilState = DepthStencilState.Default;
+                    }
+                }
+                else
+                {
+                    BiomeBackground.DrawUndergroundParallax(gd, _effect, _propEffect, eye, depth, diorama);
+                }
                 gd.SamplerStates[0] = SamplerState.PointClamp;
                 gd.RasterizerState = RasterizerState.CullCounterClockwise;
                 _effect.Texture = _whiteTexture;
@@ -481,6 +522,8 @@ namespace Terrarium3D
                 if (_underground || inHell) Liquid3D.Prepare(player, diorama, _underground);
                 Liquid3D.DrawPrepared(gd, _effect.View, _effect.Projection, player, diorama, _underground, fogStart, fogEnd, fogVec);
                 Waterfall3D.Draw(gd, _effect.View, _effect.Projection, player.Position, _underground, fogStart, fogEnd, fogVec);
+                if (_underground && !inHell && ugBgMode == UndergroundBackgroundStyle.BiomeHaze)
+                    BiomeBackground.DrawUndergroundHaze(gd, _effect, eye, depth);
                 Weather3D.Draw(gd, _effect, eye, firstPerson ? eye : player.Position + Vector3.Up * 2f, _underground);
 
                 // Glass walls at z = 0 and z = Depth.
@@ -774,8 +817,9 @@ namespace Terrarium3D
         {
             Color sky = Weather3D.ViewSky(Main.ColorOfTheSkies);
             Color tint = new(Math.Max(34, (int)sky.R), Math.Max(34, (int)sky.G), Math.Max(48, (int)sky.B));
-            BackgroundStyle mode = TerrariumConfig.Instance?.BackgroundMode ?? BackgroundStyle.CloseDiorama;
-            bool curved = mode == BackgroundStyle.CurvedHorizonMist;
+            BackgroundStyle mode = WantedSurfaceBackground();
+            bool spatialSurface = mode is BackgroundStyle.HorizonAnchoredLayers or BackgroundStyle.TerracedBiomeRidges;
+            bool curved = mode == BackgroundStyle.CurvedHorizonMist || spatialSurface;
             bool classic = mode == BackgroundStyle.ElevatedClassicParallax;
             bool oneSide = curved || (diorama && !classic);
             Color haze = SkyHorizon(sky);
@@ -801,6 +845,12 @@ namespace Terrarium3D
                             (curved ? new Vector3(-MathF.Sin(x / 760f * MathF.Tau), 0, MathF.Cos(x / 760f * MathF.Tau)) : right)
                                 * (width / 2), Vector3.Up * (width * cloud.Height / cloud.Width / 2), tint);
                     }
+                }
+                if (spatialSurface)
+                {
+                    BiomeBackground.DrawSurfaceAnchoredLayers(gd, _effect, _whiteTexture, eye, playerX,
+                        World3D.Depth, tint, haze, withRidges: mode == BackgroundStyle.TerracedBiomeRidges);
+                    continue;
                 }
                 if (curved)
                 {
@@ -1002,6 +1052,7 @@ namespace Terrarium3D
         public void Dispose()
         {
             Horizon.Dispose();
+            BiomeBackground.Dispose();
             PlayerBillboard3D.Dispose();
             Waterfall3D.Dispose();
             foreach (var crack in _cracks) crack?.Dispose();
@@ -1033,6 +1084,7 @@ namespace Terrarium3D
                     VertexColorEnabled = true,
                     LightingEnabled = false,
                     TextureEnabled = true,
+                    FogColor = new Vector3(0.001f),
                     World = Matrix.Identity,
                 };
             }
@@ -1164,7 +1216,12 @@ namespace Terrarium3D
                 Array.Clear(_cells);
             }
             int px = view.Px, py = view.Py;
-            bool relit = view.Underground != _underground || view.BiomeBg != _biomeBg;
+            UndergroundBackgroundStyle ugBg = WantedUndergroundBackground();
+            bool ugBgChanged = ugBg != _lastUndergroundBg;
+            bool relit = view.Underground != _underground
+                || (ugBg == UndergroundBackgroundStyle.Today && view.BiomeBg != _biomeBg)
+                || ugBgChanged;
+            _lastUndergroundBg = ugBg;
             bool reshaped = depth != _lastDepth || World3D.RoomDepth != _lastRoomDepth;
             Color daylight = SurfaceDaylight();
             // Any channel: an eclipse or a Blood Moon changes the hue more than the red.
@@ -1824,6 +1881,12 @@ namespace Terrarium3D
             mesh.SealedTy = depth > 40 ? (int)Main.worldSurface + 4 : int.MaxValue;
             mesh.Daylight = SurfaceDaylight();
             mesh.GrassLook = GrassTops.Style;
+            mesh.UndergroundBg = _lastUndergroundBg;
+            mesh.SurfaceY = (int)Main.worldSurface;
+            if (mesh.UndergroundBg == UndergroundBackgroundStyle.ReliefRock && chunk.Core.Bottom > mesh.SurfaceY)
+                mesh.BiomeSlice = BiomeBackground.CaptureUndergroundSlice(chunk.Core, mesh.BiomeSlice);
+            else
+                mesh.BiomeSlice = null;
             if (!underground && chunk.Core.Top <= Main.worldSurface + SunReach)
                 ReadSunSteps(chunk.Core.X - SunReach, chunk.Core.Y - SunReach, SunWidth, SunHeight,
                     mesh.SunSteps, mesh.SunWater);
@@ -1874,7 +1937,8 @@ namespace Terrarium3D
 
             Tile t = Main.tile[tx, ty];
             bool overridden = _overrideColumns.Contains((tx, ty));
-            bool biome = biomeBg is { IsDisposed: false, Width: > 0, Height: > 0 } && ty >= (int)Main.worldSurface;
+            bool flatBiome = chunk.UndergroundBg is UndergroundBackgroundStyle.Today or UndergroundBackgroundStyle.BiomeHaze;
+            bool biome = flatBiome && biomeBg is { IsDisposed: false, Width: > 0, Height: > 0 } && ty >= (int)Main.worldSurface;
             chunk.HomeCell[tile] = t.HasTile ? t.TileType + 1 : 0;
             chunk.HomeFrameY[tile] = t.TileFrameY;
             chunk.Paint[tile] = t.HasTile && t.TileColor != 0 && GrassTop3D.IsGrass(t.TileType)
@@ -1894,11 +1958,12 @@ namespace Terrarium3D
                 UVRect biomeUv = new(
                     tx * 16f / biomeBg.Width, ty * 16f / biomeBg.Height,
                     (tx + 1) * 16f / biomeBg.Width, (ty + 1) * 16f / biomeBg.Height);
+                float biomeDim = chunk.UndergroundBg == UndergroundBackgroundStyle.BiomeHaze ? 0.24f : 0.48f;
                 // On the glass, behind every block: caves reach any depth.
                 float zBackBiome = depth + 0.03f;
                 if (!IsSolid(depth - 1))
                 {
-                    Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * 0.48f;
+                    Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * biomeDim;
                     shade = Warm(shade, tx, ty, zBackBiome);
                     shade.A = 255;
                     EmitQuad(chunk.Bucket(Layer.BiomeBack), new(tx, -ty - 1, zBackBiome), new(tx + 1, -ty - 1, zBackBiome),
@@ -1908,7 +1973,7 @@ namespace Terrarium3D
                 const float zFrontBiome = -0.03f;
                 if (!IsSolid(0))
                 {
-                    Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * 0.48f;
+                    Color shade = World3D.GetTileLight(tx, ty, underground ? 0.02f : 0.25f) * biomeDim;
                     shade = Warm(shade, tx, ty, zFrontBiome);
                     shade.A = 255;
                     EmitQuad(chunk.Bucket(Layer.BiomeFront), new(tx + 1, -ty - 1, zFrontBiome), new(tx, -ty - 1, zFrontBiome),
@@ -2227,6 +2292,8 @@ namespace Terrarium3D
                     }
                 }
             }
+            if (mesh.UndergroundBg == UndergroundBackgroundStyle.ReliefRock && mesh.BiomeSlice != null)
+                BiomeBackground3D.EmitReliefChunk(mesh, mesh.BiomeSlice, mesh.SurfaceY);
             mesh.Pack();
         }
 
@@ -2265,7 +2332,8 @@ namespace Terrarium3D
             {
                 case Layer.GrassTop: return GrassTops.Texture;
                 case Layer.Models: return _whiteTexture;
-                case Layer.BiomeBack or Layer.BiomeFront: return chunk.BiomeBg;
+                case Layer.BiomeBack or Layer.BiomeFront or Layer.BiomeBlendBack or Layer.BiomeBlendFront:
+                    return range.Texture ?? chunk.BiomeBg;
                 case Layer.WallBack or Layer.WallFront: return range.Texture;
                 case Layer.TreeTop: return range.Texture;
                 default: // painted grass brings its own sheet

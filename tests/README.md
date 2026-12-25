@@ -30,6 +30,7 @@ install: `-p:tML=<folder>\`.
 | mining-swell | a block hit by a pickaxe swells to 1.2 and back in 10 ticks, from a fifth broken on and only with the game's setting on; six closed faces with the pictures its chunk draws |
 | mesh-torches | a torch off the middle layer lights the blocks around it whether the mesh was built with the player beside it or far away |
 | mesh-backdrop | the cave background picture is only ever on the glass, never inside a cave |
+| biome-bg | background prototype defaults stay on today's look, surface and underground biome fields blend spatially across borders (inheriting biome rock in open cavern air), haze fog tints by biome without touching Today, and sculpted relief stays outside HomeZ ± 12 |
 | mesh-faces | every open block face near the crimson chasm is meshed exactly once at every depth (no holes in cave walls) |
 | mesh-bomb | a crater shows in the same frame, rebuilds only chunks around it, and ends equal to a fresh build |
 | mesh-stations | a crafting station off HomeZ is drawn over its whole footprint with the frames vanilla gives it; one without a record stays 1x1 |

@@ -852,6 +852,59 @@ public static class ToolChecks
             Checks.Assert(!SmartTools3D.FindTorchCell(eye, down, 7f, out var second)
                 || Math.Max(Math.Abs(second.X - lit.X), Math.Max(Math.Abs(second.Y - lit.Y), Math.Abs(second.Z - lit.Z))) > SmartTools3D.TorchSpacing,
                 $"a second torch crowds the first at {second}");
+
+            // Smart Cursor with a pickaxe: a tunnel the player fits through, and not a block more.
+            foreach (var (way, side, rows, what) in new[]
+            {
+                (new Vector3(1f, -0.2f, 0.1f), 0f, 3, "level"), (new Vector3(0.1f, 0.2f, -1f), 0f, 3, "level into the depth"),
+                (new Vector3(-1f, 0f, 0f), 0.3f, 6, "level, standing across two blocks"), (new Vector3(0.05f, -1f, 0.1f), 0f, 1, "straight down"),
+                (new Vector3(1f, -0.8f, 0f), 0f, 0, "down a slope"), (new Vector3(0.7f, 0.7f, 0.7f), 0f, 0, "up into a corner"),
+            })
+            {
+                const int X = 250, Y = FloorY + 40;
+                SyntheticWorld.Fill(X - 14, Y - 14, X + 14, Y + 14, TileID.Stone);
+                World3D.Reset();
+                for (int y = Y - 3; y < Y; y++)
+                    for (int z = off; z <= off + 1; z++)
+                        World3D.MineBlock(X, y, z);
+                var digger = new Player3D { Position = new Vector3(X + 0.5f, -Y, off + 0.5f + side), OnGround = true };
+                Vector3 look = Vector3.Normalize(way), start = digger.Position;
+                var dug = new HashSet<SmartTools3D.Point3>();
+                float before = 0f;
+                for (int i = 0; i < 200 && Vector3.Distance(start, digger.Position) < 6f; i++)
+                {
+                    Vector3 from = digger.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+                    if (SmartTools3D.FindDigCell(digger, from, look, 7f, out Raycast3D.HitResult block))
+                    {
+                        Checks.Assert(World3D.IsSolid(block.Tx, block.Ty, block.Z), $"{what}: the next block is air");
+                        Checks.Assert(block.Distance >= before - 2.8f, $"{what}: it jumps from {before} back to {block.Distance}");
+                        before = block.Distance;
+                        World3D.MineBlock(block.Tx, block.Ty, block.Z);
+                        dug.Add(new(block.Tx, block.Ty, block.Z));
+                    }
+                    if (i % 3 == 2) // follow the tunnel, as far as the body fits
+                    {
+                        float main = MathF.Max(MathF.Abs(look.X), MathF.Max(MathF.Abs(look.Y), MathF.Abs(look.Z)));
+                        Vector3 move = new(MathF.Abs(look.X) * 3f < main ? 0f : look.X, MathF.Abs(look.Y) * 3f < main ? 0f : look.Y, MathF.Abs(look.Z) * 3f < main ? 0f : look.Z);
+                        while (Vector3.Distance(start, digger.Position) < 6f && Fits(digger.Position + Vector3.Normalize(move) * 0.1f))
+                            digger.Position += Vector3.Normalize(move) * 0.1f;
+                    }
+                }
+                Checks.Assert(Vector3.Distance(start, digger.Position) >= 6f, $"{what}: the player got stuck after {Vector3.Distance(start, digger.Position)} blocks, {dug.Count} dug");
+                if (rows > 0)
+                    foreach (var slice in dug.GroupBy(c => way.X * way.X > 0.5f ? c.X : way.Z * way.Z > 0.5f ? c.Z : c.Y).SkipLast(7))
+                        Checks.Assert(slice.Count() == rows, $"{what}: {slice.Count()} blocks in a slice, not {rows}");
+            }
+
+            static bool Fits(Vector3 feet)
+            {
+                for (float x = -1f; x <= 1f; x++)
+                    for (float z = -1f; z <= 1f; z++)
+                        for (float y = 0.03f; y < Player3D.Height; y += 0.4f)
+                            if (World3D.IsSolid((int)MathF.Floor(feet.X + x * 0.32f), (int)MathF.Floor(-feet.Y - y), (int)MathF.Floor(feet.Z + z * 0.32f)))
+                                return false;
+                return true;
+            }
         }
         finally
         {

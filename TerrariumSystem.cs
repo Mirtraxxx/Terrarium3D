@@ -28,6 +28,7 @@ namespace Terrarium3D
         public static bool ThirdPersonMode => CurrentCameraMode == CameraMode.ThirdPersonBehind;
         public static Player3D Player { get; } = new Player3D();
         public static Raycast3D.HitResult? CurrentTarget { get; private set; }
+        private static Raycast3D.HitResult? _aimed; // what the crosshair is on, also when the Smart Cursor digs elsewhere
         private static NPC _enemyInView;
 
         private Renderer3D _renderer;
@@ -123,6 +124,15 @@ namespace Terrarium3D
                 };
             }
             _hooksActive = true;
+            // Vanilla's own Smart Cursor aims from the 2D mouse: its yellow square is drawn over the 3D view
+            // and it moves the hidden player's tile target.
+            On_SmartCursorHelper.SmartCursorLookup += (orig, player) =>
+            {
+                if (Active3D)
+                    Main.SmartCursorShowing = false;
+                else
+                    orig(player);
+            };
             On_Player.SmartSelectLookup += (orig, self) =>
             {
                 if (!ShouldSkipVanillaTiles() || self.whoAmI != Main.myPlayer || !TrySmartSelect(self))
@@ -644,13 +654,13 @@ namespace Terrarium3D
             // [F] Quick-torch: place a real torch at the targeted spot.
             if (keyboard.IsKeyDown(Keys.F) && _torchCooldown <= 0f)
             {
-                bool wet = CurrentTarget is { } spot && World3D.InBounds(spot.PlaceTx, spot.PlaceTy, spot.PlaceZ)
+                bool wet = _aimed is { } spot && World3D.InBounds(spot.PlaceTx, spot.PlaceTy, spot.PlaceZ)
                     && spot.PlaceZ == World3D.Home(spot.PlaceTx, spot.PlaceTy) && Main.tile[spot.PlaceTx, spot.PlaceTy].LiquidAmount > 0;
                 Item torch = SmartTools3D.FindTorch(local, wet);
 
-                if (torch != null && CurrentTarget.HasValue)
+                if (torch != null && _aimed.HasValue)
                 {
-                    Raycast3D.HitResult h = CurrentTarget.Value;
+                    Raycast3D.HitResult h = _aimed.Value;
                     if (Placing3D.Place(local, torch, h.PlaceTx, h.PlaceTy, h.PlaceZ))
                     {
                         PlayerBillboard3D.Use(torch, Vector3.Zero, 0.25f);
@@ -818,10 +828,11 @@ namespace Terrarium3D
             GetAimRay(out Vector3 eye, out Vector3 dir, out float reach, mouse.X, mouse.Y);
             if (!DioramaMode && !Mount3D.IsDrill)
                 reach = ToolReach(local, local.HeldItem, reach, placing: local.HeldItem?.createTile >= TileID.Dirt);
-            CurrentTarget = Raycast3D.Cast(eye, dir, reach, out Raycast3D.HitResult hit) ? hit : null;
+            _aimed = CurrentTarget = Raycast3D.Cast(eye, dir, reach, out Raycast3D.HitResult hit) ? hit : null;
             (_aimEye, _aimDir) = (eye, dir);
-            if (SandboxHooks.SmartCursorActive && !DioramaMode && local.HeldItem != null && local.HeldItem.pick > 0)
-                ApplySmartCursor(local, eye);
+            SmartTools3D.Tunnel.Clear();
+            if (SandboxHooks.SmartCursorActive && !DioramaMode && !Mount3D.IsDrill && local.HeldItem != null && local.HeldItem.pick > 0)
+                ApplySmartCursor(eye, dir, reach);
             RangedMagic3D.UpdateChanneling(dt, local, Player, eye, dir, mouse.LeftButton == ButtonState.Pressed && !Mount3D.BlocksItems);
             _enemyInView = FindEnemyInCone(eye, dir);
             // Refresh vanilla lighting for 3D torches/campfires on outer Z
@@ -924,9 +935,9 @@ namespace Terrarium3D
                     UpdateMiningProgress(local, orbHit, dir);
                 }
                 else if (local.HeldItem != null && local.HeldItem.pick > 0
-                    && (Crafting3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)
-                        || Chest3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)
-                        || Door3D.TryMine(eye, dir, CurrentTarget?.Distance ?? reach, SandboxHooks.InstantMine)))
+                    && (Crafting3D.TryMine(eye, dir, _aimed?.Distance ?? reach, SandboxHooks.InstantMine)
+                        || Chest3D.TryMine(eye, dir, _aimed?.Distance ?? reach, SandboxHooks.InstantMine)
+                        || Door3D.TryMine(eye, dir, _aimed?.Distance ?? reach, SandboxHooks.InstantMine)))
                 {
                     _mineCooldown = ToolCooldown(local, local.HeldItem, usePickSpeed: true);
                     PlayerBillboard3D.Use(local.HeldItem, dir, _mineCooldown);
@@ -1247,7 +1258,7 @@ namespace Terrarium3D
                 spriteBatch.DrawString(font, "+", center + new Vector2(-1f, 0f), Color.Black, 0f, plusOrigin, 1f, SpriteEffects.None, 0f);
                 spriteBatch.DrawString(font, "+", center + new Vector2(0f, 1f), Color.Black, 0f, plusOrigin, 1f, SpriteEffects.None, 0f);
                 spriteBatch.DrawString(font, "+", center + new Vector2(0f, -1f), Color.Black, 0f, plusOrigin, 1f, SpriteEffects.None, 0f);
-                spriteBatch.DrawString(font, "+", center, Color.White, 0f, plusOrigin, 1f, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(font, "+", center, SandboxHooks.SmartCursorActive ? SmartTools3D.Yellow : Color.White, 0f, plusOrigin, 1f, SpriteEffects.None, 0f);
             }
             if (Player.IsAirborneFlightActive && _backgroundPixel != null && !_backgroundPixel.IsDisposed)
             {
@@ -1272,7 +1283,7 @@ namespace Terrarium3D
                 Vector2 labelSize = font.MeasureString(label);
                 Vector2 labelPos = center + new Vector2(-labelSize.X * 0.5f, 18f);
                 spriteBatch.DrawString(font, label, labelPos + new Vector2(1f, 1f), Color.Black, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
-                spriteBatch.DrawString(font, label, labelPos, Color.White, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(font, label, labelPos, SmartTools3D.Tunnel.Count > 0 ? SmartTools3D.Yellow : Color.White, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
             }
 
             float fx = -MathF.Sin(Player.Yaw);
@@ -2086,57 +2097,11 @@ namespace Terrarium3D
                 && SmartTools3D.FindBuildCell(eye, dir, reach, Player, platform, out cell);
         }
 
-        // Smart Cursor 3D: pick the next solid block to dig based on pitch.
-        private void ApplySmartCursor(Player local, Vector3 eye)
+        // Vanilla's Smart Cursor for pickaxes: the next block of a tunnel the size of the player.
+        private void ApplySmartCursor(Vector3 eye, Vector3 dir, float reach)
         {
-            int feetTx = (int)MathF.Floor(Player.Position.X);
-            int feetTy = -(int)MathF.Floor(Player.Position.Y) - 1;
-            int feetZ = (int)MathF.Floor(Player.Position.Z);
-            float fwdX = -MathF.Sin(Player.Yaw);
-            float fwdZ = -MathF.Cos(Player.Yaw);
-            int stepX = MathF.Abs(fwdX) > 0.5f ? (fwdX > 0f ? 1 : -1) : 0;
-            int stepZ = MathF.Abs(fwdZ) > 0.5f ? (fwdZ > 0f ? 1 : -1) : 0;
-            if (Player.Pitch < -0.55f)
-            {
-                // Looking down: dig a straight shaft beneath/in front of feet.
-                for (int dy = 1; dy <= 2; dy++)
-                {
-                    if (World3D.IsSolid(feetTx, feetTy + dy, feetZ))
-                    {
-                        CurrentTarget = new Raycast3D.HitResult(feetTx, feetTy + dy, feetZ, 0, 1, 0,
-                            Vector3.Distance(eye, new Vector3(feetTx + .5f, -(feetTy + dy + .5f), feetZ + .5f)));
-                        return;
-                    }
-                }
-            }
-            else if (Player.Pitch > 0.45f)
-            {
-                // Looking up: dig clean upward stairs ahead & above.
-                for (int dy = 1; dy <= 2; dy++)
-                {
-                    if (World3D.IsSolid(feetTx + stepX, feetTy - dy, feetZ + stepZ))
-                    {
-                        CurrentTarget = new Raycast3D.HitResult(feetTx + stepX, feetTy - dy, feetZ + stepZ,
-                            -stepX, -1, -stepZ,
-                            Vector3.Distance(eye, new Vector3(feetTx + stepX + .5f, -(feetTy - dy + .5f), feetZ + stepZ + .5f)));
-                        return;
-                    }
-                }
-            }
-            else
-            {
-                // Looking level: next solid block in front, 3 tall (feet to head).
-                for (int dy = 0; dy <= 2; dy++)
-                {
-                    if (World3D.IsSolid(feetTx + stepX, feetTy - dy, feetZ + stepZ))
-                    {
-                        CurrentTarget = new Raycast3D.HitResult(feetTx + stepX, feetTy - dy, feetZ + stepZ,
-                            -stepX, 0, -stepZ,
-                            Vector3.Distance(eye, new Vector3(feetTx + stepX + .5f, -(feetTy - dy + .5f), feetZ + stepZ + .5f)));
-                        return;
-                    }
-                }
-            }
+            if (SmartTools3D.FindDigCell(Player, eye, dir, reach, out Raycast3D.HitResult next))
+                CurrentTarget = next;
         }
 
         // The nearest tree or cactus tile within the cone around the crosshair (cone: cosine of its half angle).

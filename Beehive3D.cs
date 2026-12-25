@@ -62,6 +62,7 @@ internal static class Beehive3D
     }
 
     private static volatile Index _index;
+    private static readonly object _building = new();
 
     public static void Reset() => _index = null;
 
@@ -74,10 +75,20 @@ internal static class Beehive3D
         Index idx = _index;
         int ver = Natural3D.Version;
         if (idx == null || idx.Version != ver || idx.Depth != depth)
-            idx = BuildIndex(depth);
+            idx = Built(depth);
         if ((uint)(tx - idx.MinX) >= (uint)idx.SpanX || (uint)(ty - idx.MinY) >= (uint)idx.SpanY)
             return null;
         return idx.Strips[tx >> StripShift];
+    }
+
+    // Every mesh thread asks at once in a new world: one builds, the rest wait for it.
+    private static Index Built(int depth)
+    {
+        lock (_building)
+        {
+            Index idx = _index;
+            return idx != null && idx.Version == Natural3D.Version && idx.Depth == depth ? idx : BuildIndex(depth);
+        }
     }
 
     private static Index BuildIndex(int depth)
@@ -144,7 +155,7 @@ internal static class Beehive3D
         int depth = World3D.Depth;
         Index idx = _index;
         if (idx == null || idx.Version != Natural3D.Version || idx.Depth != depth)
-            idx = BuildIndex(depth);
+            idx = Built(depth);
         return idx.All;
     }
 

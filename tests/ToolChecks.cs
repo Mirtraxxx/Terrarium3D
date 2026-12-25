@@ -135,6 +135,66 @@ public static class ToolChecks
         }
     }
 
+    // The right tool aims at and breaks every kind of object in the game: books, torches, rails, furniture.
+    public static void EveryObject()
+    {
+        Player p = SetupArena();
+        var sys = new TerrariumSystem();
+        MethodInfo updateMine = typeof(TerrariumSystem).GetMethod("UpdateMiningProgress", Any);
+        Item tool = MakePick(ItemID.PickaxeAxe, 250, 10);
+        tool.axe = 50;
+        tool.hammer = 100;
+        p.inventory[0] = tool;
+        p.selectedItem = 0;
+        Main.hardMode = true;
+        const int x = 180;
+        int tried = 0;
+        var missed = new List<string>();
+        for (ushort type = 0; type < TileID.Count; type++)
+        {
+            bool platform = TileID.Sets.Platforms[type];
+            if (Main.tileSolid[type] && !Main.tileSolidTop[type] || Main.tileCut[type] || World3D.IsTree(type)
+                || type is TileID.MysticSnakeRope or TileID.Cobweb)
+                continue;
+            tried++;
+            if (platform)
+                World3D.Reset(); // a dug platform stays dug when the test puts the next one there
+            var data = Terraria.ObjectData.TileObjectData.GetTileData(type, 0);
+            int width = data?.Width ?? 1, height = data?.Height ?? 1, top = FloorY - height;
+            World3D.EditTiles(new World3D.EditRegion(x, top, x + width - 1, FloorY - 1), () =>
+            {
+                for (int i = 0; i < width; i++)
+                    for (int j = 0; j < height; j++)
+                        SyntheticWorld.Set(x + i, top + j, type, i * 18, j * 18);
+                return true;
+            });
+            int layer = platform ? World3D.Home(x, top) : PropTarget3D.LayerOf(x, top);
+            var eye = new Vector3(x + 0.5f, -top - 0.1f, layer + 3f);
+            int swings = 0;
+            for (; swings < 12 && Main.tile[x, top].HasTile; swings++)
+            {
+                if (!PropTarget3D.TryFind(eye, -Vector3.UnitZ, 6f, tool, out Raycast3D.HitResult hit) || hit.Tx != x || hit.Ty != top)
+                    break;
+                updateMine.Invoke(sys, new object[] { p, hit, -Vector3.UnitZ });
+            }
+            if (Main.tile[x, top].HasTile)
+                missed.Add($"{TileID.Search.GetName(type)} ({(swings == 0 ? "not aimed at" : "does not break")})");
+            World3D.EditTiles(new World3D.EditRegion(x, top, x + width - 1, FloorY - 1), () =>
+            {
+                for (int i = 0; i < width; i++)
+                    for (int j = 0; j < height; j++)
+                        SyntheticWorld.Clear(x + i, top + j);
+                return true;
+            });
+        }
+        Main.hardMode = false;
+        Console.WriteLine($"  {tried} kinds of object, {missed.Count} missed");
+        Checks.Assert(missed.Count == 0, string.Join(", ", missed));
+        SyntheticWorld.Set(x, FloorY - 1, TileID.Books);
+        Checks.Assert(!PropTarget3D.TryFind(new Vector3(x + 0.5f, -FloorY + 0.5f, PropTarget3D.LayerOf(x, FloorY - 1) + 3f), -Vector3.UnitZ, 6f,
+            new Item { type = ItemID.CopperBroadsword, damage = 8 }, out _), "a sword mines books");
+    }
+
     // Item 1: Pickaxe power gates (vanilla + modded MinPick/MineResist),
     // pickSpeed/useTime cooldown, tileBoost reach, on HomeZ and off HomeZ.
     public static void Pickaxe()

@@ -161,6 +161,54 @@ public static class RampChecks
             }));
     }
 
+    // A dropped star lies still on sloped ground instead of jumping up and down.
+    public static void Items()
+    {
+        foreach (var shape in Enum.GetValues<GroundShape>())
+            With(shape, _ => DoorChecks.Run(check =>
+            {
+                foreach (int slope in new[] { 0, 1, 2, 5 })
+                {
+                    RangedChecks.Setup();
+                    for (int i = 0; i < 12; i++)
+                    {
+                        SyntheticWorld.Fill(150 + i, 150 - Math.Min(i + 1, 12 - i), 150 + i, 149, TileID.Stone);
+                        Tile top = Main.tile[150 + i, 150 - Math.Min(i + 1, 12 - i)];
+                        if (slope == 5) top.IsHalfBlock = true;
+                        else top.Slope = (SlopeType)slope;
+                    }
+                    World3D.Reset();
+                    for (int offset = 0; offset < 16; offset += 3)
+                        Star(shape, slope, offset, check);
+                }
+            }));
+    }
+
+    private static void Star(GroundShape shape, int slope, int offset, Action<bool, string> check)
+    {
+        Item3D.Reset();
+        Item star = Main.item[0] = new Item();
+        star.SetDefaults(ItemID.FallenStar);
+        star.active = true;
+        star.position = new Vector2(153 * 16 + offset, 140 * 16);
+        float low = float.MaxValue, high = float.MinValue;
+        int jumps = 0; float before = 0; string trace = "";
+        for (int t = 0; t < 400; t++)
+        {
+            star.UpdateItem(0);
+            Item3D.Update(1f / 60f, null);
+            float bottom = -star.Bottom.Y / 16f, y = bottom + Item3D.Settled(star);
+            if (t < 200) { before = y; continue; }
+            if (MathF.Abs(y - before) > 0.02f) jumps++;
+            before = y; low = MathF.Min(low, y); high = MathF.Max(high, y);
+            if (t < 206) trace += $" [{y:0.00} v{star.velocity.Y:0.000} b{bottom:0.000}]";
+        }
+        if (jumps > 0) Console.WriteLine($"  {shape} slope {slope} +{offset}: {jumps} jumps, {low:0.##}..{high:0.##}{trace}");
+        check(jumps == 0, $"{shape}: a star on slope {slope} jumped {jumps} times");
+        float floor = Ramps3D.FloorUnder(new Vector3(star.Center.X / 16f, before, Item3D.GetZ(star)), 0.02f, 0.02f);
+        check(!float.IsNaN(floor), $"{shape}: a star on slope {slope} +{offset} lies at {before}, off the 3D ground");
+    }
+
     // A hill of one-block steps, 12 up and 12 down.
     private static void Walked(GroundShape shape)
     {

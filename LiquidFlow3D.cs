@@ -65,6 +65,12 @@ public static class LiquidFlow3D
             }
             return 0;
         }
+        if (Beehive3D.TryQueryLiquid(x, y, z, out bool hasHoney, out int ht, out float hf))
+        {
+            if (!hasHoney) return 0;
+            type = (byte)ht;
+            return Math.Clamp((int)MathF.Round(hf * 255f), 0, 255);
+        }
         if (World3D.IsSolid(x, y, z)) return 0;
         Tile tile = Main.tile[x, y];
         if (tile.LiquidAmount > 0 && !Relief3D.Dry(x, y, z, World3D.Depth))

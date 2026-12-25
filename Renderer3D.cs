@@ -4634,8 +4634,7 @@ namespace Terrarium3D
                 Rectangle frame = ItemFrame(item.type, tex);
                 float scale = 0.85f / Math.Max(frame.Width, frame.Height);
                 float iz = Item3D.GetZ(item);
-                if (item.velocity.Y == 0f)
-                    iy += Ramps3D.Sink(ix, -item.Bottom.Y / 16f, iz);
+                iy += Item3D.Settled(item);
                 Color shade = SpriteLight((int)ix, (int)-iy, iz, PropFloor);
                 DrawSprite(gd, tex, frame, right, ix, iy, scale, shade, zPos: iz);
             }

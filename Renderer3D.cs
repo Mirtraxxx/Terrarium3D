@@ -3673,8 +3673,8 @@ namespace Terrarium3D
                 Projectile proj = Main.projectile[i];
                 if (proj == null || !proj.active || proj.type < ProjectileID.None || proj.type >= TextureAssets.Projectile.Length)
                     continue;
-                if (proj.aiStyle == ProjAIStyleID.Hook)
-                    continue; // Grapple3D draws hooks, at their own depth
+                if (proj.aiStyle == ProjAIStyleID.Hook || proj.alpha >= 255)
+                    continue; // Grapple3D draws hooks; alpha 255 are invisible hitboxes (e.g. explosion bursts)
 
                 float ix = proj.Center.X / 16f;
                 float iy = -proj.Center.Y / 16f;
@@ -3689,7 +3689,11 @@ namespace Terrarium3D
                     continue;
 
                 var asset = TextureAssets.Projectile[proj.type];
-                if (asset == null || !asset.IsLoaded || asset.Value == null)
+                if (asset == null)
+                    continue;
+                if (!asset.IsLoaded)
+                    try { Main.instance?.LoadProjectile(proj.type); } catch { }
+                if (!asset.IsLoaded || asset.Value == null || asset.Value.IsDisposed)
                     continue;
                 Texture2D tex = asset.Value;
 

@@ -2679,7 +2679,7 @@ public static class World3D
 
     // `edit` returns true when the target itself must be logged even if its
     // Main.tile cells did not change (overrides were written there).
-    private static void EditTiles(EditRegion target, Func<bool> edit)
+    internal static void EditTiles(EditRegion target, Func<bool> edit)
     {
         int x0 = Math.Max(0, target.MinTx - WatchSide), x1 = Math.Min(Main.maxTilesX - 1, target.MaxTx + WatchSide);
         int y0 = Math.Max(0, target.MinTy - WatchAbove), y1 = Math.Min(Main.maxTilesY - 1, target.MaxTy + WatchBelow);
@@ -2988,6 +2988,153 @@ public static class World3D
                     if (z == e.HomeZ && Main.tile[tx, ty].HasTile)
                         WorldGen.KillTile(tx, ty, noItem: false);
                     carvedZs.Add(z);
+                }
+                foreach (int czCarved in carvedZs)
+                    LiquidFlow3D.NotifyEdit(tx, ty, czCarved);
+                if (carved == before)
+                    continue;
+                try
+                {
+                    if (HasLiquidNeighbor(tx, ty))
+                        Liquid.AddWater(tx, ty);
+                }
+                catch
+                {
+                    // Liquid flow is best-effort; never break the carve.
+                }
+            }
+        }
+        foreach (var (item, stack) in drops)
+            Placing3D.Spawn(cx, cy, item, stack);
+        return carved;
+    }
+
+    // Carves a vanilla projectile explosion crater through World3D's edit path,
+    // respecting vanilla's protected tiles at every depth layer (and walls on HomeZ).
+    public static int CarveExplosion(int cx, int cy, int cz, float radius, Projectile source, bool wallSplode)
+    {
+        if (radius <= 0f)
+            return 0;
+        int r = (int)Math.Ceiling(radius);
+        int carved = 0;
+        var area = new EditRegion(cx - r, cy - r, cx + r, cy + r);
+        EditTiles(area, () => (carved = CarveExplosionColumns(cx, cy, cz, r, radius * radius, source, wallSplode)) > 0);
+        if (carved > 0)
+            Item3D.RecordDropHint(cx + 0.5f, -cy - 0.5f, cz + 0.5f);
+        return carved;
+    }
+
+    private static bool CanExplodeVoxel(int tx, int ty, int z, ushort tileType, int homeZ, Projectile source)
+    {
+        if (tileType < Main.tileDungeon.Length && Main.tileDungeon[tileType])
+            return false;
+        if (tileType < TileID.Sets.BasicChest.Length && TileID.Sets.BasicChest[tileType])
+            return false;
+        if (tileType < TileID.Sets.BasicDresser.Length && TileID.Sets.BasicDresser[tileType])
+            return false;
+        if (tileType is TileID.Containers or TileID.Containers2 or TileID.DemonAltar or TileID.Dressers
+            or TileID.Cobalt or TileID.Mythril or TileID.Adamantite or TileID.Chlorophyte
+            or TileID.Palladium or TileID.Orichalcum or TileID.Titanium or TileID.LihzahrdBrick
+            or TileID.LihzahrdAltar or TileID.DisplayDoll or TileID.HatRack or TileID.Obsidian
+            or TileID.ShadowOrbs or TileID.BlueDungeonBrick or TileID.GreenDungeonBrick or TileID.PinkDungeonBrick)
+            return false;
+        if (!Main.hardMode && tileType is TileID.Meteorite or TileID.Hellstone)
+            return false;
+        if (!Main.hardMode && tileType == TileID.Hellforge && ty >= Main.UnderworldLayer)
+            return false;
+        if (Main.getGoodWorld && tileType is TileID.Spikes or TileID.WoodenSpikes)
+            return false;
+        if (Crafting3D.TryFindAt(tx, ty, z, out _) || (ty > 0 && Crafting3D.TryFindAt(tx, ty - 1, z, out _)))
+            return false;
+        if (z == homeZ && Main.tile[tx, ty].HasTile)
+        {
+            if (ty - 1 >= 0 && Main.tile[tx, ty - 1].HasTile)
+            {
+                ushort above = Main.tile[tx, ty - 1].TileType;
+                if (above is TileID.Containers or TileID.Containers2
+                    || (above < TileID.Sets.BasicChest.Length && TileID.Sets.BasicChest[above])
+                    || (above < TileID.Sets.BasicDresser.Length && TileID.Sets.BasicDresser[above]))
+                    return false;
+            }
+            if (source != null)
+            {
+                try
+                {
+                    if (!source.CanExplodeTile(tx, ty))
+                        return false;
+                }
+                catch
+                {
+                    // Headless runs without loaded mod hooks still honor the vanilla checks above.
+                }
+            }
+        }
+        return true;
+    }
+
+    private static int CarveExplosionColumns(int cx, int cy, int cz, int r, float r2, Projectile source, bool wallSplode)
+    {
+        Env e = ReadEnv();
+        int carved = 0;
+        var drops = new Dictionary<int, int>();
+        bool touchHomeWalls = wallSplode && Math.Abs(cz - e.HomeZ) <= r;
+        for (int tx = cx - r; tx <= cx + r; tx++)
+        {
+            for (int ty = cy - r; ty <= cy + r; ty++)
+            {
+                int dx = tx - cx;
+                int dy = ty - cy;
+                if (dx * dx + dy * dy > r2 || tx < 1 || tx >= Main.maxTilesX - 1 || ty < 1 || ty >= Main.maxTilesY - 1)
+                    continue;
+
+                var column = new Column(tx, ty);
+                var carvedZs = new List<int>();
+                var entrance = DungeonEntrance3D.At(tx, ty, e.Depth);
+                int before = carved;
+                bool homeBlocked = false;
+                int zMax = Math.Min(e.Depth - 1, cz + r);
+                for (int z = Math.Max(0, cz - r); z <= zMax; z++)
+                {
+                    int dz = z - cz;
+                    if (dx * dx + dy * dy + dz * dz > r2)
+                        continue;
+                    long key = Key(tx, ty, z);
+                    bool placed = Overrides.TryGetValue(key, out ushort stored);
+                    ushort voxel = placed ? OverrideVoxel(stored)
+                        : entrance.Owned ? entrance.Voxel(z - e.HomeZ) : column.Voxel(e, z);
+                    if (voxel == 0)
+                        continue;
+                    if (!placed)
+                        voxel = (ushort)(Spread3D.Apply(tx, ty, z, e.HomeZ, (ushort)(voxel - 1)) + 1);
+                    ushort tileType = (ushort)(voxel - 1);
+                    if (!CanExplodeVoxel(tx, ty, z, tileType, e.HomeZ, source))
+                    {
+                        if (z == e.HomeZ)
+                            homeBlocked = true;
+                        continue;
+                    }
+                    carved++;
+                    bool vanillaDrops = z == e.HomeZ && Main.tile[tx, ty].HasTile;
+                    var (item, stack) = Placing3D.Take(tx, ty, z, vanillaDrops ? -1 : tileType);
+                    drops[item] = drops.GetValueOrDefault(item) + stack;
+                    SetOverride(key, 0);
+                    if (z == e.HomeZ && Main.tile[tx, ty].HasTile)
+                        WorldGen.KillTile(tx, ty, noItem: false);
+                    carvedZs.Add(z);
+                }
+                if (touchHomeWalls && !homeBlocked && Main.tile[tx, ty].WallType > 0)
+                {
+                    int dzHome = e.HomeZ - cz;
+                    if (dx * dx + dy * dy + dzHome * dzHome <= r2)
+                    {
+                        bool canWall = true;
+                        try { canWall = Terraria.ModLoader.WallLoader.CanExplode(tx, ty, Main.tile[tx, ty].WallType); } catch { }
+                        if (canWall)
+                        {
+                            WorldGen.KillWall(tx, ty);
+                            carved++;
+                        }
+                    }
                 }
                 foreach (int czCarved in carvedZs)
                     LiquidFlow3D.NotifyEdit(tx, ty, czCarved);

@@ -1005,7 +1005,7 @@ public static partial class Enemy3D
         return player.Position;
     }
 
-    private static bool InSight(Vector3 from, Vector3 to)
+    internal static bool InSight(Vector3 from, Vector3 to)
     {
         int steps = (int)(Vector3.Distance(from, to) / 0.4f) + 1;
         for (int i = 1; i < steps; i++)

@@ -115,24 +115,32 @@ namespace Terrarium3D
                 };
             }
             _hooksActive = true;
-            // Suppress vanilla 2D item use in 3D mode: PostUpdateEverything
-            // fires Melee3D / RangedMagic3D / LastPrism / mining from the
-            // player's actual 3D position, so a vanilla ItemCheck would
-            // duplicate it (e.g. a 2D bomb spawned at HomeZ).
+            // Suppress vanilla 2D item use only for items handled exclusively by custom 3D
+            // code (Last Prism, placeables, mining tools, bombs/grenades, Daedalus Stormbow,
+            // pure melee swings & Melee3D specials). Everything else runs vanilla ItemCheck
+            // in a vertical plane aimed along the 3D crosshair.
             On_Player.ItemCheck += (orig, self) =>
             {
-                if (ShouldSkipVanillaTiles())
+                if (ShouldSkipVanillaTiles() && self.whoAmI == Main.myPlayer)
                 {
+                    if (Mount3D.BlocksItems)
+                        return;
                     Item held = self.HeldItem;
                     if (held != null && !held.IsAir
                         && (held.type == ItemID.LastPrism
                             || held.createTile >= TileID.Dirt // Placing3D places and consumes it
-                            || held.type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb
-                            or ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite
-                            || held.CountsAsClass(DamageClass.Melee)
-                            || held.CountsAsClass(DamageClass.Ranged)
-                            || held.CountsAsClass(DamageClass.Magic)))
+                            || held.pick > 0 || held.axe > 0 || held.hammer > 0
+                            || RangedMagic3D.IsCustom3D(held)
+                            || Melee3D.HandlesExclusively(held)))
                         return;
+                    if (!IsUiOpen(self))
+                    {
+                        GetAimRay(self, out Vector3 eye, out Vector3 dir, out _);
+                        int spawned = Projectile3D.RunItemCheckIn3D(p => orig(p), self, eye, dir);
+                        if (spawned > 0 && held != null && !held.IsAir && !Melee3D.IsMeleeWeapon(held))
+                            PlayerBillboard3D.Use(held, dir, Math.Clamp(Math.Max(held.useAnimation, held.useTime) / 60f, 0.12f, 0.55f));
+                        return;
+                    }
                 }
                 orig(self);
             };
@@ -352,6 +360,42 @@ namespace Terrarium3D
                 // The drill digs exactly what the crosshair is on.
                 eye = Mount3D.CrosshairStart(camPos, dir);
                 reach = Mount3D.DrillReach;
+            }
+        }
+
+        internal static void GetAimRay(Player local, out Vector3 eye, out Vector3 dir, out float reach)
+        {
+            MouseState mouse = !IsUiOpen(local) && !Main.dedServ ? Mouse.GetState()
+                : new MouseState(Main.screenWidth / 2, Main.screenHeight / 2, 0, ButtonState.Released,
+                    ButtonState.Released, ButtonState.Released, ButtonState.Released, ButtonState.Released);
+            GetAimRay(mouse, out eye, out dir, out reach);
+        }
+
+        private static void GetAimRay(MouseState mouse, out Vector3 eye, out Vector3 dir, out float reach)
+        {
+            if (DioramaMode)
+            {
+                // Aim from the external diorama camera through the cursor.
+                GetDioramaCamera(Player, out eye, out Vector3 fwd);
+                Vector3 right = Vector3.Normalize(Vector3.Cross(fwd, Vector3.UnitY));
+                float kx = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenWidth * 0.5f);
+                float ky = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenHeight * 0.5f);
+                dir = Vector3.Normalize(
+                    fwd
+                    + right * ((mouse.X - Main.screenWidth * 0.5f) * kx)
+                    - Vector3.UnitY * ((mouse.Y - Main.screenHeight * 0.5f) * ky));
+                reach = 60f;
+            }
+            else if (ThirdPersonMode)
+                ThirdPersonAim(Player, out eye, out dir, out reach);
+            else
+            {
+                eye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+                dir = new Vector3(
+                    -MathF.Sin(Player.Yaw) * MathF.Cos(Player.Pitch),
+                    MathF.Sin(Player.Pitch),
+                    -MathF.Cos(Player.Yaw) * MathF.Cos(Player.Pitch));
+                reach = 7f;
             }
         }
 
@@ -744,33 +788,7 @@ namespace Terrarium3D
             WeaponVfx3D.Update(dt);
             MobilityVfx3D.Update(dt);
 
-            Vector3 eye;
-            Vector3 dir;
-            float reach;
-            if (DioramaMode)
-            {
-                // Aim from the external diorama camera through the cursor.
-                GetDioramaCamera(Player, out eye, out Vector3 fwd);
-                Vector3 right = Vector3.Normalize(Vector3.Cross(fwd, Vector3.UnitY));
-                float kx = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenWidth * 0.5f);
-                float ky = MathF.Tan(MathHelper.ToRadians(28f)) / Math.Max(1f, Main.screenHeight * 0.5f);
-                dir = Vector3.Normalize(
-                    fwd
-                    + right * ((mouse.X - Main.screenWidth * 0.5f) * kx)
-                    - Vector3.UnitY * ((mouse.Y - Main.screenHeight * 0.5f) * ky));
-                reach = 60f;
-            }
-            else if (ThirdPersonMode)
-                ThirdPersonAim(Player, out eye, out dir, out reach);
-            else
-            {
-                eye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
-                dir = new Vector3(
-                    -MathF.Sin(Player.Yaw) * MathF.Cos(Player.Pitch),
-                    MathF.Sin(Player.Pitch),
-                    -MathF.Cos(Player.Yaw) * MathF.Cos(Player.Pitch));
-                reach = 7f;
-            }
+            GetAimRay(mouse, out Vector3 eye, out Vector3 dir, out float reach);
             CurrentTarget = Raycast3D.Cast(eye, dir, reach, out Raycast3D.HitResult hit) ? hit : null;
             if (SandboxHooks.SmartCursorActive && !DioramaMode && local.HeldItem != null && local.HeldItem.pick > 0)
                 ApplySmartCursor(local, eye);
@@ -832,7 +850,8 @@ namespace Terrarium3D
                     PlayerBillboard3D.Use(local.HeldItem, meleeDir, meleeCooldown);
                     _mineCooldown = meleeCooldown;
                 }
-                else if (RangedMagic3D.TryUse(local, Player, meleeOrigin, meleeDir, out float rangedCooldown))
+                else if (RangedMagic3D.IsCustom3D(local.HeldItem)
+                    && RangedMagic3D.TryUse(local, Player, meleeOrigin, meleeDir, out float rangedCooldown))
                 {
                     PlayerBillboard3D.Use(local.HeldItem, meleeDir, rangedCooldown);
                     _mineCooldown = rangedCooldown;

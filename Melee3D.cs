@@ -80,6 +80,9 @@ public static class Melee3D
                 or ItemID.BloodButcherer or ItemID.Muramasa: return Kind.Slash;
             case ItemID.TerraBlade: return Kind.Slash;
         }
+        // Projectile-only melee weapons (other boomerangs, spears, flails, yoyos, thrown/held)
+        // run through vanilla ItemCheck in 3D instead of faking a sword slash.
+        if (item.noMelee && item.shoot > ProjectileID.None) return Kind.None;
         return item.useStyle switch
         {
             ItemUseStyleID.Rapier => Kind.Jab,
@@ -88,7 +91,25 @@ public static class Melee3D
         };
     }
 
+    private static bool IsKeptSpecial(int type) => type is ItemID.WoodenBoomerang or ItemID.EnchantedBoomerang
+        or ItemID.IceBoomerang or ItemID.Flamarang or ItemID.ThornChakram
+        or ItemID.Mace or ItemID.FlamingMace or ItemID.BallOHurt or ItemID.TheMeatball
+        or ItemID.Sunfury or ItemID.BlueMoon
+        or ItemID.Spear or ItemID.Trident or ItemID.DarkLance or ItemID.TheRottedFork
+        or ItemID.Gladius or ItemID.Ruler
+        or ItemID.Starfury or ItemID.EnchantedSword or ItemID.IceBlade or ItemID.BladeofGrass
+        or ItemID.NightsEdge or ItemID.TerraBlade;
+
     public static bool IsMeleeWeapon(Item item) => Profile(item) != Kind.None;
+
+    // True when Melee3D handles the entire attack (so vanilla ItemCheck is suppressed).
+    // Swords with projectiles not in IsKeptSpecial return false so Melee3D swings the blade
+    // while vanilla ItemCheck fires the real projectile in 3D.
+    public static bool HandlesExclusively(Item item)
+    {
+        if (Profile(item) == Kind.None) return false;
+        return item.shoot <= ProjectileID.None || item.pick > 0 || item.axe > 0 || item.hammer > 0 || IsKeptSpecial(item.type);
+    }
 
     private static Color Palette(int type) => type switch
     {

@@ -16,7 +16,6 @@ public static class Checks
     public static readonly (string Name, Action Run)[] All =
     {
         ("match", Match),
-        ("weapon-inventory", WeaponChecks.Inventory),
         ("prop-spread", PropAndTerrainChecks.PropSpread),
         ("prop-multi", PropAndTerrainChecks.PropMulti),
         ("stalagmite", PropAndTerrainChecks.Stalagmite),
@@ -120,6 +119,10 @@ public static class Checks
         ("depth-spread", DepthSpreadChecks.Run),
         ("mod-windows", WindowChecks.CheatSheet),
         ("projectile-depth", ProjectileChecks.Run),
+        ("weapon-inventory", WeaponChecks.Inventory),
+        ("rocket-launcher", WeaponChecks.RocketLauncher),
+        ("weapon-no-waste", WeaponChecks.NoWasteAndHoming),
+        ("weapon-classes", WeaponChecks.WeaponClasses),
         ("ranged-mobs", RangedChecks.Run),
         ("shot-homing", RangedChecks.ShotHoming),
         ("shot-following", RangedChecks.ShotFollowing),

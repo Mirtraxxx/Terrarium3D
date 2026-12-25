@@ -150,6 +150,13 @@ public static class RangedMagic3D
         if (i >= 0) Pool[i].Radius = size;
     }
 
+    internal static void SpawnExplosionBurst(Vector3 pos, float blast)
+    {
+        SpawnBurst(pos, new Color(255, 140, 40), blast, .45f);
+        SpawnBurst(pos, new Color(255, 220, 100), blast * .65f, .35f);
+        SpawnBurst(pos, new Color(200, 180, 160), blast * .85f, .6f);
+    }
+
     private static void Damage(Player local, Proj3D p, NPC n, Vector3 point)
     {
         int sign = n.Center.X >= local.Center.X ? 1 : -1;
@@ -226,6 +233,9 @@ public static class RangedMagic3D
     private static bool IsExplosiveTileBreaker(int type) => type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb
         or ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite;
 
+    public static bool IsCustom3D(Item item) => item != null && !item.IsAir
+        && (IsExplosiveTileBreaker(item.type) || IsGrenadeType(item.type) || item.type == ItemID.DaedalusStormbow);
+
     private static float FireCooldown(Item item) => Math.Clamp(item.useAnimation / 60f, .12f, .55f);
 
     public static bool TryUse(Player local, Player3D player, Vector3 eye, Vector3 aimDir, out float cooldown)
@@ -233,13 +243,13 @@ public static class RangedMagic3D
         cooldown = 0f;
         if (local == null || local.dead || player == null) return false;
         Item item = local.HeldItem;
-        bool isExplosive = item != null && item.type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb
-            or ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite;
-        bool isDynamite = item != null && item.type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite;
-        if (item == null || item.IsAir || (!isExplosive && item.damage <= 0)) return false;
+        if (item == null || item.IsAir) return false;
         if (item.pick > 0 || item.axe > 0 || item.hammer > 0) return false;
-        if (item.CountsAsClass(DamageClass.Melee) || item.CountsAsClass(DamageClass.Summon)) return false;
         if (item.type == ItemID.LastPrism) return false; // channeled in UpdateChanneling
+
+        bool isExplosive = IsExplosiveTileBreaker(item.type);
+        bool isDynamite = item.type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite;
+        if (!isExplosive && item.damage <= 0 && item.shoot <= 0) return false;
 
         Vector3 aim = Unit(aimDir, Facing(player));
         Vector3 origin = player.Position + Vector3.Up * 1.48f + aim * .5f;
@@ -247,18 +257,15 @@ public static class RangedMagic3D
         int crit = local.GetWeaponCrit(item);
         float knock = item.knockBack;
 
-        if (item.type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb
-            or ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite)
+        if (isExplosive)
         {
             if (item.stack <= 0) return false;
             cooldown = Math.Clamp(item.useAnimation / 60f, .12f, .4f);
             SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
             bool sticky = item.type is ItemID.StickyBomb or ItemID.StickyDynamite;
-            Color bombTint = item.type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite
-                ? new Color(255, 180, 60) : new Color(200, 180, 120);
-            float speed = item.type is ItemID.BouncyBomb ? 18f
-                : item.type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite ? 13.5f : 16f;
-            float life = item.type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite ? 4.5f : 3.5f;
+            Color bombTint = isDynamite ? new Color(255, 180, 60) : new Color(200, 180, 120);
+            float speed = item.type is ItemID.BouncyBomb ? 18f : isDynamite ? 13.5f : 16f;
+            float life = isDynamite ? 4.5f : 3.5f;
             Vector3 vel = aim * speed + (aim.Y > -0.5f ? Vector3.Up * 2.5f : Vector3.Zero);
             // Bounces == 0 marks sticky (stops on first solid); otherwise bounces.
             Spawn(Kind.Grenade, item.type, origin, vel, life,
@@ -267,180 +274,79 @@ public static class RangedMagic3D
             if (item.stack <= 0) item.TurnToAir();
             return true;
         }
-        if (item.CountsAsClass(DamageClass.Magic))
-        {
-            if (!local.CheckMana(item, pay: true))
-            {
-                cooldown = .18f;
-                return true;
-            }
-            cooldown = FireCooldown(item);
-            SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
-            if (item.type == ItemID.WandofSparking)
-            {
-                Spawn(Kind.Spark, item.type, origin, aim * 20f, 1.5f, damage, crit, knock,
-                    new Color(255, 160, 40), 14f, .55f, 0, 0, BuffID.OnFire);
-            }
-            else if (item.type == ItemID.WandofFrosting)
-            {
-                Spawn(Kind.Spark, item.type, origin, aim * 20f, 1.5f, damage, crit, knock,
-                    new Color(120, 220, 255), 8f, .55f, 0, 0, BuffID.Frostburn);
-            }
-            else if (item.type == ItemID.WaterBolt)
-            {
-                Spawn(Kind.Bolt, item.type, origin, aim * Math.Clamp(item.shootSpeed * 2.4f, 26f, 46f), 1.6f,
-                    damage, crit, knock, MagicTint(item.type), 0f, .45f, 0, 4, 0);
-            }
-            else
-            {
-                int pierce = item.type is ItemID.EmeraldStaff or ItemID.RubyStaff or ItemID.DiamondStaff ? 1 : 0;
-                float gravity = item.type is ItemID.DemonScythe or ItemID.Vilethorn or ItemID.BookofSkulls ? 8f : 0f;
-                int buff = item.type == ItemID.Vilethorn ? BuffID.Poisoned : 0;
-                Spawn(Kind.Bolt, item.type, origin, aim * Math.Clamp(item.shootSpeed * 2.4f, 26f, 46f), 1.6f,
-                    damage, crit, knock, MagicTint(item.type), gravity, .45f, pierce, 0, buff);
-            }
-            return true;
-        }
 
-        if (item.CountsAsClass(DamageClass.Ranged) && item.useAmmo > 0)
-        {
-            Item ammo = null;
-            for (int slot = 54; slot <= 57 && slot < local.inventory.Length; slot++)
-            {
-                var candidate = local.inventory[slot];
-                if (candidate != null && !candidate.IsAir && candidate.stack > 0 && candidate.ammo == item.useAmmo)
-                { ammo = candidate; break; }
-            }
-            if (ammo == null)
-            {
-                for (int slot = 0; slot <= 49 && slot < local.inventory.Length; slot++)
-                {
-                    var candidate = local.inventory[slot];
-                    if (candidate != null && !candidate.IsAir && candidate.stack > 0 && candidate.ammo == item.useAmmo)
-                    { ammo = candidate; break; }
-                }
-            }
-            if (ammo == null) { cooldown = .2f; return true; }
-            if (item.type == ItemID.DaedalusStormbow)
-            {
-                // Only arrow ammo counts; find one even if it isn't the bow's default ammo.
-                Item arrow = null;
-                for (int slot = 54; slot <= 57 && slot < local.inventory.Length && arrow == null; slot++)
-                {
-                    var c = local.inventory[slot];
-                    if (c != null && !c.IsAir && c.stack > 0 && IsArrowType(c.type)) arrow = c;
-                }
-                if (arrow == null)
-                {
-                    for (int slot = 0; slot <= 49 && slot < local.inventory.Length && arrow == null; slot++)
-                    {
-                        var c = local.inventory[slot];
-                        if (c != null && !c.IsAir && c.stack > 0 && IsArrowType(c.type)) arrow = c;
-                    }
-                }
-                if (arrow == null) { cooldown = .2f; return true; }
-                Vector3 targetPos = eye + aim * 18f;
-                for (float d = 1f; d <= 38f; d += .5f)
-                {
-                    if (Solid(eye + aim * d)) { targetPos = eye + aim * d; break; }
-                }
-                Vector3 skyOrigin = targetPos + new Vector3(0f, 22f, 0f);
-                Color arrowTint = arrow.type switch
-                {
-                    ItemID.FlamingArrow => new Color(255, 140, 40),
-                    ItemID.FrostburnArrow => new Color(120, 220, 255),
-                    ItemID.JestersArrow => new Color(255, 255, 220),
-                    ItemID.HolyArrow => new Color(255, 255, 230),
-                    _ => new Color(230, 220, 190)
-                };
-                int arrowBuff = arrow.type switch
-                {
-                    ItemID.FlamingArrow => BuffID.OnFire,
-                    ItemID.FrostburnArrow => BuffID.Frostburn,
-                    _ => 0
-                };
-                cooldown = FireCooldown(item);
-                SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
-                for (int i = 0; i < 4; i++)
-                {
-                    Vector3 spread = new Vector3((i - 1.5f) * .7f, 0f, ((i % 2) * 2 - 1) * .7f);
-                    Vector3 start = targetPos + new Vector3(spread.X, 22f, spread.Z);
-                    Vector3 dir = Unit(targetPos - start, Vector3.Down);
-                    float travel = (targetPos - start).Length();
-                    Spawn(Kind.Arrow, arrow.type, start, dir * 38f, Math.Max(.1f, travel / 38f),
-                        damage + arrow.damage, crit, knock, arrowTint, 0f, .5f, 0, 0, arrowBuff);
-                }
-                WeaponVfx3D.SpawnDaedalusVolley(skyOrigin, targetPos, Unit(targetPos - skyOrigin, Vector3.Down), arrow.type);
-                arrow.stack--;
-                if (arrow.stack <= 0) arrow.TurnToAir();
-                return true;
-            }
-
-            bool isArrow = IsArrowType(ammo.type);
-            float speed = Math.Clamp(item.shootSpeed * 2.4f, 22f, 46f);
-            Color tint = ammo.type switch
-            {
-                ItemID.FlamingArrow => new Color(255, 140, 40),
-                ItemID.FrostburnArrow => new Color(120, 220, 255),
-                ItemID.JestersArrow => new Color(255, 255, 220),
-                _ => isArrow ? new Color(230, 220, 190) : new Color(255, 230, 160)
-            };
-            int buff = ammo.type switch
-            {
-                ItemID.FlamingArrow => BuffID.OnFire,
-                ItemID.FrostburnArrow => BuffID.Frostburn,
-                _ => 0
-            };
-            float gravity = ammo.type == ItemID.JestersArrow ? 0f : (isArrow ? 16f : 0f);
-            int pierce = ammo.type == ItemID.JestersArrow ? 2 : 0;
-            if (ammo.consumable && !Main.rand.NextBool(5))
-            {
-                ammo.stack--;
-                if (ammo.stack <= 0) ammo.TurnToAir();
-            }
-            cooldown = FireCooldown(item);
-            SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
-            Spawn(isArrow ? Kind.Arrow : Kind.Bullet, ammo.type, origin, aim * speed, 1.8f,
-                damage + ammo.damage, crit, knock, tint, gravity, isArrow ? .5f : .4f, pierce, 0, buff);
-            return true;
-        }
-
-        if (item.consumable && item.shoot != ProjectileID.None)
+        if (IsGrenadeType(item.type))
         {
             if (item.stack <= 0) return false;
             cooldown = Math.Clamp(item.useAnimation / 60f, .12f, .4f);
             SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
-            Color tint = item.type switch
-            {
-                ItemID.Grenade or ItemID.BouncyGrenade or ItemID.StickyGrenade => new Color(200, 180, 120),
-                ItemID.MolotovCocktail => new Color(255, 140, 40),
-                ItemID.PoisonedKnife => new Color(120, 220, 90),
-                ItemID.Shuriken => new Color(220, 230, 255),
-                _ => new Color(210, 210, 210)
-            };
-            int buff = item.type switch
-            {
-                ItemID.MolotovCocktail => BuffID.OnFire,
-                ItemID.PoisonedKnife => BuffID.Poisoned,
-                _ => 0
-            };
-            if (IsGrenadeType(item.type))
-            {
-                Vector3 vel = aim * 20f + (aim.Y > -0.5f ? Vector3.Up * 2.5f : Vector3.Zero);
-                Spawn(Kind.Grenade, item.type, origin, vel, 3.0f,
-                    damage, crit, knock, tint, 20f, .6f, 0, item.type == ItemID.StickyGrenade ? 0 : 1, 0);
-            }
-            else
-            {
-                Spawn(Kind.Throw, item.type, origin, aim * Math.Clamp(item.shootSpeed * 2.4f, 18f, 36f), 1.6f,
-                    damage, crit, knock, tint, 16f, .45f, 0, 0, buff);
-            }
+            Vector3 vel = aim * 20f + (aim.Y > -0.5f ? Vector3.Up * 2.5f : Vector3.Zero);
+            Spawn(Kind.Grenade, item.type, origin, vel, 3.0f,
+                damage, crit, knock, new Color(200, 180, 120), 20f, .6f, 0, item.type == ItemID.StickyGrenade ? 0 : 1, 0);
             item.stack--;
             if (item.stack <= 0) item.TurnToAir();
             return true;
         }
 
-        return false;
+        if (item.type == ItemID.DaedalusStormbow)
+        {
+            Item arrow = null;
+            for (int slot = 54; slot <= 57 && slot < local.inventory.Length && arrow == null; slot++)
+            {
+                var c = local.inventory[slot];
+                if (c != null && !c.IsAir && c.stack > 0 && c.ammo == AmmoID.Arrow) arrow = c;
+            }
+            if (arrow == null)
+            {
+                for (int slot = 0; slot <= 49 && slot < local.inventory.Length && arrow == null; slot++)
+                {
+                    var c = local.inventory[slot];
+                    if (c != null && !c.IsAir && c.stack > 0 && c.ammo == AmmoID.Arrow) arrow = c;
+                }
+            }
+            if (arrow == null) { cooldown = .2f; return true; }
+            Vector3 targetPos = eye + aim * 18f;
+            for (float d = 1f; d <= 38f; d += .5f)
+            {
+                if (Solid(eye + aim * d)) { targetPos = eye + aim * d; break; }
+            }
+            Vector3 skyOrigin = targetPos + new Vector3(0f, 22f, 0f);
+            Color arrowTint = arrow.type switch
+            {
+                ItemID.FlamingArrow => new Color(255, 140, 40),
+                ItemID.FrostburnArrow => new Color(120, 220, 255),
+                ItemID.JestersArrow => new Color(255, 255, 220),
+                ItemID.HolyArrow => new Color(255, 255, 230),
+                _ => new Color(230, 220, 190)
+            };
+            int arrowBuff = arrow.type switch
+            {
+                ItemID.FlamingArrow => BuffID.OnFire,
+                ItemID.FrostburnArrow => BuffID.Frostburn,
+                _ => 0
+            };
+            cooldown = FireCooldown(item);
+            SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
+            for (int i = 0; i < 4; i++)
+            {
+                Vector3 spread = new Vector3((i - 1.5f) * .7f, 0f, ((i % 2) * 2 - 1) * .7f);
+                Vector3 start = targetPos + new Vector3(spread.X, 22f, spread.Z);
+                Vector3 dir = Unit(targetPos - start, Vector3.Down);
+                float travel = (targetPos - start).Length();
+                Spawn(Kind.Arrow, arrow.type, start, dir * 38f, Math.Max(.1f, travel / 38f),
+                    damage + arrow.damage, crit, knock, arrowTint, 0f, .5f, 0, 0, arrowBuff);
+            }
+            WeaponVfx3D.SpawnDaedalusVolley(skyOrigin, targetPos, Unit(targetPos - skyOrigin, Vector3.Down), arrow.type);
+            if (arrow.consumable)
+            {
+                arrow.stack--;
+                if (arrow.stack <= 0) arrow.TurnToAir();
+            }
+            return true;
+        }
+
+        if (Melee3D.HandlesExclusively(item)) return false;
+        return Projectile3D.TryUseVanilla(local, player, eye, aim, out cooldown);
     }
 
     public static void UpdateChanneling(float dt, Player local, Player3D player, Vector3 eye, Vector3 aimDir, bool leftHeld)
@@ -668,6 +574,7 @@ public static class RangedMagic3D
                 }
             }
         }
+        Projectile3D.TickTestShots();
     }
 
     private static void Triangle(Vector3 a, Vector3 b, Vector3 c, Color ca, Color cb, Color cc)

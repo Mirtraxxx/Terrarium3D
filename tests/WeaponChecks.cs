@@ -3,47 +3,110 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Microsoft.Xna.Framework;
+using MonoMod.RuntimeDetour;
 using Terraria;
+using Terraria.Achievements;
+using Terraria.GameContent.Achievements;
+using Terraria.GameContent.Drawing;
 using Terraria.ID;
+using Terraria.ModLoader;
 
 namespace Terrarium3D.Tests;
 
 public static class WeaponChecks
 {
     private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+    private const int FloorY = 150;
+    private static bool _weaponInit;
+    private static Hook _achEvent, _achGet, _lightColor, _convert, _particles;
 
     private static Player Setup()
     {
         Player player = ProjectileChecks.Setup();
-        foreach (string loader in new[] { "ItemLoader", "ProjectileLoader", "PrefixLoader", "NPCLoader", "EquipLoader", "PlayerLoader", "BuffLoader", "TileLoader", "WallLoader" })
-        foreach (FieldInfo field in typeof(Main).Assembly.GetType("Terraria.ModLoader." + loader).GetFields(Any))
-            if (field.IsStatic && field.Name.StartsWith("Hook") && field.FieldType.IsArray && field.GetValue(null) == null)
-                field.SetValue(null, Array.CreateInstance(field.FieldType.GetElementType(), 0));
-        var view = (Terraria.Graphics.SpriteViewMatrix)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Terraria.Graphics.SpriteViewMatrix));
-        typeof(Terraria.Graphics.SpriteViewMatrix).GetField("_zoom", Any).SetValue(view, Vector2.One);
-        Main.GameViewMatrix = view;
+        for (int i = 1; i < Main.player.Length; i++)
+            Main.player[i] ??= new Player { whoAmI = i };
+        if (!_weaponInit)
+        {
+            _weaponInit = true;
+            Projectile.InitializeStaticThings();
+            var achMgr = new AchievementManager();
+            _achEvent = new Hook(typeof(AchievementsHelper).GetMethod("HandleSpecialEvent", Any),
+                new Action<Action<Player, int>, Player, int>((_, _, _) => { }));
+            _achGet = new Hook(typeof(Main).GetProperty("Achievements", Any).GetGetMethod(true),
+                new Func<Func<AchievementManager>, AchievementManager>(_ => achMgr));
+            _lightColor = new Hook(typeof(Lighting).GetMethod("GetColor", new[] { typeof(int), typeof(int) }),
+                new Func<Func<int, int, Color>, int, int, Color>((_, _, _) => Color.White));
+            _convert = new Hook(typeof(TileLoader).GetMethod("Convert", Any),
+                new Func<Func<int, int, int, bool>, int, int, int, bool>((_, _, _, _) => false));
+            _particles = new Hook(typeof(ParticleOrchestrator).GetMethod("SpawnParticlesDirect", Any),
+                new Action<Action<ParticleOrchestraType, ParticleOrchestraSettings>, ParticleOrchestraType, ParticleOrchestraSettings>((_, _, _) => { }));
+        }
         Main.screenWidth = 1920;
         Main.screenHeight = 1080;
         return player;
     }
 
+    private static Dictionary<int, int> BuildAmmoTable()
+    {
+        var ammoFor = new Dictionary<int, int>();
+        var probe = new Item();
+        foreach (int id in new[] { (int)ItemID.WoodenArrow, ItemID.MusketBall, ItemID.RocketI, ItemID.Gel, ItemID.PoisonDart, ItemID.GreenSolution, ItemID.Stake, ItemID.FallenStar, ItemID.SandBlock, ItemID.Snowball, ItemID.Flare, ItemID.Nail, ItemID.CandyCorn, ItemID.ExplosiveJackOLantern, ItemID.StyngerBolt, ItemID.CopperCoin }
+            .Concat(Enumerable.Range(1, ItemID.Count - 1)))
+        {
+            probe.SetDefaults(id);
+            if (probe.ammo > 0 && !ammoFor.ContainsKey(probe.ammo))
+                ammoFor[probe.ammo] = id;
+        }
+        return ammoFor;
+    }
+
+    private static void ResetPlayerWorld(out Player player, Item item, Dictionary<int, int> ammoFor, out Item ammo, out Vector3 eye, out Vector3 aim)
+    {
+        player = Setup();
+        Vector3 feet = new(160.5f, -FloorY, World3D.HomeZ + 20.5f);
+        TerrariumSystem.Player.Position = feet;
+        TerrariumSystem.Player.Yaw = 0f; // looks straight along -Z
+        TerrariumSystem.Player.Pitch = 0f;
+        TerrariumSystem.Player.SyncToTerraria(player);
+        Main.screenPosition = player.Center - new Vector2(960, 540);
+        Main.mouseX = 1400; // hidden 2D cursor: off to +X
+        Main.mouseY = 540;
+        eye = feet + new Vector3(0, Player3D.EyeHeight, 0);
+        aim = -Vector3.UnitZ; // 3D crosshair: straight into -Z depth
+        player.inventory[0] = item;
+        player.selectedItem = 0;
+        ContentSamples.ItemsByType[item.type] = item;
+        player.statMana = player.statManaMax = player.statManaMax2 = 400;
+        player.statLife = player.statLifeMax = player.statLifeMax2 = 400;
+        player.maxMinions = 3;
+        player.maxTurrets = 3;
+        player.whipRangeMultiplier = 1f;
+        ammo = null;
+        if (item.useAmmo > 0 && ammoFor.TryGetValue(item.useAmmo, out int ammoId) && ammoId != item.type)
+        {
+            ammo = player.inventory[54];
+            ammo.SetDefaults(ammoId);
+            ammo.stack = 999;
+        }
+        if (item.stack <= 1 && item.consumable)
+            item.stack = 10;
+    }
+
     public static void Inventory()
     {
-        var rows = new List<(string Class, string Outcome, string Name)>();
-        Player player = Setup();
+        Headless.Init();
+        InventoryInner();
+    }
+
+    private static void InventoryInner()
+    {
+        Setup();
+        var rows = new List<(string Class, string Outcome, string Name, int Id)>();
+        bool prev3D = TerrariumSystem.Active3D;
         RangedChecks.Mode(true);
         try
         {
-            Vector3 eye = default, aim = default;
-            var ammoFor = new Dictionary<int, int>();
-            var probe = new Item();
-            foreach (int id in new[] { (int)ItemID.WoodenArrow, ItemID.MusketBall, ItemID.RocketI, ItemID.Gel, ItemID.PoisonDart, ItemID.GreenSolution, ItemID.Stake, ItemID.FallenStar }
-                .Concat(Enumerable.Range(1, ItemID.Count - 1)))
-            {
-                probe.SetDefaults(id);
-                if (probe.ammo > 0 && !ammoFor.ContainsKey(probe.ammo))
-                    ammoFor[probe.ammo] = id;
-            }
+            var ammoFor = BuildAmmoTable();
             for (int id = 1; id < ItemID.Count; id++)
             {
                 var item = new Item();
@@ -53,91 +116,604 @@ public static class WeaponChecks
                     continue;
                 if (item.ammo > 0 && item.shoot > 0 && item.useTime == 100) // ammunition, never swung
                     continue;
-                player = Setup();
-                Vector3 feet = new(160.5f, -150, World3D.HomeZ + 20.5f);
-                TerrariumSystem.Player.Position = feet;
-                TerrariumSystem.Player.Yaw = 0f;
-                TerrariumSystem.Player.SyncToTerraria(player);
-                Main.screenPosition = player.Center - new Vector2(960, 540);
-                Main.mouseX = 1400; // the hidden 2D cursor: off to the right
-                Main.mouseY = 540;
-                eye = feet + new Vector3(0, Player3D.EyeHeight, 0);
-                aim = -Vector3.UnitZ; // the crosshair: into the depth
-                player.inventory[0] = item;
-                player.selectedItem = 0;
-                player.statMana = player.statManaMax = player.statManaMax2 = 400;
-                player.statLife = player.statLifeMax = player.statLifeMax2 = 400;
-                player.maxMinions = 3;
-                player.maxTurrets = 3;
-                Item ammo = null;
-                if (item.useAmmo > 0 && ammoFor.TryGetValue(item.useAmmo, out int ammoId) && ammoId != id)
-                {
-                    ammo = player.inventory[54];
-                    ammo.SetDefaults(ammoId);
-                    ammo.stack = 999;
-                }
+                ResetPlayerWorld(out Player player, item, ammoFor, out Item ammo, out Vector3 eye, out Vector3 aim);
                 string outcome;
-                try { outcome = Today(player, item, ammo, eye, aim); }
-                catch (Exception e) { outcome = "harness error: " + e.GetType().Name; }
-                rows.Add((Class(item), outcome, Lang.GetItemNameValue(id) is { Length: > 0 } n && !n.StartsWith("ItemName.") ? n : ItemID.Search.GetName(id)));
+                try { outcome = Evaluate(player, item, ammo, eye, aim); }
+                catch (Exception e)
+                {
+                    outcome = "harness error: " + e.GetType().Name;
+                    if (Environment.GetEnvironmentVariable("WEAPON_TRACE") == "1")
+                        Console.WriteLine($"  ERR {id} {ItemID.Search.GetName(id)}: {e.GetType().Name}: {e.Message}\n    {e.StackTrace?.Split('\n').FirstOrDefault()?.Trim()}\n    {e.StackTrace?.Split('\n').Skip(1).FirstOrDefault()?.Trim()}");
+                }
+                string name = Lang.GetItemNameValue(id) is { Length: > 0 } n && !n.StartsWith("ItemName.") ? n : ItemID.Search.GetName(id);
+                rows.Add((Class(item), outcome, name, id));
             }
         }
-        finally { RangedChecks.Mode(false); }
+        finally { RangedChecks.Mode(prev3D); }
         Report(rows);
     }
 
-    // What holding left click with this does in 3D.
-    private static string Today(Player player, Item item, Item ammo, Vector3 eye, Vector3 aim)
+    // Mirrors what holding left-click with this item does in 3D.
+    private static string Evaluate(Player player, Item item, Item ammo, Vector3 eye, Vector3 aim)
     {
         if (item.pick > 0 || item.axe > 0 || item.hammer > 0) return "mining tool (mod's own)";
         if (item.createTile >= TileID.Dirt || item.createWall > 0) return "placeable";
         foreach (Projectile p in Main.projectile) p.active = false;
+        Projectile3D.Reset();
         Melee3D.Reset();
         RangedMagic3D.Reset();
-        bool bomb = item.type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb or ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite;
-        // TerrariumSystem's ItemCheck suppression.
-        bool vanilla = !(item.type == ItemID.LastPrism || bomb || item.CountsAsClass(Terraria.ModLoader.DamageClass.Melee)
-            || item.CountsAsClass(Terraria.ModLoader.DamageClass.Ranged) || item.CountsAsClass(Terraria.ModLoader.DamageClass.Magic));
+
+        if (item.type == ItemID.LastPrism) return "3D special (kept)";
+
+        bool custom3D = RangedMagic3D.IsCustom3D(item);
+        bool meleeExclusive = Melee3D.HandlesExclusively(item);
+        bool runVanilla = !custom3D && !meleeExclusive;
+
         int mana = player.statMana, stack = item.stack, rounds = ammo?.stack ?? 0;
         var real = new HashSet<int>();
+        bool spawnedNpc = false;
+        for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+        bool movedIntoDepth = false, aimedWrongX = false;
         bool melee = false, standIn = false;
+        float playerZ = TerrariumSystem.Player.Position.Z;
+        float playerX = player.Center.X;
         float cooldown = 0f;
+
         for (int t = 0; t < 90; t++)
         {
             cooldown -= 1f / 60f;
             if (cooldown <= 0f)
             {
                 if (Melee3D.TryAttack(player, TerrariumSystem.Player, eye, aim, out float c)) { cooldown = c; melee = true; }
-                else if (RangedMagic3D.TryUse(player, TerrariumSystem.Player, eye, aim, out c)) cooldown = c;
+                else if (custom3D && RangedMagic3D.TryUse(player, TerrariumSystem.Player, eye, aim, out c)) cooldown = c;
             }
             standIn |= PoolUsed();
-            if (vanilla)
+
+            if (runVanilla)
             {
                 player.controlUseItem = true;
                 if (item.autoReuse || t % 30 == 0) player.releaseUseItem = true;
-                player.ItemCheck();
-                foreach (Projectile p in Main.projectile)
-                    if (p.active) real.Add(p.type);
+                Projectile3D.RunItemCheckIn3D(static p => p.ItemCheck(), player, eye, aim);
+            }
+            if (item.type == ItemID.EmpressBlade)
+                player.empressBlade = true;
+            if (player.HasBuff(BuffID.EmpressBlade))
+                player.empressBlade = true;
+            player.numMinions = 0;
+            player.slotsMinions = 0f;
+            Array.Clear(player.ownedProjectileCounts, 0, player.ownedProjectileCounts.Length);
+            for (int i = 0; i < Main.maxProjectiles; i++)
+                if (Main.projectile[i].active && Main.projectile[i].owner == player.whoAmI && Main.projectile[i].type < player.ownedProjectileCounts.Length)
+                    player.ownedProjectileCounts[Main.projectile[i].type]++;
+            for (int i = 0; i < Main.maxNPCs; i++)
+                if (Main.npc[i].active) spawnedNpc = true;
+            for (int i = 0; i < Main.maxProjectiles; i++)
+            {
+                Projectile p = Main.projectile[i];
+                if (!p.active) continue;
+                real.Add(p.type);
+                p.Update(i);
+                if (!p.active) continue;
+                float z = Projectile3D.GetZ(p);
+                float vz = Projectile3D.GetVz(p);
+                if (z < playerZ - 0.15f || vz < -0.1f)
+                    movedIntoDepth = true;
+                if (MathF.Abs(p.Center.X - playerX) > 24f && MathF.Abs(z - playerZ) < 0.05f && MathF.Abs(vz) < 0.05f)
+                    aimedWrongX = true;
+            }
+            if (t == 25 && player.channel)
+            {
+                // Release channelled weapons (e.g. flails) mid-test so launch/return also runs.
+                player.controlUseItem = false;
+                player.channel = false;
             }
         }
+
         bool used = player.statMana < mana || item.stack < stack || (ammo != null && ammo.stack < rounds);
-        if (item.type == ItemID.LastPrism) return "3D special (kept)";
-        if (bomb || item.type is ItemID.Grenade or ItemID.BouncyGrenade or ItemID.StickyGrenade)
-            return standIn ? "3D special (kept)" : "nothing";
-        if (real.Count > 0) return "vanilla shot, but aimed by the hidden 2D cursor";
+        if (custom3D)
+            return standIn ? "3D special (kept)" : (used ? "ammo/mana used, nothing comes out" : "nothing happens");
+        if (melee && real.Count > 0)
+            return aimedWrongX && !movedIntoDepth ? "vanilla shot, but aimed by the hidden 2D cursor" : "3D swing + vanilla projectile in 3D";
+        if (real.Count > 0)
+            return aimedWrongX && !movedIntoDepth ? "vanilla shot, but aimed by the hidden 2D cursor" : "vanilla shot aimed in 3D";
+        if (spawnedNpc)
+            return "vanilla NPC release";
         if (melee)
-            return item.shoot <= 0 || MeleeSpecial(item.type) ? "3D special (kept)" : item.noMelee
+            return item.shoot <= 0 || Melee3D.HandlesExclusively(item) ? "3D special (kept)" : item.noMelee
                 ? "wrong: plain sword swing instead of the weapon" : "swing only: its projectile is missing";
         if (standIn)
             return used ? "hand-made stand-in, uses ammo/mana/item" : "hand-made stand-in";
         return used ? "ammo/mana used, nothing comes out" : "nothing happens";
     }
 
-    private static bool MeleeSpecial(int type) => type is ItemID.WoodenBoomerang or ItemID.EnchantedBoomerang or ItemID.IceBoomerang
-        or ItemID.Flamarang or ItemID.ThornChakram or ItemID.Mace or ItemID.FlamingMace or ItemID.BallOHurt or ItemID.TheMeatball
-        or ItemID.Sunfury or ItemID.BlueMoon or ItemID.Spear or ItemID.Trident or ItemID.DarkLance or ItemID.TheRottedFork
-        or ItemID.Gladius or ItemID.Ruler or ItemID.Starfury or ItemID.EnchantedSword or ItemID.IceBlade or ItemID.BladeofGrass
-        or ItemID.NightsEdge or ItemID.TerraBlade;
+    // Check (1): user's sequence with Rocket Launcher across Rocket I-IV and several 3D directions.
+    public static void RocketLauncher()
+    {
+        Headless.Init();
+        RocketLauncherInner();
+    }
+
+    private static void RocketLauncherInner()
+    {
+        Setup();
+        var failures = new List<string>();
+        void Check(bool ok, string what) { if (!ok) failures.Add(what); }
+
+        bool prev3D = TerrariumSystem.Active3D;
+        RangedChecks.Mode(true);
+        try
+        {
+            var directions = new (string Name, Vector3 Dir, float Yaw, float Pitch)[]
+            {
+                ("into -Z depth", -Vector3.UnitZ, 0f, 0f),
+                ("diagonal +X/-Z", Vector3.Normalize(new Vector3(1f, 0f, -1f)), -MathF.PI * 0.25f, 0f),
+                ("along +X", Vector3.UnitX, -MathF.PI * 0.5f, 0f),
+            };
+            var rockets = new (string Name, int ItemType, int ProjType, bool BreaksBlocks)[]
+            {
+                ("Rocket I", ItemID.RocketI, ProjectileID.RocketI, false),
+                ("Rocket II", ItemID.RocketII, ProjectileID.RocketII, true),
+                ("Rocket III", ItemID.RocketIII, ProjectileID.RocketIII, false),
+                ("Rocket IV", ItemID.RocketIV, ProjectileID.RocketIV, true),
+            };
+
+            foreach (var rocket in rockets)
+            foreach (var dir in directions)
+            {
+                Player player = Setup();
+                foreach (Projectile p in Main.projectile) p.active = false;
+                for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+                Enemy3D.Reset();
+                Projectile3D.Reset();
+                RangedMagic3D.Reset();
+
+                Vector3 feet = new(160.5f, -FloorY, World3D.HomeZ + 20.5f);
+                TerrariumSystem.Player.Position = feet;
+                TerrariumSystem.Player.Yaw = dir.Yaw;
+                TerrariumSystem.Player.Pitch = dir.Pitch;
+                TerrariumSystem.Player.SyncToTerraria(player);
+                Main.screenPosition = player.Center - new Vector2(960, 540);
+                Main.mouseX = 1400; // hidden 2D cursor off to +X: must not be used
+                Main.mouseY = 540;
+
+                // Place a stone wall 8 tiles ahead along `dir`, plus an indestructible Dungeon Brick inside the wall.
+                Vector3 wallCenter = feet + Vector3.Up * 1.5f + dir.Dir * 8f;
+                int wx = (int)MathF.Floor(wallCenter.X);
+                int wy = (int)MathF.Floor(-wallCenter.Y);
+                int wz = (int)MathF.Floor(wallCenter.Z);
+                var wallCells = new List<(int X, int Y, int Z)>();
+                int brickX = wx, brickY = wy - 1, brickZ = wz;
+                for (int dx = -2; dx <= 2; dx++)
+                for (int dy = -2; dy <= 2; dy++)
+                for (int dz = -2; dz <= 2; dz++)
+                {
+                    int x = wx + dx, y = wy + dy, z = wz + dz;
+                    if (!World3D.InBounds(x, y, z) || y >= FloorY) continue;
+                    // Thin wall perpendicular to aim: 2 blocks thick along aim.
+                    Vector3 rel = new Vector3(x + 0.5f, -(y + 0.5f), z + 0.5f) - wallCenter;
+                    float along = Vector3.Dot(rel, dir.Dir);
+                    if (along >= -0.6f && along <= 1.6f)
+                    {
+                        ushort tile = (x == brickX && y == brickY && z == brickZ) ? TileID.BlueDungeonBrick : TileID.Stone;
+                        World3D.PlaceBlock(x, y, z, tile);
+                        wallCells.Add((x, y, z));
+                    }
+                }
+
+                // Two enemies: one right in front of the wall at the explosion's depth, one at the same X/Y but 12 layers deeper.
+                Vector3 nearSpot = feet + Vector3.Up * 1.2f + dir.Dir * 6.5f;
+                int nearIdx = SpawnDummyNpc(10, nearSpot);
+                int farIdx = SpawnDummyNpc(11, new Vector3(nearSpot.X, nearSpot.Y, nearSpot.Z - 12f));
+                NPC nearNpc = Main.npc[nearIdx], farNpc = Main.npc[farIdx];
+                int nearLife0 = nearNpc.life, farLife0 = farNpc.life;
+
+                var launcher = new Item();
+                launcher.SetDefaults(ItemID.RocketLauncher);
+                player.inventory[0] = launcher;
+                player.selectedItem = 0;
+                var ammo = player.inventory[54];
+                ammo.SetDefaults(rocket.ItemType);
+                ammo.stack = 50;
+
+                Vector3 eye = feet + new Vector3(0f, Player3D.EyeHeight, 0f);
+                player.controlUseItem = true;
+                player.releaseUseItem = true;
+                Projectile3D.RunItemCheckIn3D(static p => p.ItemCheck(), player, eye, dir.Dir);
+
+                Projectile shot = null;
+                for (int i = 0; i < Main.maxProjectiles; i++)
+                    if (Main.projectile[i].active && Main.projectile[i].type == rocket.ProjType)
+                    { shot = Main.projectile[i]; break; }
+
+                string tag = $"{rocket.Name} ({dir.Name})";
+                Check(shot != null, $"{tag}: no projectile of type {rocket.ProjType} spawned");
+                Check(ammo.stack == 49, $"{tag}: expected 1 rocket consumed (49 left), got {ammo.stack}");
+                if (shot == null) continue;
+
+                // Verify initial 3D velocity aligns with aim direction.
+                Vector3 v0 = new(shot.velocity.X, -shot.velocity.Y, Projectile3D.GetVz(shot));
+                float speed0 = v0.Length();
+                float align = speed0 > 0.01f ? Vector3.Dot(v0 / speed0, dir.Dir) : 0f;
+                Check(speed0 > 2f && align > 0.9f, $"{tag}: velocity {v0} does not align with aim {dir.Dir} (dot={align:0.##})");
+
+                // Simulate flight until explosion completes.
+                Vector3 p0 = new(shot.Center.X / 16f, -shot.Center.Y / 16f, Projectile3D.GetZ(shot));
+                Vector3 maxAdvance = p0;
+                bool exploded = false;
+                for (int t = 0; t < 120 && shot.active; t++)
+                {
+                                shot.Update(shot.whoAmI);
+                    Vector3 cur = new(shot.Center.X / 16f, -shot.Center.Y / 16f, Projectile3D.GetZ(shot));
+                    if (Vector3.Dot(cur - p0, dir.Dir) > Vector3.Dot(maxAdvance - p0, dir.Dir))
+                        maxAdvance = cur;
+                    if (!shot.active) exploded = true;
+                }
+                float travelled = Vector3.Dot(maxAdvance - p0, dir.Dir);
+                Check(exploded, $"{tag}: rocket never exploded on wall");
+                Check(travelled > 3f && travelled < 11f, $"{tag}: rocket travelled {travelled:0.#} tiles toward wall at 8");
+                Check(nearNpc.life < nearLife0 || !nearNpc.active, $"{tag}: enemy at explosion depth was not hurt ({nearNpc.life}/{nearLife0})");
+                Check(farNpc.life == farLife0 && farNpc.active, $"{tag}: enemy 12 layers away in depth was wrongly hurt ({farNpc.life}/{farLife0})");
+
+                int broken = 0;
+                foreach (var (x, y, z) in wallCells)
+                    if (!World3D.IsSolid(x, y, z))
+                        broken++;
+                if (rocket.BreaksBlocks)
+                {
+                    Check(broken > 0, $"{tag}: block-breaking rocket broke 0 wall blocks (end={maxAdvance}, wall=({wx},{wy},{wz}), count={wallCells.Count}, solid0={World3D.IsSolid(wx, wy, wz)})");
+                    Check(World3D.IsSolid(brickX, brickY, brickZ), $"{tag}: broke protected Blue Dungeon Brick");
+                }
+                else
+                {
+                    Check(broken == 0, $"{tag}: non-destructive rocket broke {broken} wall blocks");
+                }
+            }
+        }
+        finally
+        {
+            RangedChecks.Mode(prev3D);
+            foreach (Projectile p in Main.projectile) p.active = false;
+        }
+        Checks.Assert(failures.Count == 0, string.Join("\n  ", failures));
+    }
+
+    // Check (2): sweep all vanilla weapons for "ammo or mana used but nothing fired",
+    // plus verify homing friendly shots home in depth.
+    public static void NoWasteAndHoming()
+    {
+        Headless.Init();
+        NoWasteAndHomingInner();
+    }
+
+    private static void NoWasteAndHomingInner()
+    {
+        Setup();
+        var failures = new List<string>();
+        void Check(bool ok, string what) { if (!ok) failures.Add(what); }
+
+        bool prev3D = TerrariumSystem.Active3D;
+        RangedChecks.Mode(true);
+        try
+        {
+            var ammoFor = BuildAmmoTable();
+            int checkedWeapons = 0;
+            var wasted = new List<string>();
+            for (int id = 1; id < ItemID.Count; id++)
+            {
+                var item = new Item();
+                item.SetDefaults(id);
+                if (item.IsAir || ItemID.Sets.Deprecated[id] || item.useStyle == 0 || item.damage <= 0)
+                    continue;
+                if (item.pick > 0 || item.axe > 0 || item.hammer > 0 || item.createTile >= TileID.Dirt || item.createWall > 0)
+                    continue;
+                if (item.ammo > 0 && item.useAmmo == 0 && !item.consumable)
+                    continue;
+                if (item.ammo > 0 && item.shoot > 0 && item.useTime == 100)
+                    continue;
+                checkedWeapons++;
+                ResetPlayerWorld(out Player player, item, ammoFor, out Item ammo, out Vector3 eye, out Vector3 aim);
+                string outcome;
+                try { outcome = Evaluate(player, item, ammo, eye, aim); }
+                catch (Exception e)
+                {
+                    outcome = "harness error: " + e.GetType().Name;
+                    if (Environment.GetEnvironmentVariable("WEAPON_TRACE") == "1")
+                        Console.WriteLine($"  ERR {id} {ItemID.Search.GetName(id)}: {e.GetType().Name}: {e.Message}\n    {e.StackTrace?.Split('\n').FirstOrDefault()?.Trim()}\n    {e.StackTrace?.Split('\n').Skip(1).FirstOrDefault()?.Trim()}");
+                }
+                if (outcome.StartsWith("ammo/mana used") || outcome.StartsWith("harness error") || outcome.Contains("hidden 2D cursor"))
+                    wasted.Add($"{ItemID.Search.GetName(id)} ({id}): {outcome}");
+            }
+            Check(wasted.Count == 0, $"weapons with wasted ammo/mana, 2D aim, or errors ({wasted.Count}/{checkedWeapons}):\n  " + string.Join("\n  ", wasted.Take(30)));
+
+            // Verify friendly homing in depth: Chlorophyte Bullet fired along +X curves in -Z to hit an enemy 6 layers deeper.
+            VerifyHomingInDepth(ItemID.Minishark, ItemID.ChlorophyteBullet, ProjectileID.ChlorophyteBullet, "Chlorophyte Bullet", failures);
+            // Verify Snowman Cannon homing rocket curves in -Z to hit an enemy off-axis in depth.
+            VerifyHomingInDepth(ItemID.SnowmanCannon, ItemID.RocketI, ProjectileID.RocketSnowmanI, "Snowman Cannon", failures);
+        }
+        finally
+        {
+            RangedChecks.Mode(prev3D);
+            foreach (Projectile p in Main.projectile) p.active = false;
+        }
+        Checks.Assert(failures.Count == 0, string.Join("\n  ", failures));
+    }
+
+    private static void VerifyHomingInDepth(int weaponId, int ammoId, int projId, string label, List<string> failures)
+    {
+        Player player = Setup();
+        foreach (Projectile p in Main.projectile) p.active = false;
+        for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+        Enemy3D.Reset();
+        Projectile3D.Reset();
+        RangedMagic3D.Reset();
+
+        Vector3 feet = new(150.5f, -FloorY, World3D.HomeZ + 20.5f);
+        TerrariumSystem.Player.Position = feet;
+        TerrariumSystem.Player.Yaw = -MathF.PI * 0.5f; // facing +X
+        TerrariumSystem.Player.Pitch = 0f;
+        TerrariumSystem.Player.SyncToTerraria(player);
+        Main.screenPosition = player.Center - new Vector2(960, 540);
+
+        // Place target 12 tiles ahead in +X and 5 layers off-axis in -Z.
+        Vector3 enemyPos = new(feet.X + 12f, feet.Y + 1.5f, feet.Z - 5f);
+        int npcIdx = SpawnDummyNpc(12, enemyPos);
+        NPC npc = Main.npc[npcIdx];
+        int life0 = npc.life;
+
+        var weapon = new Item();
+        weapon.SetDefaults(weaponId);
+        player.inventory[0] = weapon;
+        player.selectedItem = 0;
+        var ammo = player.inventory[54];
+        ammo.SetDefaults(ammoId);
+        ammo.stack = 50;
+
+        Vector3 eye = feet + new Vector3(0f, Player3D.EyeHeight, 0f);
+        player.controlUseItem = true;
+        player.releaseUseItem = true;
+        Projectile3D.RunItemCheckIn3D(static p => p.ItemCheck(), player, eye, Vector3.UnitX);
+
+        Projectile shot = null;
+        for (int i = 0; i < Main.maxProjectiles; i++)
+            if (Main.projectile[i].active && Main.projectile[i].type == projId)
+            { shot = Main.projectile[i]; break; }
+        if (shot == null)
+        {
+            failures.Add($"{label}: failed to spawn projectile {projId}");
+            return;
+        }
+        float minZ = Projectile3D.GetZ(shot);
+        for (int t = 0; t < 120 && shot.active && npc.life == life0; t++)
+        {
+                shot.Update(shot.whoAmI);
+            minZ = MathF.Min(minZ, Projectile3D.GetZ(shot));
+        }
+        if (npc.life >= life0 && npc.active)
+            failures.Add($"{label}: did not home in depth to hit enemy at Z={enemyPos.Z:0.#} (minZ={minZ:0.#}, startZ={feet.Z:0.#})");
+    }
+
+    // Verifies real 3D combat along -Z depth (hit target at depth, miss target at another depth)
+    // across spears, boomerangs, yoyos, flails, whips, channelled beams/magic, sentries, minions,
+    // projectile swords, bouncing shots, and kept 3D specials.
+    public static void WeaponClasses()
+    {
+        Headless.Init();
+        WeaponClassesInner();
+    }
+
+    private static void WeaponClassesInner()
+    {
+        Setup();
+        var failures = new List<string>();
+        bool prev3D = TerrariumSystem.Active3D;
+        RangedChecks.Mode(true);
+        try
+        {
+            VerifyDepthHit("Spear (Gungnir)", ItemID.Gungnir, distZ: 4.5f, ticks: 50, releaseAt: -1, failures: failures);
+            VerifyDepthHit("Boomerang (Light Disc)", ItemID.LightDisc, distZ: 6.5f, ticks: 90, releaseAt: -1, expectReturn: true, failures: failures);
+            VerifyDepthHit("Yoyo (Terrarian)", ItemID.Terrarian, distZ: 5.5f, ticks: 70, releaseAt: -1, holdChannel: true, failures: failures);
+            VerifyDepthHit("Flail (Dao of Pow)", ItemID.DaoofPow, distZ: 6.0f, ticks: 90, releaseAt: 15, holdChannel: true, failures: failures);
+            VerifyDepthHit("Whip (Snapthorn)", ItemID.ThornWhip, distZ: 5.0f, ticks: 40, releaseAt: -1, failures: failures);
+            VerifyDepthHit("Channelled Beam (Charged Blaster Cannon)", ItemID.ChargedBlasterCannon, distZ: 8.0f, ticks: 140, releaseAt: -1, holdChannel: true, failures: failures);
+            VerifyDepthHit("Guided Magic (Magic Missile)", ItemID.MagicMissile, distZ: 8.0f, ticks: 80, releaseAt: 20, holdChannel: true, failures: failures);
+            VerifyDepthHit("Sentry (Staff of the Frost Hydra)", ItemID.StaffoftheFrostHydra, distZ: 9.0f, ticks: 180, releaseAt: -1, fireOnce: true, failures: failures);
+            VerifyDepthHit("Minion (Imp Staff)", ItemID.ImpStaff, distZ: 8.0f, ticks: 140, releaseAt: -1, fireOnce: true, failures: failures);
+            VerifyDepthHit("Minion (Terraprisma)", ItemID.EmpressBlade, distZ: 7.0f, ticks: 140, releaseAt: -1, fireOnce: true, failures: failures);
+            VerifyDepthHit("Projectile Sword (Meowmere)", ItemID.Meowmere, distZ: 9.0f, ticks: 80, releaseAt: -1, fireOnce: true, failures: failures);
+
+            // Bouncing spell: Water Bolt shot into -Z hits a Z-wall and bounces back with Vz > 0.
+            VerifyBounceOnZWall(failures);
+
+            // Kept 3D specials still work through RangedMagic3D.IsCustom3D.
+            VerifyKeptSpecials(failures);
+        }
+        finally
+        {
+            RangedChecks.Mode(prev3D);
+            foreach (Projectile p in Main.projectile) p.active = false;
+        }
+        Checks.Assert(failures.Count == 0, string.Join("\n  ", failures));
+    }
+
+    private static void VerifyDepthHit(string label, int itemId, float distZ, int ticks, int releaseAt,
+        bool holdChannel = false, bool expectReturn = false, bool fireOnce = false, List<string> failures = null)
+    {
+        Player player = Setup();
+        foreach (Projectile p in Main.projectile) p.active = false;
+        for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+        Enemy3D.Reset();
+        Projectile3D.Reset();
+        Melee3D.Reset();
+        RangedMagic3D.Reset();
+
+        Vector3 feet = new(160.5f, -FloorY, World3D.HomeZ + 22.5f);
+        TerrariumSystem.Player.Position = feet;
+        TerrariumSystem.Player.Yaw = 0f; // -Z
+        TerrariumSystem.Player.Pitch = 0f;
+        TerrariumSystem.Player.SyncToTerraria(player);
+        Main.screenPosition = player.Center - new Vector2(960, 540);
+        Main.mouseX = 1400; // hidden 2D cursor off to +X: must not be used
+        Main.mouseY = 540;
+
+        Vector3 nearPos = new(feet.X, feet.Y + 1.4f, feet.Z - distZ);
+        Vector3 farPos = new(feet.X, feet.Y + 1.4f, feet.Z + 12f); // same X/Y, 12 layers behind player
+        int nearIdx = SpawnDummyNpc(10, nearPos);
+        int farIdx = SpawnDummyNpc(11, farPos);
+        NPC nearNpc = Main.npc[nearIdx], farNpc = Main.npc[farIdx];
+        int nearLife0 = nearNpc.life, farLife0 = farNpc.life;
+
+        var item = new Item();
+        item.SetDefaults(itemId);
+        player.inventory[0] = item;
+        player.selectedItem = 0;
+        ContentSamples.ItemsByType[item.type] = item;
+        player.statMana = player.statManaMax = player.statManaMax2 = 400;
+        player.statLife = player.statLifeMax = player.statLifeMax2 = 400;
+        player.maxMinions = 3;
+        player.maxTurrets = 3;
+        player.whipRangeMultiplier = 1f;
+
+        Vector3 eye = feet + new Vector3(0f, Player3D.EyeHeight, 0f);
+        Vector3 aim = -Vector3.UnitZ;
+
+        bool sawShot = false;
+        bool returned = false;
+        int trackedSlot = -1;
+        for (int t = 0; t < ticks; t++)
+        {
+            bool pressing = fireOnce ? t == 0 : (releaseAt < 0 || t < releaseAt);
+            player.controlUseItem = pressing;
+            if (t == 0) player.releaseUseItem = true;
+            else if (!pressing) { player.releaseUseItem = true; if (holdChannel) player.channel = false; }
+            else player.releaseUseItem = !holdChannel && item.autoReuse;
+
+            Projectile3D.RunItemCheckIn3D(static p => p.ItemCheck(), player, eye, aim);
+            if (itemId == ItemID.EmpressBlade) player.empressBlade = true;
+            if (itemId == ItemID.ImpStaff) player.impMinion = true;
+            player.numMinions = 0;
+            player.slotsMinions = 0f;
+            Array.Clear(player.ownedProjectileCounts, 0, player.ownedProjectileCounts.Length);
+            for (int i = 0; i < Main.maxProjectiles; i++)
+                if (Main.projectile[i].active && Main.projectile[i].owner == player.whoAmI && Main.projectile[i].type < player.ownedProjectileCounts.Length)
+                    player.ownedProjectileCounts[Main.projectile[i].type]++;
+
+            for (int i = 0; i < Main.maxProjectiles; i++)
+            {
+                Projectile p = Main.projectile[i];
+                if (!p.active) continue;
+                sawShot = true;
+                if (trackedSlot < 0) trackedSlot = i;
+                p.Update(i);
+            }
+            if (trackedSlot >= 0 && !Main.projectile[trackedSlot].active)
+                returned = true;
+        }
+
+        if (!sawShot) failures.Add($"{label}: no projectile spawned");
+        if (nearNpc.life >= nearLife0 && nearNpc.active) failures.Add($"{label}: did not damage target at -Z depth ({distZ:0.#} tiles)");
+        if (farNpc.life != farLife0) failures.Add($"{label}: damaged off-depth target 12 layers behind ({farLife0} -> {farNpc.life})");
+        if (expectReturn && !returned) failures.Add($"{label}: boomerang did not return to player");
+    }
+
+    private static void VerifyBounceOnZWall(List<string> failures)
+    {
+        Player player = Setup();
+        foreach (Projectile p in Main.projectile) p.active = false;
+        Projectile3D.Reset();
+        RangedMagic3D.Reset();
+
+        Vector3 feet = new(160.5f, -FloorY, World3D.HomeZ + 22.5f);
+        TerrariumSystem.Player.Position = feet;
+        TerrariumSystem.Player.Yaw = 0f;
+        TerrariumSystem.Player.Pitch = 0f;
+        TerrariumSystem.Player.SyncToTerraria(player);
+        Main.screenPosition = player.Center - new Vector2(960, 540);
+
+        int wallZ = (int)MathF.Floor(feet.Z - 6f);
+        for (int dx = -2; dx <= 2; dx++)
+            for (int dy = 0; dy < 5; dy++)
+                World3D.PlaceBlock(160 + dx, FloorY - 1 - dy, wallZ, TileID.Stone);
+
+        var bolt = new Item();
+        bolt.SetDefaults(ItemID.WaterBolt);
+        player.inventory[0] = bolt;
+        player.selectedItem = 0;
+        player.statMana = player.statManaMax = player.statManaMax2 = 400;
+        player.controlUseItem = true;
+        player.releaseUseItem = true;
+        Projectile3D.RunItemCheckIn3D(static p => p.ItemCheck(), player, feet + new Vector3(0f, Player3D.EyeHeight, 0f), -Vector3.UnitZ);
+
+        Projectile shot = null;
+        for (int i = 0; i < Main.maxProjectiles; i++)
+            if (Main.projectile[i].active && Main.projectile[i].type == ProjectileID.WaterBolt)
+            { shot = Main.projectile[i]; break; }
+        if (shot == null) { failures.Add("Water Bolt: did not spawn"); return; }
+
+        bool bounced = false;
+        for (int t = 0; t < 60 && shot.active; t++)
+        {
+            shot.Update(shot.whoAmI);
+            if (Projectile3D.GetVz(shot) > 0.5f) { bounced = true; break; }
+        }
+        if (!bounced || !shot.active)
+            failures.Add($"Water Bolt: did not bounce off Z-wall (active={shot.active}, vz={Projectile3D.GetVz(shot):0.##})");
+    }
+
+    private static void VerifyKeptSpecials(List<string> failures)
+    {
+        // Daedalus Stormbow (any arrow type), Bomb, and Grenade stay on RangedMagic3D's custom 3D path.
+        foreach (int id in new[] { ItemID.DaedalusStormbow, ItemID.Bomb, ItemID.Grenade })
+        {
+            Player player = Setup();
+            foreach (Projectile p in Main.projectile) p.active = false;
+            Projectile3D.Reset();
+            RangedMagic3D.Reset();
+            Vector3 feet = new(160.5f, -FloorY, World3D.HomeZ + 22.5f);
+            TerrariumSystem.Player.Position = feet;
+            TerrariumSystem.Player.Yaw = 0f;
+            TerrariumSystem.Player.Pitch = 0f;
+            TerrariumSystem.Player.SyncToTerraria(player);
+
+            var item = new Item();
+            item.SetDefaults(id);
+            if (item.consumable) item.stack = 5;
+            player.inventory[0] = item;
+            player.selectedItem = 0;
+            if (id == ItemID.DaedalusStormbow)
+            {
+                player.inventory[54].SetDefaults(ItemID.JestersArrow); // non-wooden arrow!
+                player.inventory[54].stack = 20;
+            }
+            if (!RangedMagic3D.IsCustom3D(item))
+                failures.Add($"Kept special {ItemID.Search.GetName(id)}: not recognized by IsCustom3D");
+            bool fired = RangedMagic3D.TryUse(player, TerrariumSystem.Player, feet + new Vector3(0f, Player3D.EyeHeight, 0f), -Vector3.UnitZ, out _);
+            if (!fired || !PoolUsed())
+                failures.Add($"Kept special {ItemID.Search.GetName(id)}: custom 3D pool did not fire");
+        }
+    }
+
+    private static int SpawnDummyNpc(int slot, Vector3 center)
+    {
+        var npc = new NPC { whoAmI = slot };
+        npc.SetDefaults(NPCID.BlueSlime);
+        npc.active = true;
+        npc.life = npc.lifeMax = 5000;
+        npc.defense = 0;
+        npc.width = 32;
+        npc.height = 32;
+        npc.Center = new Vector2(center.X * 16f, -center.Y * 16f);
+        Main.npc[slot] = npc;
+        // Register 3D depth in Enemy3D via SpawnStamped-style state placement.
+        var statesField = typeof(Enemy3D).GetField("States", Any);
+        var states = (Array)statesField.GetValue(null);
+        object st = states.GetValue(slot);
+        Type stType = st.GetType();
+        stType.GetField("Active").SetValue(st, true);
+        stType.GetField("Pos").SetValue(st, new Vector3(center.X, center.Y - npc.height / 32f, center.Z));
+        states.SetValue(st, slot);
+        // SetValue on array works for value types when boxed object is passed back.
+        return slot;
+    }
 
     private static bool PoolUsed()
     {
@@ -159,14 +735,14 @@ public static class WeaponChecks
         if (shoot > 0 && Main.projHook[shoot]) return "utility: hook";
         if (item.damage <= 0) return "utility (no damage: pets, light pets, tools)";
         if (item.sentry) return "summon: sentry";
-        if (item.CountsAsClass(Terraria.ModLoader.DamageClass.Summon)) return "summon: minion/other";
-        if (item.consumable && item.ammo == 0 || item.CountsAsClass(Terraria.ModLoader.DamageClass.Throwing)) return "thrown / consumable";
-        if (item.useAmmo > 0 && item.CountsAsClass(Terraria.ModLoader.DamageClass.Ranged))
+        if (item.CountsAsClass(DamageClass.Summon)) return "summon: minion/other";
+        if (item.consumable && item.ammo == 0 || item.CountsAsClass(DamageClass.Throwing)) return "thrown / consumable";
+        if (item.useAmmo > 0 && item.CountsAsClass(DamageClass.Ranged))
             return "ranged: " + (item.useAmmo == AmmoID.Arrow ? "arrow" : item.useAmmo == AmmoID.Bullet ? "bullet" : item.useAmmo == AmmoID.Rocket ? "rocket"
                 : item.useAmmo == AmmoID.Gel ? "gel" : item.useAmmo == AmmoID.Dart ? "dart" : "other ammo");
-        if (item.CountsAsClass(Terraria.ModLoader.DamageClass.Ranged)) return "ranged: no ammo";
-        if (item.CountsAsClass(Terraria.ModLoader.DamageClass.Magic)) return item.channel ? "magic: channelled/guided" : "magic";
-        if (item.CountsAsClass(Terraria.ModLoader.DamageClass.Melee))
+        if (item.CountsAsClass(DamageClass.Ranged)) return "ranged: no ammo";
+        if (item.CountsAsClass(DamageClass.Magic)) return item.channel ? "magic: channelled/guided" : "magic";
+        if (item.CountsAsClass(DamageClass.Melee))
         {
             if (!item.noMelee) return shoot > 0 ? "melee: sword with projectile" : "melee: swing";
             return "melee: " + (style == ProjAIStyleID.Boomerang ? "boomerang" : style == ProjAIStyleID.Spear ? "spear" : style == ProjAIStyleID.Yoyo ? "yoyo"
@@ -182,7 +758,7 @@ public static class WeaponChecks
         return p.aiStyle;
     }
 
-    private static void Report(List<(string Class, string Outcome, string Name)> rows)
+    private static void Report(List<(string Class, string Outcome, string Name, int Id)> rows)
     {
         Console.WriteLine($"{rows.Count} vanilla items with damage or shoot");
         Console.WriteLine("-- outcome totals --");
@@ -193,6 +769,6 @@ public static class WeaponChecks
             Console.WriteLine($"{c.Key} ({c.Count()}): " + string.Join("; ", c.GroupBy(r => r.Outcome).OrderByDescending(g => g.Count()).Select(g => $"{g.Count()} {g.Key}")));
         if (Environment.GetEnvironmentVariable("WEAPON_LIST") is { Length: > 0 } want)
             foreach (var r in rows.Where(r => r.Outcome.Contains(want) || r.Class.Contains(want)))
-                Console.WriteLine($"  {r.Name} [{r.Class}] {r.Outcome}");
+                Console.WriteLine($"  {r.Name} ({r.Id}) [{r.Class}] {r.Outcome}");
     }
 }

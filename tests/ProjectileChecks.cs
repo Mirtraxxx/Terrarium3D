@@ -46,10 +46,16 @@ public static class ProjectileChecks
             text = new Hook(typeof(CombatText).GetMethod("NewText", new[] { typeof(Rectangle), typeof(Color), typeof(string), typeof(bool), typeof(bool) }),
                 new Func<Func<Rectangle, Color, string, bool, bool, int>, Rectangle, Color, string, bool, bool, int>((_, _, _, _, _, _) => Main.maxCombatText));
             // No mods are loaded: vanilla walks empty hook lists.
-            foreach (string loader in new[] { "TileLoader", "BuffLoader", "PlayerLoader" })
+            foreach (string loader in new[] { "TileLoader", "BuffLoader", "PlayerLoader", "ItemLoader", "ProjectileLoader", "PrefixLoader", "NPCLoader", "EquipLoader", "WallLoader" })
             foreach (FieldInfo field in typeof(Main).Assembly.GetType("Terraria.ModLoader." + loader).GetFields(Any))
                 if (field.IsStatic && field.Name.StartsWith("Hook") && field.FieldType.IsArray && field.GetValue(null) == null)
                     field.SetValue(null, Array.CreateInstance(field.FieldType.GetElementType(), 0));
+            if (Main.GameViewMatrix == null)
+            {
+                var view = (Terraria.Graphics.SpriteViewMatrix)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Terraria.Graphics.SpriteViewMatrix));
+                typeof(Terraria.Graphics.SpriteViewMatrix).GetField("_zoom", Any).SetValue(view, Vector2.One);
+                Main.GameViewMatrix = view;
+            }
         }
         var player = new Player { whoAmI = 0, active = true };
         Main.player[0] = player;

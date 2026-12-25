@@ -12,19 +12,20 @@ namespace Terrarium3D;
 // it, answers tile queries from the voxel layer the projectile is on, and lets a
 // hostile one touch the player only when they also overlap in depth.
 // Grappling hooks and bobbers are never touched. 2D mode falls through to vanilla.
-public static class Projectile3D
+public static partial class Projectile3D
 {
     private struct State
     {
-        public bool Set;    // depth known for the projectile now in this slot
-        public bool Npc;    // fired by an NPC or its shot: only these aim or home in Z
-        public bool Aim;    // point it at the player in 3D on its first tick
-        public bool Homing; // vanilla AI turns it toward the player, so Z follows too
-        public float Z;     // tiles
-        public float Vz;    // px per update, like Projectile.velocity
-        public float Turn;  // px per update, the homing strength seen in X/Y
-        public float HeadingX, HeadingZ; // Drifts(), Planar(): the plane its AI runs in
-        public Vector2 Seen; // the newest of oldPos whose depth is in Trail
+        public bool Set;        // depth known for the projectile now in this slot
+        public bool Npc;        // fired by an NPC or its shot: only these aim or home in Z
+        public bool PlayerShot; // player-owned shot simulated in its own vertical plane
+        public bool Aim;        // point it at the player in 3D on its first tick
+        public bool Homing;     // vanilla AI turns it toward a target, so Z follows too
+        public float Z;         // tiles
+        public float Vz;        // px per update, like Projectile.velocity
+        public float Turn;      // px per update, the homing strength seen in X/Y
+        public float HeadingX, HeadingZ; // Drifts(), Planar(), PlayerShot: the plane its AI runs in
+        public Vector2 Seen;    // the newest of oldPos whose depth is in Trail
     }
 
     private const float AimCone = 0.707f;   // cos 45: beyond that the shot was not meant for the player
@@ -34,12 +35,15 @@ public static class Projectile3D
     private static readonly float[,] Trail = new float[Main.maxProjectiles + 1, 80]; // the depths of oldPos, for Trails()
     private static int _moving = -1; // slot inside Projectile.Update right now
     private static bool _blockedZ;   // its Z step this tick ran into a voxel
+    private static bool _swappedZ;   // pure-Z shot temporarily lent Vz to velocity.X for TileCollision
 
     public static void Reset()
     {
         Array.Clear(States, 0, States.Length);
         _moving = -1;
         _blockedZ = false;
+        _swappedZ = false;
+        ResetPlayer();
     }
 
     // The projectile the 3D update is moving right now, and its depth speed.
@@ -99,7 +103,10 @@ public static class Projectile3D
         // Coming straight at the camera there is no screen direction to point in.
         if (across * across + v.Y * v.Y < 0.04f * (v.LengthSquared() + vz * vz))
             return;
-        angle += MathF.Atan2(v.Y, across) - MathF.Atan2(v.Y, v.X);
+        ref State s = ref States[p.whoAmI];
+        float horiz = s.Set && s.PlayerShot && (s.HeadingX != 0f || s.HeadingZ != 0f)
+            ? v.X * s.HeadingX + vz * s.HeadingZ : v.X;
+        angle += MathF.Atan2(v.Y, across) - MathF.Atan2(v.Y, horiz);
     }
 
     // NewProjectile: the slot forgets its last owner and takes the source's depth.
@@ -112,6 +119,8 @@ public static class Projectile3D
         Projectile p = Main.projectile[slot];
         p.whoAmI = slot; // vanilla only sets it on the first update
         if (Untouched(p))
+            return;
+        if (TryCapturePlayerSpawn(slot))
             return;
         var s = new State { Set = true, Z = HomeZ }; // traps, falling tiles, the world itself
         Entity entity = (source as EntitySource_Parent)?.Entity ?? (source as EntitySource_TileInteraction)?.Entity;
@@ -317,11 +326,10 @@ public static class Projectile3D
         }
     }
 
-    // Friendly hits stay as vanilla decides them in X/Y; this is where they are
-    // drawn and what they collide with. Minions go to their target's depth.
+    // Fallback depth tracking for friendly projectiles not driven by a player plane.
     private static void Follow(Projectile p, ref State s)
     {
-        if (!Friendly(p))
+        if (!Friendly(p) || s.PlayerShot)
             return;
         float player = TerrariumSystem.Player.Position.Z;
         if (p.minion || Main.projPet[p.type])
@@ -581,6 +589,11 @@ public static class Projectile3D
             Drift(orig, self, ref s);
             return;
         }
+        if (s.PlayerShot || Friendly(self))
+        {
+            UpdatePlayerAI(orig, self, ref s);
+            return;
+        }
         Vector2 before = self.velocity;
         orig(self);
         if (self.active)
@@ -598,10 +611,29 @@ public static class Projectile3D
         int slot = _moving;
         ref State s = ref States[slot];
         _blockedZ = false;
+        _swappedZ = false;
         if (s.Vz != 0f && self.tileCollide)
             BlockZ(self, ref s);
         Vector2 before = self.velocity;
-        orig(self, wetVelocity, out overrideWidth, out overrideHeight);
+        if (_blockedZ && MathF.Abs(before.X) < 0.01f && MathF.Abs(s.Vz) > 0.01f)
+        {
+            // Pure-Z shot hit a Z-wall: lend Vz to velocity.X so vanilla's own
+            // OnTileCollide (detonate, bounce, stick, kill) computes the exact response.
+            _swappedZ = true;
+            self.velocity.X = s.Vz;
+            wetVelocity.X = s.Vz * WetScale(self);
+        }
+        try { orig(self, wetVelocity, out overrideWidth, out overrideHeight); }
+        finally
+        {
+            if (_swappedZ)
+            {
+                _swappedZ = false;
+                s.Vz = self.active ? self.velocity.X : 0f;
+                self.velocity.X = before.X;
+                _blockedZ = false;
+            }
+        }
         if (_blockedZ)
         {
             _blockedZ = false;
@@ -618,6 +650,8 @@ public static class Projectile3D
                     s.Vz *= -0.5f;
                 self.velocity.X = before.X;
             }
+            else if (!self.active || self.velocity == Vector2.Zero)
+                s.Vz = 0f;
         }
         if (self.velocity == Vector2.Zero && before != Vector2.Zero)
             s.Vz = 0f;
@@ -630,7 +664,8 @@ public static class Projectile3D
         if (_moving < 0 || Main.projectile[_moving] != self || _blockedZ)
             return;
         ref State s = ref States[_moving];
-        // Vines, held beams and the like never move by their velocity.
+        if (self.aiStyle is 4 or 38 or 84 or 148)
+            return; // vines, held beams and the like never move by their velocity
         if (self.position != before || self.velocity == Vector2.Zero)
             s.Z = Math.Clamp(s.Z + s.Vz * WetScale(self) / 16f, 0f, World3D.Depth - 0.01f);
     }
@@ -657,13 +692,21 @@ public static class Projectile3D
         On_Projectile.HandleMovement += OnHandleMovement;
         On_Projectile.UpdatePosition += OnUpdatePosition;
 
-        // Every hostile hit on the player asks Colliding first, before any side effect.
+        // Every hostile hit on the player asks Colliding first; friendly hits on NPCs check depth too.
         On_Projectile.Colliding += (orig, self, mine, target) =>
-            !(self.hostile && In3D && Owns(self) && target == Main.player[Main.myPlayer].getRect()) ? orig(self, mine, target)
-                : self.type == ProjectileID.DeerclopsIceSpike ? Enemy3D.SpikeTouches(self)
-                : TrailHurts(self) ? TrailTouches(self, target)
-                : Planar(self) ? TouchesInPlane(orig, self, mine, target)
-                : TouchesPlayer(self) && orig(self, mine, target);
+        {
+            if (In3D && Owns(self))
+            {
+                if (self.hostile && target == Main.player[Main.myPlayer].getRect())
+                    return self.type == ProjectileID.DeerclopsIceSpike ? Enemy3D.SpikeTouches(self)
+                        : TrailHurts(self) ? TrailTouches(self, target)
+                        : Planar(self) ? TouchesInPlane(orig, self, mine, target)
+                        : TouchesPlayer(self) && orig(self, mine, target);
+                if (self.friendly && !self.hostile && self.owner == Main.myPlayer)
+                    return FriendlyColliding(orig, self, mine, target);
+            }
+            return orig(self, mine, target);
+        };
         // Your own bombs skip Colliding.
         On_Projectile.BombsHurtPlayers += (orig, self, area, j) =>
         {
@@ -674,10 +717,13 @@ public static class Projectile3D
 
         On_Collision.TileCollision += (orig, position, velocity, width, height, fallThrough, fall2, gravDir) =>
         {
+            Vector2 queryVel = _swappedZ ? new Vector2(0f, velocity.Y) : velocity;
             Vector2 result = OffSlice(out int z)
-                ? VoxelTileCollision(position, velocity, width, height, fallThrough, fall2, gravDir, z)
-                : orig(position, velocity, width, height, fallThrough, fall2, gravDir);
-            if (_blockedZ)
+                ? VoxelTileCollision(position, queryVel, width, height, fallThrough, fall2, gravDir, z)
+                : orig(position, queryVel, width, height, fallThrough, fall2, gravDir);
+            if (_swappedZ)
+                result.X = 0f;
+            else if (_blockedZ)
                 result.X = MathF.Abs(velocity.X) > 0.001f ? 0f : 0.001f;
             return result;
         };
@@ -685,9 +731,11 @@ public static class Projectile3D
             OffSlice(out _) ? new Vector4(position.X, position.Y, velocity.X, velocity.Y)
                 : orig(position, velocity, width, height, gravity, fall);
         On_Collision.SolidCollision_Vector2_int_int += (orig, position, width, height) =>
-            OffSlice(out int z) ? Overlaps(position, width, height, z, false) : orig(position, width, height);
+            PlayerPlaneSolid(position, width, height, false, out bool hit) ? hit
+                : OffSlice(out int z) ? Overlaps(position, width, height, z, false) : orig(position, width, height);
         On_Collision.SolidCollision_Vector2_int_int_bool += (orig, position, width, height, tops) =>
-            OffSlice(out int z) ? Overlaps(position, width, height, z, tops) : orig(position, width, height, tops);
+            PlayerPlaneSolid(position, width, height, tops, out bool hit) ? hit
+                : OffSlice(out int z) ? Overlaps(position, width, height, z, tops) : orig(position, width, height, tops);
         On_Collision.SolidTiles_int_int_int_int += (orig, x0, x1, y0, y1) =>
             OffSlice(out int z) ? VoxelSolidTiles(x0, x1, y0, y1, z, false) : orig(x0, x1, y0, y1);
         On_Collision.SolidTiles_int_int_int_int_bool += (orig, x0, x1, y0, y1, tops) =>
@@ -699,16 +747,24 @@ public static class Projectile3D
         On_Projectile.CanCutTiles += (orig, self) => !OffSlice(self, out _) && orig(self);
         On_Projectile.ExplodeCrackedTiles += (orig, self, spot, radius, x0, x1, y0, y1) =>
         {
-            if (!OffSlice(self, out _))
+            if (!In3D || !Owns(self))
                 orig(self, spot, radius, x0, x1, y0, y1);
+            else if (!OffSlice(self, out _))
+                World3D.EditTiles(new World3D.EditRegion(x0, y0, x1, y1), () => { orig(self, spot, radius, x0, x1, y0, y1); return true; });
         };
         On_Projectile.ExplodeTiles += (orig, self, spot, radius, x0, x1, y0, y1, walls) =>
         {
-            if (OffSlice(self, out int z))
-                World3D.CarveSphereCrater((int)(spot.X / 16f), (int)(spot.Y / 16f), z, radius);
+            if (In3D && Owns(self))
+            {
+                Vector2 center = radius >= 999 ? spot : self.Center;
+                float r = radius >= 999 ? Math.Max(1f, (x1 - x0) * 0.5f) : radius;
+                World3D.CarveExplosion((int)MathF.Floor(center.X / 16f), (int)MathF.Floor(center.Y / 16f),
+                    (int)MathF.Floor(GetZ(self)), r, self, walls);
+            }
             else
                 orig(self, spot, radius, x0, x1, y0, y1, walls);
         };
+        InstallPlayerHooks();
     }
 }
 

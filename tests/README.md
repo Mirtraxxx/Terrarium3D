@@ -110,6 +110,9 @@ install: `-p:tML=<folder>\`.
 | breath-3d | breath/wet follow 3D position: HomeZ water does not drain breath at HomeZ + 20, off-HomeZ bowl water does |
 | first-person | danger arrows point the right way (also for a shot moving only in depth, and the hit from it), stay off the HUD and the control hints and obey their switch; field-of-view and jolt limits, aim kept; the liquid at the 3D eye without surface flicker; rain blocked by a roof; event light, a readable daytime storm and eclipse sky; storm cost and allocations |
 | projectile-depth | real `Projectile.Update`: an NPC's aimed shot reaches a player 20 layers from HomeZ at vanilla speed, a shot on another layer does no damage, a wall that exists only off HomeZ blocks in Z and in X, a reused slot inherits nothing, no per-tick allocation in open air, sprite angle from front and back, 2D mode unchanged |
+| rocket-launcher | Rocket Launcher with Rockets I–IV fired along -Z, diagonal and +X: real vanilla rocket moves along the 3D aim, explodes on a 3D wall, hurts an enemy at that depth and not one 12 layers deeper, uses one rocket, breaks 3D blocks only with block-breaking types and spares protected dungeon brick |
+| weapon-no-waste | sweeps all vanilla weapons for ammo or mana used without firing, 2D-cursor aim, or errors, and checks that homing friendly shots (Chlorophyte Bullet, Snowman Cannon) home in depth |
+| weapon-classes | verifies real 3D hits along -Z depth (and missing off-depth targets) for spears, boomerangs (with return), yoyos, flails, whips, channelled beams, guided magic, sentries, minions, projectile swords, bouncing spells and kept 3D specials |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 

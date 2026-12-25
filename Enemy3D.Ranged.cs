@@ -46,6 +46,20 @@ public static partial class Enemy3D
             410, 423, // the Stardust spider thrown by 409, and the Nebula beast
             101, 260, 261, // the clinger, the giant fungi bulb and its spore
             237, 238, // black recluse and jungle creeper on a wall
+            // non-boss NPCs whose vanilla AI drives events, spawns, buffs, items, or state changes
+            399, // Martian Probe (scans, flees, starts Martian Madness)
+            422, 493, 507, 517, // Celestial Pillars (spawns, attacks, debuffs)
+            548, 549, // Eternia Crystal & Old One's Army lane portal
+            105, 106, 123, 354, 376, 579, 589, 686, // bound NPCs & Clumsy Balloon Slime
+            195, 374, // Lost Girl -> Nymph, Truffle Worm -> digger
+            85, 629, 473, 474, 475, 476, // Mimics & Biome Mimics (Jungle Mimic shoots items)
+            480, 421, // Medusa (Stoned debuff), Brain Suckler (latches + Obstructed)
+            405, 406, 427, 428, // Star Cells (split/regrow), Alien Larva/Grub lifecycle
+            477, 478, // Mothron & Mothron Egg
+            383, 384, 386, 387, 388, 390, 416, // Martian Officer/Bubble, Engineer/Turret, Drone, Scutlix/Drakomire Riders
+            618, 624, // Dreadnautilus, Gnome (turns to statue in sunlight)
+            555, 556, 557, 561, 562, 563, 564, 565, 570, 571, 576, 577, 578, // Old One's Army casters/spawners/ranged
+            158, 159, 198, 348, 482, 483, // Vampire/Bat, Lihzahrd, Nutcracker, Granite Golem/Elemental
             210, 211, 222, // bees and their queen (Enemy3D.QueenBee.cs)
             668, // Deerclops (Enemy3D.Deerclops.cs)
             125, 126, 127, 128, 129, 130, 131, // the Twins and Skeletron Prime (Enemy3D.Swung.cs)
@@ -67,6 +81,11 @@ public static partial class Enemy3D
 
     // Ranged mobs vanilla leashes to the tile in ai[0], ai[1].
     private static bool IsAnchored(NPC npc) => npc.type is NPCID.Clinger or NPCID.GiantFungiBulb;
+
+    // World-pinned non-boss event NPCs that stay on the 2D map's depth layer.
+    private static bool IsWorldLandmark(NPC npc)
+        => npc.type is NPCID.LunarTowerVortex or NPCID.LunarTowerStardust or NPCID.LunarTowerNebula or NPCID.LunarTowerSolar
+            or NPCID.DD2EterniaCrystal or NPCID.DD2LanePortal;
 
     internal static bool RunsVanillaAI(NPC npc)
         => npc.whoAmI >= 0 && npc.whoAmI < States.Length && Main.npc[npc.whoAmI] == npc
@@ -132,6 +151,22 @@ public static partial class Enemy3D
         {
             NPC spawned = Main.npc[Spawns[i]];
             States[Spawns[i]].Vel = SwungBack(spawned.velocity);
+        }
+        if (npc.type == NPCID.ForceBubble)
+        {
+            int owner = (int)npc.ai[0];
+            if (owner >= 0 && owner < Main.maxNPCs && Main.npc[owner].active && States[owner].Active)
+            {
+                s.Pos = States[owner].Pos;
+                s.Vel = Vector3.Zero;
+                return;
+            }
+        }
+        if (npc.type == NPCID.NebulaHeadcrab && npc.ai[0] == 1f)
+        {
+            s.Pos = TerrariumSystem.Player.Position + new Vector3(0f, Player3D.Height - npc.height / 32f, 0f);
+            s.Vel = Vector3.Zero;
+            return;
         }
         // Casters and the Nebula brain go to the spot TeleportAround picked; anything else
         // that moved itself this far did so within the swung plane.

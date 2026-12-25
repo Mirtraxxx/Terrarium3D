@@ -358,4 +358,152 @@ public static class RangedChecks
         }
         Checks.Assert(failures.Count == 0, string.Join("\n  ", failures));
     }
+
+    // Martian Probe and other non-boss NPCs whose vanilla AI triggers events,
+    // transforms, spawns, or applies debuffs.
+    public static void SpecialNpcs()
+        => AtDepth(failures =>
+        {
+            void Check(bool ok, string what) { if (!ok) failures.Add(what); }
+            Setup();
+            var talkProp = typeof(Player).GetProperty("talkNPC", Any);
+            int savedInvasion = Main.invasionType, savedSize = Main.invasionSize;
+            bool savedMartian = NPC.downedGolemBoss;
+            Main.BestiaryTracker ??= new Terraria.GameContent.Bestiary.BestiaryUnlocksTracker();
+            ContentSamples.NpcBestiaryCreditIdsByNpcNetIds[NPCID.GoblinTinkerer] = "GoblinTinkerer";
+            using var nameHook = new Hook(typeof(NPC).GetMethod("getNewNPCName", Any),
+                new Func<Func<NPC, string>, NPC, string>((_, _) => "Test"));
+            using var talkHook = new Hook(typeof(Player).GetMethod("SetTalkNPC", Any),
+                new Action<Action<Player, int, bool>, Player, int, bool>((_, self, idx, _) => talkProp.SetValue(self, idx)));
+
+            try
+            {
+                // 1. Martian Probe: scans, flees, and starts Martian Madness when player is below it in 3D,
+                //    but does not scan a player 30 tiles away in depth.
+                Setup();
+                Main.invasionType = 0;
+                Main.invasionSize = 0;
+                float zOff = Home + 12f;
+                Stand(Px, zOff);
+                player.ConsumedLifeCrystals = 5;
+                NPC probe = Spawn(NPCID.MartianProbe, Px, zOff);
+                SetProbeY(probe, -(FloorY - 8));
+                bool sawScan = false, sawFlee = false;
+                for (int t = 0; t < 360 && Main.invasionType != InvasionID.MartianMadness; t++)
+                {
+                    Tick();
+                    sawScan |= probe.ai[0] == 1f;
+                    sawFlee |= probe.ai[0] == 2f;
+                }
+                Check(sawScan, "Martian Probe never scanned the player in 3D");
+                Check(sawFlee, "Martian Probe never fled after scanning in 3D");
+                Check(Main.invasionType == InvasionID.MartianMadness && Main.invasionSize > 0,
+                    $"Martian Probe never started Martian Madness (invasionType={Main.invasionType}, size={Main.invasionSize})");
+
+                // Far in depth (30 tiles = 480 px > 352 px): must not scan while beyond 352 px in 3D.
+                Setup();
+                Main.invasionType = 0;
+                Stand(Px, Home + 30f);
+                player.ConsumedLifeCrystals = 5;
+                NPC farProbe = Spawn(NPCID.MartianProbe, Px, Home);
+                SetProbeY(farProbe, -(FloorY - 8));
+                bool scannedFar = false;
+                for (int t = 0; t < 20; t++)
+                {
+                    Tick();
+                    float d3d = Vector3.Distance(Enemy3D.GetWorldCenter(farProbe), TerrariumSystem.Player.Position + Vector3.Up) * 16f;
+                    if (d3d > 360f && farProbe.ai[0] != 0f)
+                        scannedFar = true;
+                }
+                Check(!scannedFar, "Martian Probe scanned a player beyond 352 px in depth");
+
+                // 2. Bound NPC rescue (BoundGoblin -> GoblinTinkerer).
+                Setup();
+                Stand(Px, Home);
+                NPC bound = Spawn(NPCID.BoundGoblin, Px + 2, Home);
+                talkProp.SetValue(player, bound.whoAmI);
+                for (int t = 0; t < 10 && bound.type == NPCID.BoundGoblin; t++)
+                    Tick();
+                talkProp.SetValue(player, -1);
+                Check(bound.type == NPCID.GoblinTinkerer, $"Bound Goblin never rescued (type={bound.type})");
+
+                // 3. Lost Girl -> Nymph when approached.
+                Setup();
+                Stand(Px, Home);
+                NPC girl = Spawn(NPCID.LostGirl, Px + 4, Home);
+                for (int t = 0; t < 60 && girl.type == NPCID.LostGirl; t++)
+                    Tick();
+                Check(girl.type == NPCID.Nymph, $"Lost Girl never transformed into Nymph (type={girl.type})");
+
+                // 4. Truffle Worm -> Truffle Worm Digger when approached.
+                Setup();
+                Stand(Px, Home);
+                NPC worm = Spawn(NPCID.TruffleWorm, Px + 4, Home);
+                for (int t = 0; t < 120 && worm.type == NPCID.TruffleWorm; t++)
+                    Tick();
+                Check(worm.type == NPCID.TruffleWormDigger, $"Truffle Worm never burrowed (type={worm.type})");
+
+                // 5. Medusa petrifies a player facing her.
+                Setup();
+                Stand(Px, Home);
+                NPC medusa = Spawn(NPCID.Medusa, Px + 8, Home);
+                bool stoned = false;
+                for (int t = 0; t < 480 && !stoned; t++)
+                {
+                    player.direction = 1; // facing Medusa at Px + 8
+                    medusa.life = medusa.lifeMax;
+                    Tick();
+                    stoned = player.FindBuffIndex(BuffID.Stoned) >= 0;
+                }
+                Check(stoned, "Medusa never petrified the player in 3D");
+
+                // 6. Lifecycle transforms: Stardust Cell Small -> Big, Vortex Larva -> Hornet, Mothron Egg -> Spawn.
+                Setup();
+                Stand(Px - 12, Home);
+                NPC cell = Spawn(NPCID.StardustCellSmall, Px, Home);
+                NPC larva = Spawn(NPCID.VortexLarva, Px + 6, Home);
+                NPC egg = Spawn(NPCID.MothronEgg, Px + 12, Home);
+                for (int t = 0; t < 920; t++)
+                {
+                    cell.life = cell.lifeMax;
+                    larva.life = larva.lifeMax;
+                    egg.life = egg.lifeMax;
+                    Tick();
+                }
+                Check(cell.type == NPCID.StardustCellBig, $"Stardust Cell Small never grew (type={cell.type})");
+                Check(larva.type == NPCID.VortexHornet, $"Vortex Larva never matured (type={larva.type})");
+                Check(egg.type == NPCID.MothronSpawn, $"Mothron Egg never hatched (type={egg.type})");
+
+                // 7. Martian Officer spawns Force Bubble.
+                Setup();
+                Stand(Px - 10, Home);
+                NPC officer = Spawn(NPCID.MartianOfficer, Px, Home);
+                bool bubble = false;
+                for (int t = 0; t < 30 && !bubble; t++)
+                {
+                    Tick();
+                    bubble = Main.npc.Take(Main.maxNPCs).Any(n => n.active && n.type == NPCID.ForceBubble);
+                }
+                Check(bubble, "Martian Officer never spawned its Force Bubble");
+            }
+            finally
+            {
+                if (player != null) talkProp.SetValue(player, -1);
+                Main.invasionType = savedInvasion;
+                Main.invasionSize = savedSize;
+                NPC.downedGolemBoss = savedMartian;
+            }
+        });
+
+    private static void SetProbeY(NPC npc, float worldY)
+    {
+        npc.Bottom = new Vector2(npc.Bottom.X, -worldY * 16f);
+        var states = (Array)typeof(Enemy3D).GetField("States", Any).GetValue(null);
+        object st = states.GetValue(npc.whoAmI);
+        FieldInfo posF = st.GetType().GetField("Pos");
+        var pos = (Vector3)posF.GetValue(st);
+        pos.Y = worldY;
+        posF.SetValue(st, pos);
+        states.SetValue(st, npc.whoAmI);
+    }
 }

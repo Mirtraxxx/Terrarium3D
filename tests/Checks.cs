@@ -124,6 +124,7 @@ public static class Checks
         ("mod-windows", WindowChecks.CheatSheet),
         ("projectile-depth", ProjectileChecks.Run),
         ("ranged-mobs", RangedChecks.Run),
+        ("special-npcs", RangedChecks.SpecialNpcs),
         ("shot-homing", RangedChecks.ShotHoming),
         ("shot-following", RangedChecks.ShotFollowing),
         ("walker-doors", DoorChecks.Steered),

@@ -16,6 +16,7 @@ public static class AttackVisualChecks
     private static void EnsureWorld()
     {
         SyntheticWorld.Build();
+        Main.SceneMetrics ??= new SceneMetrics();
         Main.tile = Headless.NewTilemap(Main.maxTilesX + 1, Main.maxTilesY + 1);
         for (int i = 0; i < Main.maxProjectiles; i++) Main.projectile[i] ??= new Projectile();
         for (int i = 0; i < Main.maxDust; i++) Main.dust[i] ??= new Dust();
@@ -211,19 +212,31 @@ public static class AttackVisualChecks
             typeof(Lighting).GetMethod("GetColor", new[] { typeof(Point), typeof(Color) }),
             new Func<Func<Point, Color, Color>, Point, Color, Color>((_, _, c) => c));
 
-        int[] takenOver = {
-            ItemID.TerraBlade, ItemID.NightsEdge, ItemID.Starfury,
-            ItemID.EnchantedSword, ItemID.IceBlade, ItemID.BladeofGrass,
+        int[] pureVanilla = {
+            ItemID.TerraBlade, ItemID.NightsEdge, ItemID.Zenith,
             ItemID.Spear, ItemID.DarkLance, ItemID.Sunfury, ItemID.WoodenBoomerang
         };
-        foreach (int id in takenOver)
+        foreach (int id in pureVanilla)
         {
             var item = new Item();
             item.SetDefaults(id);
             if (Melee3D.HandlesExclusively(item))
-                throw new Exception($"Item {id} is still exclusively intercepted by Melee3D");
+                throw new Exception($"Item {id} (noMelee) is still exclusively intercepted by Melee3D");
             if (Melee3D.IsMeleeWeapon(item))
-                throw new Exception($"Item {id} still returns true from Melee3D.IsMeleeWeapon (would double-swing)");
+                throw new Exception($"Item {id} (noMelee) still returns true from Melee3D.IsMeleeWeapon (would double-swing)");
+        }
+
+        // Swords whose blade also hits in vanilla (noMelee == false) MUST keep Melee3D's 3D swing
+        // and depth-correct blade hit, while HandlesExclusively returns false so vanilla fires the projectile once.
+        int[] hybridSwords = { ItemID.Starfury, ItemID.EnchantedSword, ItemID.IceBlade, ItemID.BladeofGrass };
+        foreach (int id in hybridSwords)
+        {
+            var item = new Item();
+            item.SetDefaults(id);
+            if (Melee3D.HandlesExclusively(item))
+                throw new Exception($"Hybrid sword {id} must NOT be exclusively intercepted (vanilla must fire projectile)");
+            if (!Melee3D.IsMeleeWeapon(item))
+                throw new Exception($"Hybrid sword {id} lost Melee3D 3D swing / depth-correct blade hitbox");
         }
 
         // Fire real Terra Blade along -Z through Projectile3D.RunItemCheckIn3D and verify it spawns vanilla proj
@@ -334,6 +347,54 @@ public static class AttackVisualChecks
             throw new Exception($"Terra Blade vanilla projectile did not hit enemy at -Z (life {lifeBefore})");
         if (hits > 2)
             throw new Exception($"Terra Blade hit unexpectedly many times in one swing: {hits}");
+
+        // Prove a hybrid sword (Starfury: noMelee == false, shoot > 0) hits an enemy on the player's
+        // depth layer, does NOT hit an enemy far off in depth, and spawns the real projectile exactly once.
+        foreach (var pr in Main.projectile) pr.active = false;
+        Enemy3D.Reset(); Projectile3D.Reset(); Melee3D.Reset();
+        var sf = new Item();
+        sf.SetDefaults(ItemID.Starfury);
+        player.inventory[0] = sf;
+        player.selectedItem = 0;
+        ContentSamples.ItemsByType[sf.type] = sf;
+        player.controlUseItem = true;
+        player.releaseUseItem = true;
+        player.itemAnimation = 0;
+        player.itemTime = 0;
+
+        var nearNpc = Main.npc[0];
+        nearNpc.SetDefaults(NPCID.BlueSlime);
+        nearNpc.whoAmI = 0; nearNpc.active = true; nearNpc.friendly = false; nearNpc.dontTakeDamage = false;
+        nearNpc.life = nearNpc.lifeMax = 500; nearNpc.defense = 0; nearNpc.width = 40; nearNpc.height = 40;
+        Vector3 nearCenter = new(100.5f, -101.5f, pz - 2.5f);
+        nearNpc.Center = new Vector2(nearCenter.X * 16f, -nearCenter.Y * 16f);
+        st = states.GetValue(0);
+        stType.GetField("Active").SetValue(st, true);
+        stType.GetField("Pos").SetValue(st, new Vector3(nearCenter.X, nearCenter.Y - nearNpc.height / 32f, nearCenter.Z));
+        states.SetValue(st, 0);
+
+        // Far-depth enemy sits right in front of the player in 2D X/Y, but 14 tiles away in Z
+        var farNpc = Main.npc[1];
+        farNpc.SetDefaults(NPCID.BlueSlime);
+        farNpc.whoAmI = 1; farNpc.active = true; farNpc.friendly = false; farNpc.dontTakeDamage = false;
+        farNpc.life = farNpc.lifeMax = 500; farNpc.defense = 0; farNpc.width = 40; farNpc.height = 40;
+        Vector3 farCenter = new(100.5f, -101.5f, pz - 14f);
+        farNpc.Center = new Vector2(nearCenter.X * 16f, -nearCenter.Y * 16f);
+        st = states.GetValue(1);
+        stType.GetField("Active").SetValue(st, true);
+        stType.GetField("Pos").SetValue(st, new Vector3(farCenter.X, farCenter.Y - farNpc.height / 32f, farCenter.Z));
+        states.SetValue(st, 1);
+
+        if (!Melee3D.TryAttack(player, TerrariumSystem.Player, eye, -Vector3.UnitZ, out _))
+            throw new Exception("Melee3D.TryAttack must swing Starfury (noMelee == false)");
+        int sfSpawned = Projectile3D.RunItemCheckIn3D(static p => p.ItemCheck(), player, eye, -Vector3.UnitZ);
+        if (sfSpawned != 1)
+            throw new Exception($"Starfury vanilla ItemCheck must spawn exactly 1 projectile, got {sfSpawned}");
+        for (int t = 0; t < 20; t++) Melee3D.Update(1f / 60f, player, TerrariumSystem.Player);
+        if (nearNpc.life >= 500)
+            throw new Exception($"Starfury 3D swing failed to hit enemy in front on player's layer (life {nearNpc.life})");
+        if (farNpc.life < 500)
+            throw new Exception($"Starfury wrongly hit enemy 14 tiles off in depth (life {farNpc.life})");
     }
 
     public static void DustUsesSpawnerDepth()

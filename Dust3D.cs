@@ -260,10 +260,10 @@ public static class Dust3D
                 col = new Color((byte)(col.R * fade), (byte)(col.G * fade), (byte)(col.B * fade), (byte)(col.A * fade));
             }
             float nearScaleCap = 1f;
-            if (distSq < 4.0f * 4.0f)
+            if (distSq < 6.0f * 6.0f)
             {
                 float dist = MathF.Sqrt(distSq);
-                nearScaleCap = Math.Clamp(dist / 3.2f, 0.22f, 1f);
+                nearScaleCap = Math.Clamp(dist / 5.0f, 0.16f, 1f);
             }
 
             Rectangle f = d.frame;

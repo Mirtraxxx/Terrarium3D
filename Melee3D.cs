@@ -11,7 +11,7 @@ namespace Terrarium3D;
 
 public static class Melee3D
 {
-    private enum Kind { None, Slash, Chop, Jab, Spear, Boomerang, Flail, Beam, Star, Spore, Wave, Burst }
+    private enum Kind { None, Slash, Chop, Jab, Burst }
 
     // Separate combat and cosmetic slots so a shower of sparks cannot evict a projectile.
     private sealed class Effect3D
@@ -21,8 +21,7 @@ public static class Melee3D
         public float Age, Life, Reach, Knock;
         public Vector3 Pos, Aim, Right, Up, Velocity;
         public Color Tint;
-        public bool Returning, Triggered;
-        public int HitCount;
+        public bool Triggered;
         public readonly float[] NextHit = new float[Main.maxNPCs];
     }
 
@@ -66,10 +65,12 @@ public static class Melee3D
         // Consumable thrown weapons (Shuriken, Throwing Knife, Grenade...)
         // are handled by RangedMagic3D, never as a boomerang/slash.
         if (item.consumable && item.shoot != ProjectileID.None) return Kind.None;
-        // Projectile-shooting melee weapons (projectile swords, boomerangs, spears, flails, yoyos,
-        // whips, Zenith, etc.) run through vanilla ItemCheck -> Projectile3D -> VanillaDraw3D
-        // so visuals, damage, reach, cooldown, mana and pot-breaking match vanilla with zero double-hit.
-        if (item.shoot > ProjectileID.None) return Kind.None;
+        // Pure-projectile melee weapons (noMelee == true: projectile-only swords, boomerangs,
+        // spears, flails, yoyos, whips, Zenith) run solely through vanilla ItemCheck ->
+        // Projectile3D -> VanillaDraw3D. Swords whose blade also hits in vanilla (noMelee == false:
+        // Starfury, Enchanted Sword, Ice Blade, Blade of Grass, etc.) keep Melee3D's 3D blade
+        // swing and depth-correct hit while vanilla ItemCheck fires the real projectile once.
+        if (item.shoot > ProjectileID.None && item.noMelee) return Kind.None;
         return item.useStyle switch
         {
             ItemUseStyleID.Rapier => Kind.Jab,
@@ -91,15 +92,13 @@ public static class Melee3D
     private static Color Palette(int type) => type switch
     {
         ItemID.Starfury => new Color(255, 113, 195),
-        ItemID.TerraBlade => new Color(72, 255, 130),
-        ItemID.IceBlade or ItemID.IceBoomerang => new Color(143, 224, 255),
-        ItemID.EnchantedSword or ItemID.EnchantedBoomerang => new Color(49, 255, 235),
-        ItemID.BladeofGrass or ItemID.ThornChakram => new Color(111, 247, 57),
-        ItemID.FieryGreatsword or ItemID.Flamarang or ItemID.FlamingMace or ItemID.Sunfury => new Color(255, 91, 19),
-        ItemID.NightsEdge or ItemID.DarkLance => new Color(159, 68, 255),
+        ItemID.IceBlade => new Color(143, 224, 255),
+        ItemID.EnchantedSword => new Color(49, 255, 235),
+        ItemID.BladeofGrass => new Color(111, 247, 57),
+        ItemID.FieryGreatsword => new Color(255, 91, 19),
         ItemID.LightsBane => new Color(111, 76, 200),
-        ItemID.BloodButcherer or ItemID.TheMeatball or ItemID.TheRottedFork => new Color(255, 35, 66),
-        ItemID.Muramasa or ItemID.BlueMoon => new Color(39, 169, 255),
+        ItemID.BloodButcherer => new Color(255, 35, 66),
+        ItemID.Muramasa => new Color(39, 169, 255),
         _ => new Color(218, 227, 255)
     };
 
@@ -138,8 +137,7 @@ public static class Melee3D
         e.Age = 0;
         e.Side = _side;
         e.Tint = Palette(type);
-        e.Returning = e.Triggered = false;
-        e.HitCount = 0;
+        e.Triggered = false;
         e.Reach = 1;
         if (kind != Kind.Burst) Array.Clear(e.NextHit);
         return e;
@@ -220,9 +218,7 @@ public static class Melee3D
         {
             Kind.Chop => 3.2f,
             Kind.Jab => 3.65f,
-            Kind.Spear => 6.8f,
-            _ => item.type == ItemID.TerraBlade ? 5.4f :
-                item.type is ItemID.FieryGreatsword or ItemID.NightsEdge ? 5.1f :
+            _ => item.type == ItemID.FieryGreatsword ? 5.1f :
                 Math.Clamp(2.4f + item.width * .035f, 3f, 4.45f)
         } * item.scale;
         if (kind == Kind.Chop)
@@ -241,8 +237,6 @@ public static class Melee3D
         cooldown = Math.Clamp(item.useAnimation / 60f, .14f, .55f);
         if (kind == Kind.Jab) cooldown = Math.Clamp(item.useTime / 70f, .12f, .24f);
         if (item.type == ItemID.Muramasa) cooldown *= .8f;
-        if (item.type == ItemID.TerraBlade) cooldown *= .7f;
-        if (kind is Kind.Flail or Kind.Boomerang) cooldown = Math.Max(cooldown, .47f);
         float meleeSpeed = MathF.Max(0.25f, local.GetAttackSpeed(DamageClass.Melee));
         cooldown = Math.Clamp(cooldown / meleeSpeed, 0.05f, 1.2f);
         _side = -_side;
@@ -254,46 +248,18 @@ public static class Melee3D
         {
             var e = Spawn(k, type, pos, dir, life);
             e.Damage = Math.Max(1, (int)MathF.Round(damage * multiplier));
-            e.Knock = k == Kind.Flail ? Math.Max(8f, knock * 1.5f) : knock;
+            e.Knock = knock;
             e.Crit = crit;
             e.Reach = reach;
             return e;
         }
 
-        var swing = Attack(kind, hand, aim, kind is Kind.Boomerang or Kind.Flail ? 1.65f : cooldown, 1);
-        swing.Velocity = aim * (kind == Kind.Flail ? 22f : 26f);
+        var swing = Attack(kind, hand, aim, cooldown, 1);
         if (kind == Kind.Chop) Strike(local, swing, hand, Trace(hand, aim, reach), .56f);
         Breakables3D.Swing(hand, aim, reach, at => Burst(at, ItemID.CopperBroadsword, 0.7f));
-        switch (type)
-        {
-            case ItemID.Starfury:
-                Vector3 offset = target - hand;
-                if (offset.LengthSquared() > 400) target = hand + aim * 20;
-                Attack(Kind.Star, target + Vector3.Up * 13, Vector3.Down, .43f, 1.15f).Velocity = Vector3.Down * (13 / .43f);
-                break;
-            case ItemID.EnchantedSword or ItemID.IceBlade:
-                Attack(Kind.Beam, external ? hand : eye, aim, 1.25f, .82f).Velocity = aim * 24;
-                break;
-            case ItemID.BladeofGrass:
-                for (int i = -1; i <= 1; i++)
-                    Attack(Kind.Spore, hand, aim, 1.55f, .25f).Velocity = aim * 5 + swing.Right * (i * 1.65f) + Vector3.Up * .45f;
-                break;
-            case ItemID.NightsEdge:
-                for (int i = -1; i <= 1; i += 2)
-                {
-                    var wave = Attack(Kind.Wave, hand, aim, .52f, .4f);
-                    wave.Side = i;
-                    wave.Velocity = aim * 13 + swing.Right * (i * 2.5f);
-                }
-                break;
-            case ItemID.TerraBlade:
-                var terraWave = Attack(Kind.Wave, hand, aim, 2.2f, 1f);
-                terraWave.Velocity = aim * 30f;
-                WeaponVfx3D.SpawnTerraWave(hand, aim, 30f);
-                SoundEngine.PlaySound(SoundID.Item60, local.Center);
-                break;
-        }
-        SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
+        // Projectile-shooting swords (noMelee == false) let vanilla ItemCheck play UseSound and fire the real projectile once.
+        if (item.shoot <= ProjectileID.None)
+            SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
         return true;
     }
 
@@ -326,9 +292,9 @@ public static class Melee3D
         Enemy3D.ApplyKnockback(n, Unit(e.Aim, Vector3.UnitX) * Math.Clamp(e.Knock * 1.5f, 2.5f, 10f) + Vector3.Up * 1.5f);
         int buff = e.Type switch
         {
-            ItemID.IceBlade or ItemID.IceBoomerang => BuffID.Frostburn,
-            ItemID.BladeofGrass or ItemID.ThornChakram => BuffID.Poisoned,
-            ItemID.FieryGreatsword or ItemID.FlamingMace or ItemID.Flamarang or ItemID.Sunfury => BuffID.OnFire,
+            ItemID.IceBlade => BuffID.Frostburn,
+            ItemID.BladeofGrass => BuffID.Poisoned,
+            ItemID.FieryGreatsword => BuffID.OnFire,
             _ => 0
         };
         if (n.active && buff != 0) n.AddBuff(buff, 180);
@@ -356,19 +322,9 @@ public static class Melee3D
         {
             NPC n = Main.npc[i];
             if (e.NextHit[i] > e.Age || !Enemy(n, local) || !Contact(n, a, b, radius, out Vector3 point)) continue;
-            if ((e.Kind is Kind.Chop or Kind.Slash or Kind.Jab or Kind.Spear) &&
+            if ((e.Kind is Kind.Chop or Kind.Slash or Kind.Jab) &&
                 Vector3.Dot(Center(n) - a, e.Aim) <= 0) continue;
-            if (e.Kind == Kind.Wave && e.Type == ItemID.TerraBlade)
-            {
-                if (e.HitCount >= 3) continue;
-                e.HitCount++;
-            }
-            e.NextHit[i] = e.Kind switch
-            {
-                Kind.Spore => e.Age + .55f,
-                Kind.Spear => e.Age + e.Life * .46f,
-                _ => float.PositiveInfinity
-            };
+            e.NextHit[i] = float.PositiveInfinity;
             Damage(local, e, n, point, 1);
             if (e.Type == ItemID.FieryGreatsword && !e.Triggered)
             {
@@ -419,78 +375,13 @@ public static class Melee3D
                         }
                         break;
                     case Kind.Jab:
-                    case Kind.Spear:
                         e.Pos = hand;
-                        Strike(local, e, hand, Trace(hand, e.Aim, Extension(t) * e.Reach), e.Kind == Kind.Jab ? .42f : .5f);
-                        break;
-                    case Kind.Star:
-                        e.Pos += e.Velocity * elapsed;
-                        if (t >= 1) Explode(local, e, e.Pos, 2.8f, 1);
-                        break;
-                    case Kind.Beam:
-                    case Kind.Spore:
-                    case Kind.Wave:
-                    case Kind.Boomerang:
-                    case Kind.Flail:
-                        Fly(local, e, hand, elapsed);
+                        Strike(local, e, hand, Trace(hand, e.Aim, Extension(t) * e.Reach), .42f);
                         break;
                 }
                 if (t >= 1) e.Kind = Kind.None;
             }
         }
-    }
-
-    private static void Fly(Player local, Effect3D e, Vector3 hand, float dt)
-    {
-        bool thrown = e.Kind is Kind.Boomerang or Kind.Flail;
-        bool flail = e.Kind == Kind.Flail;
-        if (thrown)
-        {
-            float turn = flail ? .31f : .42f;
-            if (!e.Returning && e.Age >= turn)
-            {
-                e.Returning = true;
-                Array.Clear(e.NextHit);
-            }
-            if (e.Returning)
-            {
-                Vector3 home = hand - e.Pos;
-                if (home.LengthSquared() < .28f) { e.Kind = Kind.None; return; }
-                Vector3 desired = Unit(home, -e.Aim) * 32;
-                e.Velocity = Vector3.Lerp(e.Velocity, desired, Math.Min(1, dt * (flail ? 21 : 14)));
-            }
-            else
-            {
-                e.Velocity += e.Right * (dt * e.Side * (flail ? 37 : 23));
-                if (flail) e.Velocity.Y -= 25 * dt;
-            }
-        }
-        if (e.Kind == Kind.Spore)
-        {
-            e.Velocity *= MathF.Exp(-dt * 1.4f);
-            e.Velocity.Y += MathF.Sin(e.Age * 8) * dt;
-        }
-        Vector3 next = e.Pos + e.Velocity * dt;
-        if (!e.Returning && Solid(next))
-        {
-            Burst(e.Pos, e.Type, .9f);
-            if (!thrown) { e.Kind = Kind.None; return; }
-            Vector3 normal = Solid(new Vector3(next.X, e.Pos.Y, e.Pos.Z)) ? Vector3.UnitX :
-                Solid(new Vector3(e.Pos.X, next.Y, e.Pos.Z)) ? Vector3.UnitY : Vector3.UnitZ;
-            e.Velocity = Vector3.Reflect(e.Velocity, normal) * .72f;
-            e.Returning = true;
-            Array.Clear(e.NextHit);
-            return;
-        }
-        float radius = e.Kind switch
-        {
-            Kind.Spore => 1.18f,
-            Kind.Wave => 1.55f,
-            Kind.Flail => .72f,
-            _ => .47f
-        };
-        Strike(local, e, e.Pos, next, radius);
-        e.Pos = next;
     }
 
     private static void Triangle(Vector3 a, Vector3 b, Vector3 c, Color ca, Color cb, Color cc)
@@ -583,78 +474,6 @@ public static class Melee3D
         }
     }
 
-    private static void DrawFlight(Effect3D e, Vector3 hand, float t)
-    {
-        Vector3 p = e.Pos;
-        Color c = e.Tint;
-        Vector3 dir = Unit(e.Velocity, e.Aim);
-        if (e.Kind == Kind.Spore)
-        {
-            for (int i = 0; i < 8; i++)
-            {
-                float a = i * 2.4f + e.Age * 3;
-                Vector3 mote = p + new Vector3(MathF.Sin(a), MathF.Sin(2 * a), MathF.Cos(a)) * .56f;
-                Glow(mote, .34f, c * ((1 - t) * .75f));
-            }
-            Glow(p, 1.3f, c * ((1 - t) * .36f));
-            return;
-        }
-        if (e.Kind == Kind.Wave)
-        {
-            if (e.Type == ItemID.TerraBlade) return;
-            Vector3 side = (e.Right + e.Up * e.Side) * .7071f;
-            Vector3 last = p - e.Aim - side * 1.6f;
-            for (int i = 1; i <= 16; i++)
-            {
-                float u = i / 8f - 1;
-                Vector3 next = p - e.Aim * (u * u) + side * (u * 1.6f);
-                Streak(last, next, .025f + .16f * (1 - u * u), c * (1 - t), c * (1 - t));
-                last = next;
-            }
-            return;
-        }
-        Glow(p, .94f, c * .75f);
-        Streak(p - dir * (e.Kind == Kind.Star ? 5 : 2.3f), p, .14f, Color.Transparent, c);
-        if (e.Kind == Kind.Star)
-        {
-            for (int i = 0; i < 5; i++)
-            {
-                float a = i * MathHelper.TwoPi / 5 + t * 5;
-                Vector3 ray = _cameraRight * MathF.Sin(a) + _cameraUp * MathF.Cos(a);
-                Vector3 edge = Vector3.Cross(ray, _cameraBack) * .22f;
-                Triangle(p - edge, p + edge, p + ray * .78f, Color.White, Color.White, Color.Gold);
-            }
-        }
-        else if (e.Kind == Kind.Beam)
-        {
-            Vector3 edge = e.Right * MathF.Cos(t * 12) + e.Up * MathF.Sin(t * 12);
-            Vector3 hilt = p - dir * .94f;
-            Triangle(hilt - edge * .19f, hilt + edge * .19f, p + dir * .92f, c, c, Color.White);
-            Streak(hilt - edge * .45f, hilt + edge * .45f, .055f, c, c);
-            Streak(hilt - dir * .44f, p + dir * .92f, .045f, c, Color.White);
-            Ring(p, e.Right, e.Up, .32f, .016f, c * .8f);
-        }
-        else if (e.Kind == Kind.Flail)
-        {
-            Vector3 shaft = Unit(p - hand, e.Aim);
-            Vector3 cross = Unit(Vector3.Cross(shaft, _cameraBack), _cameraRight);
-            int links = Math.Clamp((int)(Vector3.Distance(p, hand) * 4), 1, 60);
-            for (int i = 0; i < links; i++)
-            {
-                Vector3 center = Vector3.Lerp(hand, p, (i + .5f) / links);
-                Ring(center, shaft, cross * (i % 2 == 0 ? .56f : .28f), .154f, .021f, Color.LightSlateGray, 8);
-            }
-            Ring(p, _cameraRight, _cameraUp, .45f, .09f, c);
-            for (int i = 0; i < 9; i++)
-            {
-                float a = e.Age * 15 + i * MathHelper.TwoPi / 9;
-                Vector3 axis = _cameraRight * MathF.Cos(a) + _cameraUp * MathF.Sin(a);
-                Vector3 edge = Vector3.Cross(axis, _cameraBack) * .13f;
-                Triangle(p + axis * .35f - edge, p + axis * .35f + edge, p + axis * .74f, c, c, Color.White);
-            }
-        }
-    }
-
     private static void ItemQuad(GraphicsDevice gd, int type, Vector3 center, Vector3 x, Vector3 y)
     {
         if ((uint)type >= TextureAssets.Item.Length) return;
@@ -684,8 +503,7 @@ public static class Melee3D
         if (swing != null)
         {
             float t = swing.Age / swing.Life;
-            if (swing.Kind is Kind.Flail or Kind.Boomerang) return;
-            if (swing.Kind is Kind.Jab or Kind.Spear)
+            if (swing.Kind == Kind.Jab)
             {
                 blade = swing.Aim;
                 length = Math.Max(length * .68f, swing.Reach * Extension(t));
@@ -736,8 +554,8 @@ public static class Melee3D
             {
                 if (e.Kind == Kind.None) continue;
                 float t = e.Age / e.Life;
-                if (e.Type == local.HeldItem.type && (e.Kind is Kind.Slash or Kind.Chop or Kind.Spear
-                    or Kind.Jab or Kind.Boomerang or Kind.Flail) && (swing == null || e.Age < swing.Age))
+                if (e.Type == local.HeldItem.type && (e.Kind is Kind.Slash or Kind.Chop or Kind.Jab)
+                    && (swing == null || e.Age < swing.Age))
                     swing = e;
                 switch (e.Kind)
                 {
@@ -761,24 +579,13 @@ public static class Melee3D
                             Glow(tip, .65f, Color.Gold * fade);
                         }
                         break;
-                    case Kind.Spear:
                     case Kind.Jab:
                         Vector3 end = e.Pos + e.Aim * (e.Reach * Extension(t));
-                        Streak(e.Pos, end, e.Kind == Kind.Jab ? .042f : .079f, e.Tint * .3f, Color.White);
+                        Streak(e.Pos, end, .042f, e.Tint * .3f, Color.White);
                         Glow(end, .38f, e.Tint);
                         for (int i = 1; i <= 3; i++)
                             Ring(Vector3.Lerp(e.Pos, end, i * .29f), e.Right, e.Up,
                                 (.55f - i * .12f) * (.5f + t), .018f, e.Tint * (1 - t));
-                        break;
-                    default:
-                        if (e.Kind == Kind.Boomerang)
-                        {
-                            float a = e.Age * 25;
-                            Vector3 x = _cameraRight * MathF.Cos(a) + _cameraUp * MathF.Sin(a);
-                            Vector3 y = _cameraUp * MathF.Cos(a) - _cameraRight * MathF.Sin(a);
-                            ItemQuad(gd, e.Type, e.Pos, x * .68f, y * .68f);
-                        }
-                        DrawFlight(e, hand, t);
                         break;
                 }
             }

@@ -70,6 +70,7 @@ public static class VanillaDraw3D
     private static BasicEffect _effect;
     private static Texture2D _white;
     private static Texture2D _ribbonTex;
+    private static Texture2D _softCrossTex;
 
     // Capture state
     private static bool _capturing;
@@ -147,6 +148,32 @@ public static class VanillaDraw3D
         return _ribbonTex;
     }
 
+    // Soft cross-section glow (1.0 along length, smooth falloff across width) so strip vertex colors
+    // control longitudinal fade without double-multiplying.
+    private static Texture2D GetSoftCrossTex(GraphicsDevice gd)
+    {
+        if (_softCrossTex == null || _softCrossTex.IsDisposed || _softCrossTex.GraphicsDevice != gd)
+        {
+            _softCrossTex?.Dispose();
+            const int w = 2, h = 32;
+            var px = new Color[w * h];
+            for (int y = 0; y < h; y++)
+            {
+                float v = (y + 0.5f) / h * 2f - 1f;
+                float edge = MathF.Max(0f, 1f - MathF.Abs(v));
+                float across = edge * edge * (3f - 2f * edge);
+                float core = MathF.Pow(edge, 3.5f);
+                byte r = (byte)(255f * Math.Clamp(across * 0.92f + core * 0.35f, 0f, 1f));
+                byte a = (byte)(255f * Math.Clamp(across * 0.85f, 0f, 1f));
+                var c = new Color(r, r, r, a);
+                for (int x = 0; x < w; x++) px[y * w + x] = c;
+            }
+            _softCrossTex = new Texture2D(gd, w, h);
+            _softCrossTex.SetData(px);
+        }
+        return _softCrossTex;
+    }
+
     public static void Dispose()
     {
         _effect?.Dispose();
@@ -155,6 +182,8 @@ public static class VanillaDraw3D
         _white = null;
         _ribbonTex?.Dispose();
         _ribbonTex = null;
+        _softCrossTex?.Dispose();
+        _softCrossTex = null;
         _multiplyState?.Dispose();
         _multiplyState = null;
     }
@@ -509,7 +538,6 @@ public static class VanillaDraw3D
         if (len < 2 || colorFunction == null || widthFunction == null) return;
         _padPos.Clear();
         _padRot.Clear();
-        bool isOldPos = ReferenceEquals(positions, _captureProj?.oldPos);
         for (int i = 0; i < len && positions[i] != Vector2.Zero; i++)
         {
             Vector2 p0 = positions[i];
@@ -549,7 +577,7 @@ public static class VanillaDraw3D
                 Color = colorFunction(prog),
                 HalfWidth = widthFunction(prog),
                 Progress = prog,
-                OldPosIndex = isOldPos ? -1 : -1, // resolved by position match below
+                OldPosIndex = -1, // resolved by position match in ResolveWorldPos
             };
         }
         _strips.Add(new CapturedStrip
@@ -621,10 +649,11 @@ public static class VanillaDraw3D
         bool swungForAttach = false;
         float attachHx = 1f, attachHz = 0f, attachOriginX = 0f, attachPlayerZ = 0f, attachDistXZ = 0f;
 
-        // Player-anchored attachments (whips, yoyos, flails) compute their string/chain/segments
+        // Player-anchored attachments (whips, yoyos, flails, spears) compute their geometry
         // from the 2D X gap to owner.MountedCenter; swing into the real 3D distance while capturing.
         if (proj.owner >= 0 && proj.owner < Main.player.Length && Main.player[proj.owner] is { } attachOwner
-            && (proj.aiStyle is ProjAIStyleID.Yoyo or ProjAIStyleID.Flail or ProjAIStyleID.Whip || ProjectileID.Sets.IsAWhip[proj.type] || proj.bobber))
+            && (proj.aiStyle is ProjAIStyleID.Yoyo or ProjAIStyleID.Flail or ProjAIStyleID.Whip or ProjAIStyleID.Spear or ProjAIStyleID.ShortSword
+                || ProjectileID.Sets.IsAWhip[proj.type] || proj.bobber))
         {
             float pzNow = Projectile3D.GetZ(proj);
             attachPlayerZ = TerrariumSystem.Player.Position.Z;
@@ -1009,7 +1038,10 @@ public static class VanillaDraw3D
         {
             var strip = _strips[s];
             if (strip.Count < 2) continue;
-            Texture2D tex = strip.IsFinalFractal ? GetRibbonTex(gd) : GetWhite(gd);
+        bool isEmpress = strip.ProjType == ProjectileID.EmpressBlade;
+        Texture2D tex = strip.IsFinalFractal ? GetRibbonTex(gd)
+            : isEmpress ? GetSoftCrossTex(gd)
+            : GetWhite(gd);
             EnsureVerts((strip.Count - 1) * 6);
 
             Vector3 prevP = default, prevSide = default;
@@ -1023,6 +1055,8 @@ public static class VanillaDraw3D
                 ref readonly StripVert v = ref _stripVerts[strip.Offset + i];
                 Vector3 p = ResolveWorldPos(proj, v.Position, v.OldPosIndex, camRight, Vector3.Up, out _);
                 if (hasTilt) p = ApplyTilt(p, tiltPivot, tiltAxis, tiltCos, tiltSin);
+                if (hasPrev && isEmpress && Vector3.DistanceSquared(p, prevP) < 0.08f * 0.08f)
+                    continue;
 
                 Vector3 tangent;
                 if (i + 1 < strip.Count)
@@ -1031,6 +1065,7 @@ public static class VanillaDraw3D
                     Vector3 np = ResolveWorldPos(proj, nextV.Position, nextV.OldPosIndex, camRight, Vector3.Up, out _);
                     if (hasTilt) np = ApplyTilt(np, tiltPivot, tiltAxis, tiltCos, tiltSin);
                     tangent = np - p;
+                    if (tangent.LengthSquared() < 1e-5f && hasPrev) tangent = p - prevP;
                 }
                 else if (hasPrev)
                 {
@@ -1044,14 +1079,34 @@ public static class VanillaDraw3D
                 // Billboard width toward camera so ribbons never vanish edge-on from first-person eye
                 Vector3 toEye = eye - p;
                 Vector3 sideDir = Vector3.Cross(tangent, toEye);
-                if (sideDir.LengthSquared() < 1e-6f) sideDir = camRight;
+                if (sideDir.LengthSquared() < 1e-6f) sideDir = hasPrev ? prevSide : camRight;
                 else sideDir = Vector3.Normalize(sideDir);
-                if (hasPrev && Vector3.Dot(sideDir, prevSide) < 0f)
-                    sideDir = -sideDir;
+                if (hasPrev)
+                {
+                    if (Vector3.Dot(sideDir, prevSide) < 0f) sideDir = -sideDir;
+                    if (isEmpress)
+                    {
+                        Vector3 blended = prevSide * 0.35f + sideDir * 0.65f;
+                        sideDir = blended.LengthSquared() > 1e-6f ? Vector3.Normalize(blended) : prevSide;
+                    }
+                }
 
                 float hw = v.HalfWidth / 16f;
-                Vector3 side = sideDir * hw;
                 Color col = v.Color;
+                if (isEmpress)
+                {
+                    // Single clean wedge taper (0=hilt -> 1=tail); color alpha comes once from v.Color
+                    float taper = MathHelper.Lerp(1.0f, 0.08f, v.Progress);
+                    hw = (19f / 16f) * taper;
+                    col = v.Color;
+                    // Boost slightly to stay bright and translucent over grass without clipping solid
+                    col = new Color(
+                        (byte)Math.Min(255, (int)(col.R * 1.15f)),
+                        (byte)Math.Min(255, (int)(col.G * 1.15f)),
+                        (byte)Math.Min(255, (int)(col.B * 1.15f)),
+                        (byte)Math.Min(255, (int)(col.A * 0.9f)));
+                }
+                Vector3 side = sideDir * hw;
                 if (NearEyeFade(eye, p, hw * 2f, isGhost: true, out float fade))
                     col = ScaleColor(col, fade);
                 else
@@ -1117,25 +1172,131 @@ public static class VanillaDraw3D
         bool isYoyo = proj.aiStyle == ProjAIStyleID.Yoyo || proj.bobber;
         bool isFlail = proj.aiStyle == ProjAIStyleID.Flail;
         bool isWhip = proj.aiStyle == ProjAIStyleID.Whip || ProjectileID.Sets.IsAWhip[proj.type];
-        bool isAttachProj = _lastSwungAttach && (isYoyo || isFlail || isWhip);
+        bool isSpear = proj.aiStyle is ProjAIStyleID.Spear or ProjAIStyleID.ShortSword;
+        bool isAttachProj = _lastSwungAttach && (isYoyo || isFlail || isWhip || isSpear);
         bool hasTilt = TryGetPlaneTilt(proj, out var tiltPivot, out var tiltAxis, out float tiltCos, out float tiltSin);
         Texture2D fishingTex = TextureAssets.FishingLine?.IsLoaded == true ? TextureAssets.FishingLine.Value : null;
+        Texture2D projTex = (uint)proj.type < (uint)TextureAssets.Projectile.Length && TextureAssets.Projectile[proj.type]?.IsLoaded == true
+            ? TextureAssets.Projectile[proj.type].Value : null;
         bool drewContinuousYoyoString = false;
 
         Vector3 attachOwner3D = default;
         Vector3 projCenter3D = new(proj.Center.X / 16f, -proj.Center.Y / 16f, Projectile3D.GetZ(proj));
+        bool isFpAttach = false;
+        Vector3 camFwd = Vector3.Normalize(Vector3.Cross(camUp, camRight));
+        Vector3 mcWorld = default;
         if (isAttachProj)
         {
-            Vector3 mcWorld = new(_lastAttachOriginX / 16f, -Main.player[proj.owner].MountedCenter.Y / 16f, _lastAttachPlayerZ);
-            bool fp = Vector3.DistanceSquared(eye, mcWorld) < 6.25f;
-            Vector3 fwd = Vector3.Normalize(Vector3.Cross(camUp, camRight));
-            attachOwner3D = fp ? eye + fwd * 0.65f + camRight * 0.28f - camUp * 0.28f : mcWorld;
+            mcWorld = new(_lastAttachOriginX / 16f, -Main.player[proj.owner].MountedCenter.Y / 16f, _lastAttachPlayerZ);
+            isFpAttach = Vector3.DistanceSquared(eye, mcWorld) < 6.25f;
+            attachOwner3D = isFpAttach ? eye + camFwd * 0.62f + camRight * 0.28f - camUp * 0.26f : mcWorld;
+        }
+
+        // Precompute whip curve anchors so each segment aligns to its real local tangent
+        Vector3[] whipAnchors = null;
+        if (isAttachProj && isWhip)
+        {
+            whipAnchors = new Vector3[_sprites.Count];
+            float mcY = Main.player[proj.owner].MountedCenter.Y;
+            float maxAlongPx = 1f;
+            for (int k = 0; k < _sprites.Count; k++)
+                maxAlongPx = MathF.Max(maxAlongPx, MathF.Abs(_sprites[k].Position.X - _lastAttachOriginX));
+            float spanTiles = MathF.Max(1.5f, Vector3.Distance(mcWorld, projCenter3D));
+            Vector3 lashTarget = eye + camFwd * MathF.Min(spanTiles * 0.75f + 2.5f, 7.2f) + camRight * 0.15f - camUp * 0.05f;
+            Vector3 lashFwd = lashTarget - attachOwner3D;
+            lashFwd = lashFwd.LengthSquared() > 1e-4f ? Vector3.Normalize(lashFwd) : camFwd;
+            Vector3 lashRight = Vector3.Normalize(-camRight * 0.92f + camUp * 0.39f);
+            Vector3 lashUp = Vector3.Normalize(camUp * 0.92f + camRight * 0.39f);
+            float whipReach = MathF.Max(3.2f, MathF.Min(spanTiles * 0.72f + 1.8f, 6.4f));
+            for (int k = 0; k < _sprites.Count; k++)
+            {
+                Vector2 wp = _sprites[k].Position;
+                if (isFpAttach)
+                {
+                    float alongNorm = (wp.X - _lastAttachOriginX) / maxAlongPx;
+                    float liftTiles = -(wp.Y - mcY) / 16f;
+                    // Place whip in a compact sweeping side-to-front arc so the full S-curve and tip stay visible
+                    float arch = MathF.Sin(Math.Clamp(alongNorm, 0f, 1f) * MathF.PI) * 1.15f;
+                    whipAnchors[k] = attachOwner3D
+                        + lashFwd * (alongNorm * whipReach)
+                        + lashRight * (arch + MathF.Abs(liftTiles) * 0.25f)
+                        + lashUp * (liftTiles * 0.55f);
+                }
+                else
+                {
+                    float alongTiles = (wp.X - _lastAttachOriginX) / 16f;
+                    float wx = _lastAttachOriginX / 16f + alongTiles * _lastAttachHx;
+                    float wz = _lastAttachPlayerZ + alongTiles * _lastAttachHz;
+                    whipAnchors[k] = new Vector3(wx, -wp.Y / 16f, wz);
+                }
+            }
         }
 
         for (int i = 0; i < _sprites.Count; i++)
         {
             CapturedSprite sp = _sprites[i];
             if (sp.Texture == null || sp.Texture.IsDisposed) continue;
+
+            // Rigid 3D lance for spears / shortswords: solid and thrusting from hand toward crosshair
+            if (isAttachProj && isSpear)
+            {
+                if (sp.Texture == projTex)
+                {
+                    if (vc > 0) { FlushBatch(gd, batchTex, batchBlend, vc); vc = 0; }
+                    int stw = sp.Texture.Width, sth = sp.Texture.Height;
+                    Rectangle ssrc = sp.HasSource ? sp.Source : new Rectangle(0, 0, stw, sth);
+                    float sdw = sp.DestSize.X > 0f ? sp.DestSize.X : ssrc.Width * sp.Scale.X;
+                    float sdh = sp.DestSize.Y > 0f ? sp.DestSize.Y : ssrc.Height * sp.Scale.Y;
+                    float diagLen = MathF.Sqrt(sdw * sdw + sdh * sdh) / 16f;
+                    float distWorld = MathF.Max(1.8f, Vector3.Distance(mcWorld, projCenter3D));
+                    Vector3 aimWorld = projCenter3D - mcWorld;
+                    aimWorld = aimWorld.LengthSquared() > 1e-4f ? Vector3.Normalize(aimWorld) : camFwd;
+                    Vector3 hand = isFpAttach ? eye + camFwd * 1.45f + camRight * 0.48f - camUp * 0.34f : mcWorld;
+                    Vector3 tip3D, shaftDir;
+                    if (isFpAttach)
+                    {
+                        float thrustDist = Math.Clamp(distWorld * 1.15f + 2.8f, 5.2f, 9.8f);
+                        tip3D = eye + camFwd * thrustDist;
+                        shaftDir = Vector3.Normalize(tip3D - hand);
+                    }
+                    else
+                    {
+                        shaftDir = aimWorld;
+                        tip3D = projCenter3D;
+                    }
+                    float maxLen = isFpAttach ? MathF.Min(diagLen, Vector3.Distance(hand, tip3D)) : diagLen;
+                    Vector3 butt3D = tip3D - shaftDir * maxLen;
+                    Vector3 mid3D = (tip3D + butt3D) * 0.5f;
+                    Vector3 sideDir = Vector3.Cross(shaftDir, eye - mid3D);
+                    if (sideDir.LengthSquared() < 1e-6f) sideDir = camRight;
+                    else sideDir = Vector3.Normalize(sideDir);
+                    float halfPerp = isFpAttach ? maxLen * 0.38f : maxLen * 0.5f;
+
+                    float su0 = ssrc.Left / (float)stw, su1 = ssrc.Right / (float)stw;
+                    float sv0 = ssrc.Top / (float)sth, sv1 = ssrc.Bottom / (float)sth;
+                    // Vanilla spear art places the tip at unflipped (0,0) and butt at (W,H)
+                    Color sc = sp.Color;
+                    if (sc.A < 255 && sc.A > 0) sc.A = 255;
+                    var pTip = new VertexPositionColorTexture(tip3D, sc, new Vector2(su0, sv0));
+                    var pButt = new VertexPositionColorTexture(butt3D, sc, new Vector2(su1, sv1));
+                    var pSideA = new VertexPositionColorTexture(mid3D + sideDir * halfPerp, sc, new Vector2(su1, sv0));
+                    var pSideB = new VertexPositionColorTexture(mid3D - sideDir * halfPerp, sc, new Vector2(su0, sv1));
+                    EnsureVerts(6);
+                    _verts[0] = pTip; _verts[1] = pSideA; _verts[2] = pButt;
+                    _verts[3] = pTip; _verts[4] = pButt; _verts[5] = pSideB;
+                    var prevSamp = gd.SamplerStates[0];
+                    if (isFpAttach) gd.SamplerStates[0] = SamplerState.LinearClamp;
+                    FlushBatch(gd, sp.Texture, BlendKind.Alpha, 6);
+                    gd.SamplerStates[0] = prevSamp;
+                    batchTex = null;
+                    continue;
+                }
+                else
+                {
+                    // Skip giant camera-filling Extra[98] gleams on the player's own spear shaft in first person
+                    if (isFpAttach) continue;
+                }
+            }
 
             // Continuous thin yoyo string from hand to yoyo (never a ladder of disconnected slabs)
             if (isYoyo && isAttachProj && sp.Texture == fishingTex)
@@ -1193,13 +1354,10 @@ public static class VanillaDraw3D
                 anchor = Vector3.Lerp(attachOwner3D, projCenter3D, along);
                 if (Vector3.DistanceSquared(eye, anchor) < 1.0f * 1.0f) continue;
             }
-            else if (isAttachProj && isWhip)
+            else if (isAttachProj && isWhip && whipAnchors != null)
             {
-                float span = MathF.Max(1f, MathF.Sqrt(MathF.Pow(proj.Center.X - _lastAttachOriginX, 2f) + MathF.Pow((Projectile3D.GetZ(proj) - _lastAttachPlayerZ) * 16f, 2f)));
-                float along = (sp.Position.X - _lastAttachOriginX) / span;
-                Vector3 basePos = Vector3.Lerp(attachOwner3D, projCenter3D, Math.Clamp(along, 0f, 1.3f));
-                anchor = new Vector3(basePos.X, -sp.Position.Y / 16f, basePos.Z);
-                if (Vector3.DistanceSquared(eye, anchor) < 0.7f * 0.7f) continue;
+                anchor = whipAnchors[i];
+                if (isFpAttach && Vector3.DistanceSquared(eye, anchor) < 0.45f * 0.45f) continue;
             }
 
             float fade = 1f;
@@ -1264,13 +1422,70 @@ public static class VanillaDraw3D
                     xMin *= s; xMax *= s;
                 }
             }
+            else if (isAttachProj && isWhip && whipAnchors != null)
+            {
+                // Keep whip segments thin and continuously bridged across skipped even-only segments.
+                float dist = Vector3.Distance(eye, anchor);
+                bool isTip = i >= _sprites.Count - 2;
+                float maxHalfW = isTip ? MathF.Max(0.14f, dist * 0.052f) : MathF.Max(0.055f, dist * 0.025f);
+                float curMax = MathF.Max(MathF.Abs(xMin), MathF.Abs(xMax));
+                if (curMax > maxHalfW && curMax > 0.001f)
+                {
+                    float s = maxHalfW / curMax;
+                    xMin *= s; xMax *= s;
+                }
+                else if (!isTip && curMax < maxHalfW * 0.7f && curMax > 0.001f)
+                {
+                    float s = maxHalfW * 0.7f / curMax;
+                    xMin *= s; xMax *= s;
+                }
+                if (!isTip && isFpAttach)
+                {
+                    float segLen = 0.22f;
+                    for (int n = i + 1; n < whipAnchors.Length; n++)
+                    {
+                        float dSq = Vector3.DistanceSquared(whipAnchors[n], anchor);
+                        if (dSq > 0.002f) { segLen = MathF.Min(0.85f, MathF.Sqrt(dSq)); break; }
+                    }
+                    float h = MathF.Max(0.14f, segLen * 0.78f);
+                    yTop = h; yBot = -h;
+                }
+                else
+                {
+                    float maxHalfH = isTip ? MathF.Max(0.18f, dist * 0.068f) : MathF.Max(0.14f, dist * 0.048f);
+                    float curMaxH = MathF.Max(MathF.Abs(yTop), MathF.Abs(yBot));
+                    if (curMaxH > maxHalfH && curMaxH > 0.001f)
+                    {
+                        float s = maxHalfH / curMaxH;
+                        yTop *= s; yBot *= s;
+                    }
+                }
+            }
 
             // Keep swung attachment segments (chains, whips) aligned along the 3D vector to the projectile
             float angle = sp.Rotation + (isPlanarSlash || _lastSwungAttach ? 0f : angleDelta);
             (float sin, float cos) = MathF.SinCos(angle);
             Vector3 ax = camRight * cos - camUp * sin;
             Vector3 ay = camRight * sin + camUp * cos;
-            if (isAttachProj && (isFlail || isWhip) && sp.Texture != TextureAssets.Projectile[proj.type]?.Value || (isAttachProj && isWhip))
+            if (isAttachProj && isWhip && whipAnchors != null)
+            {
+                Vector3 segDir = Vector3.Zero;
+                for (int n = i + 1; n < whipAnchors.Length; n++)
+                    if (Vector3.DistanceSquared(whipAnchors[n], anchor) > 0.002f) { segDir = whipAnchors[n] - anchor; break; }
+                if (segDir.LengthSquared() <= 0.002f)
+                    for (int pIdx = i - 1; pIdx >= 0; pIdx--)
+                        if (Vector3.DistanceSquared(anchor, whipAnchors[pIdx]) > 0.002f) { segDir = anchor - whipAnchors[pIdx]; break; }
+                if (segDir.LengthSquared() > 1e-5f)
+                {
+                    segDir = Vector3.Normalize(segDir);
+                    Vector3 side = Vector3.Cross(segDir, eye - anchor);
+                    if (side.LengthSquared() < 1e-6f) side = camRight;
+                    else side = Vector3.Normalize(side);
+                    ax = side;
+                    ay = segDir;
+                }
+            }
+            else if (isAttachProj && isFlail && sp.Texture != projTex)
             {
                 Vector3 segDir = projCenter3D - attachOwner3D;
                 if (segDir.LengthSquared() > 0.01f)

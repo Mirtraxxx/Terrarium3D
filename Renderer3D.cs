@@ -2525,7 +2525,8 @@ namespace Terrarium3D
                 if (oz == World3D.HomeOf(tx, ty) && t.HasTile && t.TileType == propType)
                     continue;
                 int modelFx = Chest3D.TryGetPlaced(tx, ty, oz, out var placedChest) ? placedChest.Style * 36 : 0;
-                int modelFy = propType == TileID.Torches ? 22 * SmartTools3D.TorchStyle(tx, ty, oz) : 0;
+                int modelFy = propType == TileID.Torches ? 22 * SmartTools3D.TorchStyle(tx, ty, oz)
+                    : propType == TileID.Campfire && !Hazards3D.IsOffHomePropLit(tx, ty, oz) ? 36 : 0;
                 if (EmitModelAt(chunk, models, propType, modelFx, modelFy, tx, ty, oz + 0.5f, 0))
                     continue;
                 if (!TryGetTileTextureCached(propType, out Texture2D overrideTex))

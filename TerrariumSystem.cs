@@ -1546,11 +1546,13 @@ namespace Terrarium3D
             bool rayDoor = Door3D.TryRayHit(eye, dirNorm, rayLimit, out Door3D.DoorRecord hitDoor, out float doorT);
             bool rayChest = Chest3D.TryRayHit(eye, dirNorm, rayLimit, out Chest3D.StoredChest hitChest, out int hitChestTy, out float chestT);
             bool rayProp = Interact3D.TryRayHitOffHome(eye, dirNorm, rayLimit, out Interact3D.Target hitProp, out float propT);
+            bool rayBuff = Hazards3D.TryRayHitToggleableOffHome(eye, dirNorm, rayLimit, out int buffTx, out int buffTy, out int buffZ, out float buffT);
             float offHomeT = rayLimit + 1f;
-            int offKind = 0; // 1=door, 2=chest, 3=prop
+            int offKind = 0; // 1=door, 2=chest, 3=prop, 4=toggleable buff prop
             if (rayDoor && doorT < offHomeT) { offHomeT = doorT; offKind = 1; }
             if (rayChest && chestT < offHomeT) { offHomeT = chestT; offKind = 2; }
             if (rayProp && propT < offHomeT) { offHomeT = propT; offKind = 3; }
+            if (rayBuff && buffT < offHomeT) { offHomeT = buffT; offKind = 4; }
 
             Span<int> homeXs = stackalloc int[16];
             Span<int> homeYs = stackalloc int[16];
@@ -1604,6 +1606,8 @@ namespace Terrarium3D
                 return Chest3D.Interact(local, hitChest, hitChestTy);
             if (offKind == 3)
                 return Interact3D.UseOffHome(local, hitProp);
+            if (offKind == 4)
+                return Hazards3D.ToggleOffHomePropLit(buffTx, buffTy, buffZ);
             while (idx < homeCount)
             {
                 if (Interact3D.TryUseHome(local, homeXs[idx], homeYs[idx]))

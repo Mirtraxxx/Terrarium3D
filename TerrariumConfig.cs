@@ -62,6 +62,10 @@ public class TerrariumConfig : ModConfig
 
     public override void OnChanged() => CaveDepth3D.SetWidth(CaveWidth);
 
+    // Read while a world is generated; existing worlds keep their caves.
+    [DefaultValue(CaveHeight.Double)]
+    public CaveHeight CaveHeight { get; set; } = CaveHeight.Double;
+
     [DefaultValue(WeaponVfxStyle.AstraCreative3D)]
     public WeaponVfxStyle WeaponVfxMode { get; set; } = WeaponVfxStyle.AstraCreative3D;
 

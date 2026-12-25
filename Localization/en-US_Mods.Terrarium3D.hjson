@@ -73,6 +73,8 @@ Mods: {
 
 Keybinds.Toggle3DMode.DisplayName: Toggle3 D Mode
 
+WorldGen.CaveHeight: Raising cave ceilings
+
 Configs: {
 	TerrariumConfig: {
 		DisplayName: Terrarium Config
@@ -172,6 +174,11 @@ Configs: {
 			Tooltip: How far big caverns open into the depth. Changes right away; anything you built stays where it is.
 		}
 
+		CaveHeight: {
+			Label: Cave Height (new worlds)
+			Tooltip: Only used when a world is created. 2x and 3x dig taller caves, 2D and 3D alike; your character stays the same size. Normal is the vanilla world. Existing worlds never change.
+		}
+
 		GrassStyle: {
 			Label: Grass Blocks
 			Tooltip: How grass blocks look in 3D. Changes right away, no reload.
@@ -212,6 +219,25 @@ Configs: {
 
 		ElevatedClassicParallax: {
 			Label: Elevated Classic Parallax
+			Tooltip: ""
+		}
+	}
+
+	CaveHeight: {
+		Tooltip: ""
+
+		Normal: {
+			Label: Normal
+			Tooltip: ""
+		}
+
+		Double: {
+			Label: 2x
+			Tooltip: ""
+		}
+
+		Triple: {
+			Label: 3x
 			Tooltip: ""
 		}
 	}

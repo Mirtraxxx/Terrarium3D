@@ -70,6 +70,40 @@ public static class Chest3D
         _swings = 0;
     }
 
+    // Quick Stack to nearby chests, for the chests vanilla cannot see: same rule, first onto its own kind and the
+    // rest into a free slot of a chest that already holds some, within the same distance measured in 3D.
+    internal static void QuickStack(Item item, Vector3 from)
+    {
+        const float reach = 600f / 16f;
+        foreach (StoredChest chest in Placed.Values)
+        {
+            if (item.IsAir)
+                return;
+            var centre = new Vector3(chest.Tx + chest.Width * 0.5f, -chest.Ty - chest.Height * 0.5f, chest.Z + 0.5f);
+            if (_openKey == (chest.Tx, chest.Ty, chest.Z) || Vector3.DistanceSquared(centre, from) >= reach * reach || !IsAlive(chest))
+                continue;
+            bool holdsSome = false;
+            int free = -1;
+            Item[] slots = chest.Data.item;
+            for (int i = 0; i < slots.Length && !item.IsAir; i++)
+            {
+                if (slots[i] == null || slots[i].IsAir)
+                    free = free < 0 ? i : free;
+                else if (slots[i].type == item.type)
+                {
+                    holdsSome = true;
+                    ItemLoader.TryStackItems(slots[i], item, out _);
+                    if (item.stack <= 0)
+                        item.TurnToAir();
+                }
+            }
+            if (!holdsSome || free < 0 || item.IsAir)
+                continue;
+            slots[free] = item.Clone();
+            item.TurnToAir();
+        }
+    }
+
     private static bool IsAlive(StoredChest c)
         => c != null && World3D.TryGetOverride(c.Tx, c.Ty, c.Z, out ushort type) && type == c.Type;
 
@@ -687,6 +721,13 @@ public sealed class Chest3DSystem : ModSystem
         On_WorldFile.SaveChests += Chest3D.SaveChestsGuarded;
         IL_WorldFile.SaveChests += Chest3D.SaveReadsView;
         On_ChestUI.DrawName += Chest3D.DrawNameWithTile;
+        On_Chest.PutItemInNearbyChest += (orig, item, position) =>
+        {
+            item = orig(item, position);
+            if (TerrariumSystem.Active3D && Main.netMode == NetmodeID.SinglePlayer)
+                Chest3D.QuickStack(item, TerrariumSystem.Player.Position);
+            return item;
+        };
     }
 
     public override void Unload() => _hooksInstalled = false;

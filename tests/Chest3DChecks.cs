@@ -247,6 +247,24 @@ internal static class Chest3DChecks
                 && Main.chest[player.chest].item[0].type == ItemID.GoldBar,
                 "filled chest was destroyed by crater");
 
+            // Quick Stack reaches it once it is closed: onto its own kind, never a kind it does not hold.
+            Chest open = Main.chest[player.chest];
+            player.chest = -1;
+            Chest3D.HandleRange(_ => { }, player);
+            var gold = new Item { type = ItemID.GoldBar, stack = 3, maxStack = 9999 };
+            var iron = new Item { type = ItemID.IronBar, stack = 3, maxStack = 9999 };
+            int before = open.item.Where(i => i.type == ItemID.GoldBar).Sum(i => i.stack);
+            var near = new Vector3(cx + 3f, -cy, zFront + 0.5f);
+            Chest3D.QuickStack(gold, near + new Vector3(0f, 0f, 60f));
+            Checks.Assert(gold.stack == 3, "quick stack reached a chest 60 layers away");
+            Chest3D.QuickStack(gold, near);
+            Chest3D.QuickStack(iron, near);
+            Checks.Assert(gold.IsAir && open.item.Where(i => i.type == ItemID.GoldBar).Sum(i => i.stack) == before + 3, "quick stack skipped a chest off the middle layer");
+            Checks.Assert(iron.stack == 3, "quick stack put iron in a chest without iron");
+            foreach (Item left in open.item.Where(i => i.type == ItemID.GoldBar))
+                left.TurnToAir();
+            Checks.Assert(RightClick(zFront), "the chest does not open again");
+
             // Empty the chest -> now it CAN be mined and drops its chest item.
             Main.chest[player.chest].item[0].TurnToAir();
             player.chest = -1;

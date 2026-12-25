@@ -40,6 +40,25 @@ internal static class RightClick3DChecks
         public void OnResolutionChange() { }
     }
 
+    // Holding the button on a lever must not flick it over and over, while holding it to build keeps building.
+    private static void OnePressOneInteraction()
+    {
+        var press = new RightPress3D();
+        press.Track(true);
+        Checks.Assert(press.CanInteract && press.CanPlace, "a fresh press can do nothing");
+        press.Interacted();
+        press.Track(true);
+        Checks.Assert(!press.CanInteract, "a held button interacts again");
+        Checks.Assert(!press.CanPlace, "a held button places a block after opening something");
+        press.Track(false);
+        press.Track(true);
+        Checks.Assert(press.CanInteract, "a second press does not interact");
+        press.Placed();
+        press.Track(true);
+        Checks.Assert(press.CanPlace, "holding the button stops building after one block");
+        Checks.Assert(!press.CanInteract, "building a row flicks what it passes");
+    }
+
     private static void InitOnce()
     {
         if (_loaded)
@@ -128,6 +147,7 @@ internal static class RightClick3DChecks
 
     public static void Run()
     {
+        OnePressOneInteraction();
         SyntheticWorld.Build();
         InitOnce();
         World3D.Reset();

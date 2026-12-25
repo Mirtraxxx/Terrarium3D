@@ -34,6 +34,7 @@ namespace Terrarium3D
         private bool _skipMouseRecenter;
         private float _mineCooldown;
         private float _placeCooldown;
+        private RightPress3D _rightPress;
         private float _tapClock;
         private float _lastTapW, _lastTapS, _lastTapA, _lastTapD, _lastTapX;
         private bool _wasW, _wasS, _wasA, _wasD, _wasX, _wasR;
@@ -175,6 +176,7 @@ namespace Terrarium3D
             _skipMouseRecenter = true;
             _mineCooldown = 0f;
             _placeCooldown = 0f;
+            _rightPress = default;
             PlayerBillboard3D.Reset();
             _isAttacking = _slashParity = false;
             _swingLoopPhase = _placeBounce = _stride = _sway = 0f;
@@ -814,6 +816,7 @@ namespace Terrarium3D
             if (SandboxHooks.TreeShakeTimer > 0f)
                 SandboxHooks.TreeShakeTimer = MathF.Max(0f, SandboxHooks.TreeShakeTimer - dt);
             _placeCooldown -= dt;
+            _rightPress.Track(mouse.RightButton == ButtonState.Pressed);
             UpdateHeldMotion(dt, local.HeldItem, mouse.LeftButton == ButtonState.Pressed && !DioramaMode && !Mount3D.BlocksItems, lookDelta);
             _torchCooldown -= dt;
             _dioramaCooldown -= dt;
@@ -892,7 +895,7 @@ namespace Terrarium3D
                 }
             }
 
-            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && !Minecart3D.IsRiding)
+            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && _rightPress.CanInteract && !Minecart3D.IsRiding)
             {
                 bool holdingPlaceable = local.HeldItem != null && local.HeldItem.createTile >= TileID.Dirt;
                 bool lookingAtTrack = false;
@@ -903,23 +906,28 @@ namespace Terrarium3D
                         && Minecart3D.HasTrackAt((int)MathF.Floor(point.X), (int)MathF.Floor(-point.Y));
                 }
                 if ((!holdingPlaceable || lookingAtTrack) && Minecart3D.TryMountNear(Player, eye, dir))
+                {
                     _placeCooldown = 0.35f;
+                    _rightPress.Interacted();
+                }
             }
 
             // Right-click NPC talk / rescue, before chest/door.
-            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && !Minecart3D.IsRiding
+            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && _rightPress.CanInteract && !Minecart3D.IsRiding
                 && TryInteractNearbyNpc(local, eye, dir))
             {
                 if (local.talkNPC >= 0)
                     _skipMouseRecenter = true;
                 _placeCooldown = 0.35f;
+                _rightPress.Interacted();
             }
-            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f
+            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && _rightPress.CanInteract
                 && TryInteractNearbyChestOrDoor(local, eye, dir))
             {
                 _placeCooldown = 0.25f;
+                _rightPress.Interacted();
             }
-            else if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && CurrentTarget.HasValue)
+            else if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && _rightPress.CanPlace && CurrentTarget.HasValue)
             {
                 Raycast3D.HitResult h = CurrentTarget.Value;
                 if (local.HeldItem != null && local.HeldItem.createTile >= TileID.Dirt
@@ -929,6 +937,7 @@ namespace Terrarium3D
                     {
                         PlayerBillboard3D.Use(local.HeldItem, dir, 0.18f);
                         _placeCooldown = 0.18f;
+                        _rightPress.Placed();
                         _placeBounce = 1f;
                     }
                 }

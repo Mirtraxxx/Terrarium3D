@@ -671,9 +671,12 @@ public static partial class Grapple3D
     private static AlphaTestEffect _effect;
     private static readonly VertexPositionColorTexture[] Quad = new VertexPositionColorTexture[6];
 
+    private static bool _underground;
+
     internal static void Draw(GraphicsDevice gd, Matrix view, Matrix projection, Player3D body, float lightFloor,
-        float fogStart, float fogEnd, Vector3 fogColor)
+        float fogStart, float fogEnd, Vector3 fogColor, bool underground = false)
     {
+        _underground = underground;
         Prune();
         if (Hooks.Count == 0)
             return;
@@ -732,7 +735,10 @@ public static partial class Grapple3D
     }
 
     private static Color Shade(Vector3 p, float floor)
-        => World3D.GetTileLight((int)MathF.Floor(p.X), (int)MathF.Floor(-p.Y), floor);
+    {
+        Color c = World3D.GetTileLight((int)MathF.Floor(p.X), (int)MathF.Floor(-p.Y), floor, _underground);
+        return CaveLight3D.WarmLive(c, p.X, p.Y, p.Z);
+    }
 
     // Centres of the links from the hook toward the player, with vanilla's spacing in px.
     internal static List<Vector3> Links(Vector3 hook, Vector3 player, float spacing, float stop, float offset = 0f)

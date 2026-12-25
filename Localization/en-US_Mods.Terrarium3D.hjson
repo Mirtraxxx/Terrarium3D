@@ -172,6 +172,16 @@ Configs: {
 			Tooltip: How far big caverns open into the depth. Changes right away; anything you built stays where it is.
 		}
 
+		TorchStrength: {
+			Label: Torch Strength
+			Tooltip: How far torches and cave lights reach in 3D (1 = old look). Changes right away, no reload.
+		}
+
+		CaveBrightness: {
+			Label: Cave Brightness
+			Tooltip: How readable unlit caves are in the dark (0 = old pitch black). Changes right away, no reload.
+		}
+
 		GrassStyle: {
 			Label: Grass Blocks
 			Tooltip: How grass blocks look in 3D. Changes right away, no reload.

@@ -62,6 +62,7 @@ install: `-p:tML=<folder>\`.
 | grass-joins | faces of grass blocks that share an edge match along it, on walls, stairs and overhangs, in both joined styles, with one renderer switched between all three styles as the setting does |
 | daylight-props | far from the 2D viewport, plants, trunks, furniture, sprites and walls in open air get the ground's daylight and Blood Moon tint; indoors and sealed caves stay dim |
 | daylight-water | daylight dims and turns blue with water depth, on the bed, coral and sprites |
+| cave-lighting | torch strength and cave brightness presets (old, default, strongest) stretch vanilla, natural, held and 3D torch light smoothly across all three axes, tint and push cave fog, apply live without reloading, keep blocks/walls/props/enemies/items/water/hands in agreement, and leave surface daylight untouched |
 | mesh-trees | no tree type gets untextured geometry near it: crowns and branches come from vanilla's own sheets |
 | horizon-bounds | Clipped page vertices and indices at both world ends for depths 18, 60, 96 and 120, underground scheduling, and daylight in the chunk meshes: open ground, under a sky island, cliff faces and a few blocks deep, none indoors or in caves below the surface, refreshed by edits across a chunk border |
 | horizon-seam | Committed and retained chunks, missing and replacing jobs, all 16 chunk offsets and eight liquid offsets, shared 4/8 grid edge |

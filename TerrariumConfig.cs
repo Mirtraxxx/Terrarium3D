@@ -60,7 +60,21 @@ public class TerrariumConfig : ModConfig
     [DefaultValue(CaveWidth.Larga)]
     public CaveWidth CaveWidth { get; set; } = CaveWidth.Larga;
 
-    public override void OnChanged() => CaveDepth3D.SetWidth(CaveWidth);
+    [DefaultValue(CaveLight3D.DefaultTorchStrength)]
+    [Range(CaveLight3D.OldTorchStrength, CaveLight3D.MaxTorchStrength)]
+    [Increment(0.25f)]
+    public float TorchStrength { get; set; } = CaveLight3D.DefaultTorchStrength;
+
+    [DefaultValue(CaveLight3D.DefaultCaveBrightness)]
+    [Range(CaveLight3D.OldCaveBrightness, CaveLight3D.MaxCaveBrightness)]
+    [Increment(0.1f)]
+    public float CaveBrightness { get; set; } = CaveLight3D.DefaultCaveBrightness;
+
+    public override void OnChanged()
+    {
+        CaveDepth3D.SetWidth(CaveWidth);
+        CaveLight3D.Apply(TorchStrength, CaveBrightness);
+    }
 
     [DefaultValue(WeaponVfxStyle.AstraCreative3D)]
     public WeaponVfxStyle WeaponVfxMode { get; set; } = WeaponVfxStyle.AstraCreative3D;

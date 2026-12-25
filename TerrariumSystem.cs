@@ -964,19 +964,29 @@ namespace Terrarium3D
             }
         }
 
-        // True when the held item is a portable light source (torch, glowstick,
-        // sticky glowstick, campfire, flare, or anything that places torches).
-        public static bool IsHoldingLightSource()
+        private static bool IsLightItem(Item held)
         {
-            Item held = Main.LocalPlayer?.HeldItem;
             if (held == null || held.IsAir)
                 return false;
-            return held.type == ItemID.Torch
-                || held.type == ItemID.Glowstick
-                || held.type == ItemID.StickyGlowstick
-                || held.type == ItemID.Campfire
-                || held.type == ItemID.Flare
-                || held.createTile == TileID.Torches;
+            return held.type is ItemID.Torch or ItemID.Glowstick or ItemID.StickyGlowstick
+                or ItemID.BouncyGlowstick or ItemID.SpelunkerGlowstick or ItemID.FairyGlowstick
+                or ItemID.Campfire or ItemID.Flare or ItemID.BlueFlare or ItemID.SpelunkerFlare
+                or ItemID.CursedFlare or ItemID.RainbowFlare or ItemID.ShimmerFlare
+                || held.createTile is TileID.Torches or TileID.Campfire or TileID.Candles;
+        }
+
+        // True when the player carries a portable light source (torch, glowstick,
+        // campfire, flare, candle, Mining Helmet, or Shine Potion).
+        public static bool IsHoldingLightSource()
+        {
+            Player player = Main.LocalPlayer;
+            if (player == null)
+                return false;
+            if (IsLightItem(player.HeldItem))
+                return true;
+            if (player.head == ArmorIDs.Head.MiningHelmet)
+                return true;
+            return player.HasBuff(BuffID.Shine);
         }
 
         public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
@@ -1166,7 +1176,7 @@ namespace Terrarium3D
                     camEye = Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
                 Liquid3D.DrawUnderwaterOverlay(spriteBatch, Player, camEye);
 
-                DrawCrosshairAndStatus(spriteBatch);
+                DrawCrosshairAndStatus(spriteBatch, _renderer?.SampleHandLight(Player) ?? Color.White);
                 Danger3D.DrawHud(spriteBatch);
                 DebugCapture.SceneDrawn();
             }
@@ -1176,7 +1186,7 @@ namespace Terrarium3D
             }
         }
 
-        private static void DrawCrosshairAndStatus(SpriteBatch spriteBatch)
+        private static void DrawCrosshairAndStatus(SpriteBatch spriteBatch, Color handLight)
         {
             DynamicSpriteFont font = FontAssets.MouseText?.Value;
             if (font == null)
@@ -1271,7 +1281,7 @@ namespace Terrarium3D
             }
 
             if ((TerrariumConfig.Instance?.ShowHeldItem ?? true) && CurrentCameraMode == CameraMode.FirstPerson && !Mount3D.BlocksItems)
-                DrawHeldItemViewmodel(spriteBatch);
+                DrawHeldItemViewmodel(spriteBatch, handLight);
         }
 
         private static bool IsChopper(Item item) => item.pick > 0 || item.axe > 0 || item.hammer > 0;
@@ -1334,7 +1344,7 @@ namespace Terrarium3D
         }
 
         // First-person held-item viewmodel: bottom-right, walking bob, swing.
-        private static void DrawHeldItemViewmodel(SpriteBatch spriteBatch)
+        private static void DrawHeldItemViewmodel(SpriteBatch spriteBatch, Color handLight)
         {
             Player local = Main.LocalPlayer;
             Item held = local?.HeldItem;
@@ -1398,7 +1408,8 @@ namespace Terrarium3D
                 ApplyTap(1f - _placeBounce, ref pos, ref rotation, ref scale);
 
             Vector2 grip = new Vector2(frame.Width * 0.14f, frame.Height * 0.86f);
-            spriteBatch.Draw(tex, pos, frame, Color.White, rotation, grip, scale, SpriteEffects.None, 0f);
+            Color tint = IsLightItem(held) ? Color.White : handLight;
+            spriteBatch.Draw(tex, pos, frame, tint, rotation, grip, scale, SpriteEffects.None, 0f);
         }
 
         // Cone check: closest hostile NPC within 6.5 tiles of the eye along dir.

@@ -171,6 +171,8 @@ public static class RangedMagic3D
         }
         Enemy3D.ApplyKnockback(n, Unit(p.Vel, Vector3.UnitX) * Math.Clamp(p.Knock * 1.5f, 2.5f, 10f) + Vector3.Up * 1.5f);
         if (p.Buff != 0 && n.active) n.AddBuff(p.Buff, 180);
+        if (dc == DamageClass.Ranged && local.frostBurn && n.active)
+            n.AddBuff(BuffID.Frostburn2, 60 * Main.rand.Next(5, 15));
         if (n.HitSound is { } sound) SoundEngine.PlaySound(sound, n.Center);
         SpawnBurst(point, p.Tint, .7f, .25f);
         Vector3 c = Enemy3D.GetWorldCenter(n);
@@ -203,6 +205,22 @@ public static class RangedMagic3D
             NPC n = Main.npc[i];
             if (Enemy(n, local) && Contact(n, pos, pos, blast, out _))
                 Damage(local, p, n, Enemy3D.GetWorldCenter(n));
+        }
+        // Vanilla BombsHurtPlayers: Bombs, Dynamite and Grenades damage their thrower in 3D blast range.
+        if (local != null && !local.dead && !local.immune && !SandboxHooks.GodMode)
+        {
+            Vector3 playerCenter = TerrariumSystem.Player.Position + new Vector3(0f, Player3D.Height * 0.5f, 0f);
+            if (Vector3.Distance(playerCenter, pos) <= blast + 0.7f)
+            {
+                int selfDmg = isDynamite ? 250 : isBomb ? 100 : 60;
+                int hitDir = playerCenter.X >= pos.X ? 1 : -1;
+                try
+                {
+                    local.Hurt(Terraria.DataStructures.PlayerDeathReason.ByOther(6),
+                        Main.DamageVar(selfDmg, -local.luck), hitDir, pvp: true);
+                }
+                catch { }
+            }
         }
     }
 
@@ -241,15 +259,16 @@ public static class RangedMagic3D
     public static bool TryUse(Player local, Player3D player, Vector3 eye, Vector3 aimDir, out float cooldown)
     {
         cooldown = 0f;
-        if (local == null || local.dead || player == null) return false;
+        if (local == null || local.dead || local.frozen || local.webbed || local.stoned || local.cursed || local.noItems || player == null) return false;
         Item item = local.HeldItem;
         if (item == null || item.IsAir) return false;
+        if (item.mana > 0 && local.silence) return false;
         if (item.pick > 0 || item.axe > 0 || item.hammer > 0) return false;
         if (item.type == ItemID.LastPrism) return false; // channeled in UpdateChanneling
 
         bool isExplosive = IsExplosiveTileBreaker(item.type);
         bool isDynamite = item.type is ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite;
-        if (!isExplosive && item.damage <= 0 && item.shoot <= 0) return false;
+        if (!isExplosive && item.damage <= 0 && item.shoot <= ProjectileID.None) return false;
 
         Vector3 aim = Unit(aimDir, Facing(player));
         Vector3 origin = player.Position + Vector3.Up * 1.48f + aim * .5f;
@@ -327,17 +346,24 @@ public static class RangedMagic3D
             };
             cooldown = FireCooldown(item);
             SoundEngine.PlaySound(item.UseSound ?? SoundID.Item1, local.Center);
+            int arrowDmg = damage + arrow.damage;
+            float arrowSpeed = 38f;
+            if (local.archery)
+            {
+                arrowDmg = (int)MathF.Round(arrowDmg * 1.1f);
+                arrowSpeed *= 1.2f;
+            }
             for (int i = 0; i < 4; i++)
             {
                 Vector3 spread = new Vector3((i - 1.5f) * .7f, 0f, ((i % 2) * 2 - 1) * .7f);
                 Vector3 start = targetPos + new Vector3(spread.X, 22f, spread.Z);
                 Vector3 dir = Unit(targetPos - start, Vector3.Down);
                 float travel = (targetPos - start).Length();
-                Spawn(Kind.Arrow, arrow.type, start, dir * 38f, Math.Max(.1f, travel / 38f),
-                    damage + arrow.damage, crit, knock, arrowTint, 0f, .5f, 0, 0, arrowBuff);
+                Spawn(Kind.Arrow, arrow.type, start, dir * arrowSpeed, Math.Max(.1f, travel / arrowSpeed),
+                    arrowDmg, crit, knock, arrowTint, 0f, .5f, 0, 0, arrowBuff);
             }
             WeaponVfx3D.SpawnDaedalusVolley(skyOrigin, targetPos, Unit(targetPos - skyOrigin, Vector3.Down), arrow.type);
-            if (arrow.consumable)
+            if (arrow.consumable && !local.IsAmmoFreeThisShot(item, arrow, arrow.shoot))
             {
                 arrow.stack--;
                 if (arrow.stack <= 0) arrow.TurnToAir();
@@ -354,7 +380,8 @@ public static class RangedMagic3D
         if (local == null || player == null || dt <= 0f)
             return;
         Item item = local.HeldItem;
-        if (item == null || item.type != ItemID.LastPrism || !leftHeld || local.dead)
+        if (item == null || item.type != ItemID.LastPrism || !leftHeld || local.dead
+            || local.frozen || local.webbed || local.stoned || local.cursed || local.silence || local.noItems)
         {
             SandboxHooks.LastPrismActive = false;
             SandboxHooks.LastPrismCharge = MathF.Max(0f, SandboxHooks.LastPrismCharge - dt * 2.5f);
@@ -406,11 +433,54 @@ public static class RangedMagic3D
                     try { n.SimpleStrikeNPC(dmg, sign, isCrit, item.knockBack, DamageClass.Magic, true); } catch { }
                     if (n.active && n.life <= 0) { try { n.checkDead(); } catch { } }
                 }
+                int dealt = Math.Max(0, beforeLife - n.life);
+                Vector3 c = Enemy3D.GetWorldCenter(n);
+                Item3D.RecordDropHint(c.X, c.Y, c.Z);
+                if (dealt > 0 && n.canGhostHeal)
+                {
+                    if (local.ghostHeal && !local.moonLeech && local.lifeSteal > 0f)
+                    {
+                        float heal = dealt * 0.2f;
+                        if ((int)heal > 0)
+                        {
+                            local.lifeSteal -= heal;
+                            try
+                            {
+                                int orb = Projectile.NewProjectile(local.GetSource_OnHit(n), n.Center.X, n.Center.Y, 0f, 0f, ProjectileID.SpiritHeal, 0, 0f, local.whoAmI, local.whoAmI, (int)heal);
+                                if (orb >= 0 && orb < Main.maxProjectiles) Projectile3D.SetPlayerOrbDepth(orb, c.Z);
+                            }
+                            catch { }
+                        }
+                    }
+                    if (local.ghostHurt && local.ghostDmg <= 1500f && dealt > 1)
+                    {
+                        local.ghostDmg += dmg;
+                        try
+                        {
+                            int orb = Projectile.NewProjectile(local.GetSource_OnHit(n), n.Center.X, n.Center.Y, 0f, 0f, ProjectileID.SpectreWrath, dmg / 2, 0f, local.whoAmI);
+                            if (orb >= 0 && orb < Main.maxProjectiles) Projectile3D.SetPlayerOrbDepth(orb, c.Z);
+                        }
+                        catch { }
+                    }
+                    if (local.setNebula && local.nebulaCD == 0 && Main.rand.Next(3) == 0)
+                    {
+                        local.nebulaCD = 30;
+                        int pickup = Utils.SelectRandom(Main.rand, ItemID.NebulaPickup1, ItemID.NebulaPickup2, ItemID.NebulaPickup3);
+                        try
+                        {
+                            int idx = Item.NewItem(local.GetSource_OnHit(n), (int)n.position.X, (int)n.position.Y, n.width, n.height, pickup);
+                            if (idx >= 0 && idx < Main.maxItems)
+                            {
+                                Main.item[idx].velocity.Y = Main.rand.Next(-20, 1) * 0.2f;
+                                Main.item[idx].velocity.X = Main.rand.Next(10, 31) * 0.2f * sign;
+                            }
+                        }
+                        catch { }
+                    }
+                }
                 Enemy3D.ApplyKnockback(n, dir * Math.Clamp(item.knockBack * 1.5f, 2.5f, 10f) + Vector3.Up * 1.5f);
                 if (n.HitSound is { } sound) SoundEngine.PlaySound(sound, n.Center);
                 SpawnBurst(point, new Color(190, 130, 255), .7f, .25f);
-                Vector3 c = Enemy3D.GetWorldCenter(n);
-                Item3D.RecordDropHint(c.X, c.Y, c.Z);
             }
             for (float d = 1f; d < length; d += 1.5f)
                 if (SmashBreakable(origin + dir * d, potsAndWebsOnly: true)) break;

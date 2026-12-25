@@ -126,7 +126,7 @@ namespace Terrarium3D
                     if (Mount3D.BlocksItems)
                         return;
                     Item held = self.HeldItem;
-                    if (held != null && !held.IsAir
+                    if (self.altFunctionUse == 0 && !self.shieldRaised && held != null && !held.IsAir
                         && (held.type == ItemID.LastPrism
                             || held.createTile >= TileID.Dirt // Placing3D places and consumes it
                             || held.pick > 0 || held.axe > 0 || held.hammer > 0
@@ -998,6 +998,16 @@ namespace Terrarium3D
                         _placeBounce = 1f;
                     }
                 }
+            }
+            // Right-click weapon alt-fire (Tome of Infinite Wisdom, Sky Dragon's Fury,
+            // Brand of the Inferno / Sergeant United Shield, Portal Gun, minion targetting, etc.)
+            if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f
+                && !Mount3D.BlocksItems && !Minecart3D.IsRiding && !uiOpen
+                && local.HeldItem != null && !local.HeldItem.IsAir
+                && local.HeldItem.createTile < TileID.Dirt)
+            {
+                local.controlUseTile = true;
+                try { local.ItemCheck_ManageRightClickFeatures(); } catch { }
             }
         }
 

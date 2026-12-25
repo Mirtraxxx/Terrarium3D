@@ -200,6 +200,10 @@ public static partial class Projectile3D
         _pHx = hx;
         _pHz = hz;
 
+        bool swungNpcs = self.altFunctionUse > 0;
+        if (swungNpcs)
+            SwingActiveNpcs(origin.X, origin.Z, cx, hx, hz);
+
         int spawned = 0;
         try
         {
@@ -209,6 +213,8 @@ public static partial class Projectile3D
         }
         finally
         {
+            if (swungNpcs)
+                RestoreActiveNpcs();
             _playerPlane = outerPlane;
             _pAnchor = outerAnchor;
             _pCx = outerCx;
@@ -231,7 +237,7 @@ public static partial class Projectile3D
         if (local == null || local.dead || body == null)
             return false;
         Item item = local.HeldItem;
-        if (item == null || item.IsAir || item.useStyle == 0)
+        if (item == null || item.IsAir || item.useStyle == ItemUseStyleID.None)
             return false;
 
         body.SyncToTerraria(local);
@@ -410,7 +416,8 @@ public static partial class Projectile3D
         Vector3 ownerOrigin = PlayerOrigin(owner);
 
         bool held = HeldInPlane(p, owner);
-        bool returningBoomerang = !held && p.aiStyle == ProjAIStyleID.Boomerang && p.ai[0] != 0f;
+        bool returningToOwner = !held && ((p.aiStyle == ProjAIStyleID.Boomerang && p.ai[0] != 0f)
+            || p.type is ProjectileID.SpiritHeal or ProjectileID.VampireHeal);
 
         Vector3 anchor;
         float cx;
@@ -447,7 +454,7 @@ public static partial class Projectile3D
         {
             anchor = new Vector3(p.Center.X / 16f, -p.Center.Y / 16f, s.Z);
             cx = p.Center.X;
-            if (returningBoomerang)
+            if (returningToOwner)
             {
                 float dx = ownerOrigin.X * 16f - cx;
                 float dz = (ownerOrigin.Z - s.Z) * 16f;
@@ -560,7 +567,7 @@ public static partial class Projectile3D
 
         s.PlayerShot = true;
         float keepAcross = held ? (owner.channel ? 0.72f : 0.85f)
-            : (s.Homing || returningBoomerang || p.minion || Main.projPet[p.type]) ? 0.82f : 1f;
+            : (s.Homing || returningToOwner || p.minion || Main.projPet[p.type]) ? 0.82f : 1f;
         acrossVel *= keepAcross;
 
         if (held)
@@ -684,8 +691,44 @@ public static partial class Projectile3D
         return UnswungPlayer(px, py);
     }
 
+    internal static void SetPlayerOrbDepth(int slot, float z)
+    {
+        if (slot < 0 || slot >= States.Length)
+            return;
+        States[slot] = new State
+        {
+            Set = true,
+            PlayerShot = true,
+            Homing = true,
+            Z = Math.Clamp(z, 0f, World3D.Depth - 0.01f),
+            HeadingX = 1f,
+        };
+    }
+
+    private static bool TryCaptureOnHitOrbSpawn(Terraria.DataStructures.IEntitySource source, int slot)
+    {
+        NPC victim = (source as Terraria.DataStructures.EntitySource_OnHit)?.Victim as NPC ?? _damageNpc;
+        if (victim == null || !victim.active)
+            return false;
+        Projectile p = Main.projectile[slot];
+        if (!Friendly(p) && p.type is not (ProjectileID.SpiritHeal or ProjectileID.SpectreWrath or ProjectileID.VampireHeal))
+            return false;
+        SetPlayerOrbDepth(slot, Enemy3D.GetZ(victim));
+        return true;
+    }
+
     private static void InstallPlayerHooks()
     {
+        On_Projectile.BombsHurtPlayers += (orig, self, projRectangle, j) =>
+        {
+            if (In3D && j == Main.myPlayer && Owns(self))
+            {
+                float halfZ = MathF.Max(0.8f, self.width / 32f + 0.5f);
+                if (MathF.Abs(GetZ(self) - TerrariumSystem.Player.Position.Z) > halfZ)
+                    return;
+            }
+            orig(self, projRectangle, j);
+        };
         On_Player.CanNPCBeHitByPlayerOrPlayerProjectile += (orig, self, npc, projectile) =>
         {
             if (In3D && projectile != null && projectile.friendly && !projectile.hostile

@@ -126,6 +126,7 @@ public static class Checks
         ("rocket-launcher", WeaponChecks.RocketLauncher),
         ("weapon-no-waste", WeaponChecks.NoWasteAndHoming),
         ("weapon-classes", WeaponChecks.WeaponClasses),
+        ("audit-group2", WeaponChecks.AuditGroup2),
         ("ranged-mobs", RangedChecks.Run),
         ("shot-homing", RangedChecks.ShotHoming),
         ("shot-following", RangedChecks.ShotFollowing),

@@ -224,7 +224,7 @@ public static class Melee3D
         cooldown = 0;
         Item item = local.HeldItem;
         Kind kind = Profile(item);
-        if (kind == Kind.None || local.dead) return false;
+        if (kind == Kind.None || local.dead || local.frozen || local.webbed || local.stoned || local.cursed || local.noItems) return false;
         Vector3 hand = Hand(player);
         Vector3 aim = Unit(aimDir, Facing(player));
         bool external = Vector3.DistanceSquared(eye, hand) > 9;
@@ -266,10 +266,12 @@ public static class Melee3D
         if (item.type == ItemID.Muramasa) cooldown *= .8f;
         if (item.type == ItemID.TerraBlade) cooldown *= .7f;
         if (kind is Kind.Flail or Kind.Boomerang) cooldown = Math.Max(cooldown, .47f);
+        float meleeSpeed = MathF.Max(0.25f, local.GetAttackSpeed(DamageClass.Melee));
+        cooldown = Math.Clamp(cooldown / meleeSpeed, 0.05f, 1.2f);
         _side = -_side;
         int damage = Math.Max(1, local.GetWeaponDamage(item));
         int crit = local.GetWeaponCrit(item);
-        float knock = item.knockBack;
+        float knock = local.GetWeaponKnockback(item, item.knockBack);
         int type = item.type;
         Effect3D Attack(Kind k, Vector3 pos, Vector3 dir, float life, float multiplier)
         {
@@ -372,6 +374,20 @@ public static class Melee3D
         {
             try { n.SimpleStrikeNPC(damage, sign, crit, e.Knock, DamageClass.Melee, true); } catch { }
             if (n.active && n.life <= 0) { try { n.checkDead(); } catch { } }
+        }
+        int dealt = Math.Max(0, beforeLife - n.life);
+        if (dealt > 0)
+        {
+            try { local.StatusToNPC(e.Type, n.whoAmI); } catch { }
+            if (n.active && n.life > 5)
+                try { local.OnHit(n.Center.X, n.Center.Y, n); } catch { }
+            if (local.beetleOffense && !n.immortal && n.CanBeChasedBy())
+            {
+                local.beetleCounter += local.beetleOrbs == 0 ? dealt * 3 : local.beetleOrbs == 1 ? dealt * 2 : dealt;
+                local.beetleCountdown = 0;
+            }
+            if (local.meleeEnchant == 7)
+                try { Projectile.NewProjectile(local.GetSource_OnHit(n), n.Center.X, n.Center.Y, n.velocity.X, n.velocity.Y, ProjectileID.ConfettiMelee, 0, 0f, local.whoAmI); } catch { }
         }
         Enemy3D.ApplyKnockback(n, Unit(e.Aim, Vector3.UnitX) * Math.Clamp(e.Knock * 1.5f, 2.5f, 10f) + Vector3.Up * 1.5f);
         int buff = e.Type switch

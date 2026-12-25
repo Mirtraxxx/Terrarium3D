@@ -122,6 +122,8 @@ public static partial class Projectile3D
             return;
         if (TryCapturePlayerSpawn(slot))
             return;
+        if (TryCaptureOnHitOrbSpawn(source, slot))
+            return;
         var s = new State { Set = true, Z = HomeZ(p) }; // traps, falling tiles, the world itself
         Entity entity = (source as EntitySource_Parent)?.Entity ?? (source as EntitySource_TileInteraction)?.Entity;
         switch (entity)

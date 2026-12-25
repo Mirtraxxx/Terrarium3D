@@ -3231,7 +3231,7 @@ public static class World3D
                         WorldGen.KillTile(tx, ty, noItem: false);
                     carvedZs.Add(z);
                 }
-                if (wallSplode && !homeBlocked && Main.tile[tx, ty].WallType > 0)
+                if (wallSplode && !homeBlocked && Main.tile[tx, ty].WallType > WallID.None)
                 {
                     int dzHome = home - cz;
                     if (dx * dx + dy * dy + dzHome * dzHome <= r2)

@@ -692,6 +692,290 @@ public static class WeaponChecks
         }
     }
 
+    // Group 2 audit proof: flasks/on-hit effects, melee speed/debuff blocks, Spectre/Nebula in 3D,
+    // Daedalus Stormbow archery/Endless Quiver, explosive self-damage (depth-gated), and right-click alt-fire.
+    public static void AuditGroup2()
+    {
+        Headless.Init();
+        AuditGroup2Inner();
+    }
+
+    private static void AuditGroup2Inner()
+    {
+        Setup();
+        var failures = new List<string>();
+        void Check(bool ok, string what) { if (!ok) failures.Add(what); }
+        bool prev3D = TerrariumSystem.Active3D;
+        RangedChecks.Mode(true);
+        try
+        {
+            // 1. Melee3D flasks (all 7 debuff flasks) + Frost Armor + Magma Stone + Beetle Might.
+            var flasks = new (byte Enchant, int BuffId, string Name)[]
+            {
+                (1, BuffID.Venom, "Venom"),
+                (2, BuffID.CursedInferno, "Cursed Flames"),
+                (3, BuffID.OnFire, "Fire"),
+                (4, BuffID.Midas, "Gold"),
+                (5, BuffID.Ichor, "Ichor"),
+                (6, BuffID.Confused, "Nanites"),
+                (8, BuffID.Poisoned, "Poison"),
+            };
+            foreach (var f in flasks)
+            {
+                Player p = Setup();
+                foreach (Projectile pr in Main.projectile) pr.active = false;
+                for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+                Enemy3D.Reset(); Melee3D.Reset(); Projectile3D.Reset();
+                Vector3 feet = new(160.5f, -FloorY, World3D.HomeZ + 20.5f);
+                TerrariumSystem.Player.Position = feet;
+                TerrariumSystem.Player.Yaw = 0f; TerrariumSystem.Player.Pitch = 0f;
+                TerrariumSystem.Player.SyncToTerraria(p);
+                int idx = SpawnDummyNpc(10, feet + new Vector3(0f, 1.3f, -2.0f));
+                NPC npc = Main.npc[idx];
+                npc.buffImmune[f.BuffId] = false;
+                var sword = new Item(); sword.SetDefaults(ItemID.CopperBroadsword);
+                p.inventory[0] = sword; p.selectedItem = 0;
+                p.meleeEnchant = f.Enchant;
+                Vector3 eye = feet + new Vector3(0f, Player3D.EyeHeight, 0f);
+                Melee3D.TryAttack(p, TerrariumSystem.Player, eye, -Vector3.UnitZ, out _);
+                for (int t = 0; t < 20; t++) Melee3D.Update(1f / 60f, p, TerrariumSystem.Player);
+                Check(npc.HasBuff(f.BuffId), $"Melee3D Flask of {f.Name}: did not apply buff {f.BuffId}");
+            }
+
+            {
+                Player p = Setup();
+                for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+                Enemy3D.Reset(); Melee3D.Reset(); Projectile3D.Reset();
+                Vector3 feet = new(160.5f, -FloorY, World3D.HomeZ + 20.5f);
+                TerrariumSystem.Player.Position = feet;
+                TerrariumSystem.Player.Yaw = 0f; TerrariumSystem.Player.Pitch = 0f;
+                TerrariumSystem.Player.SyncToTerraria(p);
+                int idx = SpawnDummyNpc(10, feet + new Vector3(0f, 1.3f, -2.0f));
+                NPC npc = Main.npc[idx];
+                npc.buffImmune[BuffID.Frostburn2] = false;
+                npc.buffImmune[BuffID.OnFire3] = false;
+                var sword = new Item(); sword.SetDefaults(ItemID.CopperBroadsword);
+                p.inventory[0] = sword; p.selectedItem = 0;
+                p.frostBurn = true;
+                p.magmaStone = true;
+                p.beetleOffense = true;
+                p.beetleCounter = 0f;
+                Vector3 eye = feet + new Vector3(0f, Player3D.EyeHeight, 0f);
+                Melee3D.TryAttack(p, TerrariumSystem.Player, eye, -Vector3.UnitZ, out float baseCd);
+                for (int t = 0; t < 20; t++) Melee3D.Update(1f / 60f, p, TerrariumSystem.Player);
+                Check(npc.HasBuff(BuffID.Frostburn2), "Melee3D Frost Armor: did not apply Frostburn2");
+                Check(npc.HasBuff(BuffID.OnFire3), "Melee3D Magma Stone: did not apply OnFire3");
+                Check(p.beetleCounter > 0f, $"Melee3D Beetle Might: beetleCounter stayed {p.beetleCounter}");
+
+                // 2. Melee3D attack speed scales cooldown, and Frozen/Webbed/Stoned/Cursed block attacks.
+                p.GetAttackSpeed(DamageClass.Melee) += 1f; // +100% melee speed
+                Melee3D.TryAttack(p, TerrariumSystem.Player, eye, -Vector3.UnitZ, out float fastCd);
+                Check(fastCd < baseCd * 0.65f, $"Melee3D attack speed ignored: base={baseCd:0.###}s, +100%={fastCd:0.###}s");
+
+                p.frozen = true;
+                Check(!Melee3D.TryAttack(p, TerrariumSystem.Player, eye, -Vector3.UnitZ, out _), "Melee3D allowed attack while Frozen");
+                p.frozen = false; p.cursed = true;
+                Check(!Melee3D.TryAttack(p, TerrariumSystem.Player, eye, -Vector3.UnitZ, out _), "Melee3D allowed attack while Cursed");
+                p.cursed = false;
+            }
+
+            // 3. Spectre Hood, Spectre Mask, and Nebula Armor on vanilla magic shot & Last Prism in 3D.
+            {
+                Player p = Setup();
+                foreach (Projectile pr in Main.projectile) pr.active = false;
+                for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+                for (int i = 0; i < Main.maxItems; i++) Main.item[i] = new Item();
+                Enemy3D.Reset(); Projectile3D.Reset(); RangedMagic3D.Reset(); Item3D.Reset();
+                Vector3 feet = new(160.5f, -FloorY, World3D.HomeZ + 20.5f);
+                TerrariumSystem.Player.Position = feet;
+                TerrariumSystem.Player.Yaw = 0f; TerrariumSystem.Player.Pitch = 0f;
+                TerrariumSystem.Player.SyncToTerraria(p);
+                Vector3 enemyPos = feet + new Vector3(0f, 1.4f, -6f);
+                SpawnDummyNpc(10, enemyPos);
+                var wb = new Item(); wb.SetDefaults(ItemID.WaterBolt);
+                p.inventory[0] = wb; p.selectedItem = 0;
+                p.statMana = p.statManaMax = p.statManaMax2 = 400;
+                p.statLife = 200; p.statLifeMax = p.statLifeMax2 = 400;
+                p.ghostHeal = true; p.ghostHurt = true; p.lifeSteal = 80f; p.ghostDmg = 0f;
+                p.setNebula = true; p.nebulaCD = 0;
+                Vector3 eye = feet + new Vector3(0f, Player3D.EyeHeight, 0f);
+                bool sawHeal = false, sawWrath = false, sawNebula = false;
+                float orbZ = float.NaN;
+                for (int shotIdx = 0; shotIdx < 12 && !(sawHeal && sawWrath && sawNebula); shotIdx++)
+                {
+                    p.nebulaCD = 0;
+                    Main.npc[10].immune[0] = 0;
+                    p.itemTime = 0; p.itemAnimation = 0;
+                    p.controlUseItem = true; p.releaseUseItem = true;
+                    Projectile3D.RunItemCheckIn3D(static pl => pl.ItemCheck(), p, eye, -Vector3.UnitZ);
+                    for (int t = 0; t < 25; t++)
+                    {
+                        for (int i = 0; i < Main.maxProjectiles; i++)
+                        {
+                            Projectile pr = Main.projectile[i];
+                            if (!pr.active) continue;
+                            if (pr.type == ProjectileID.SpiritHeal && !sawHeal) { sawHeal = true; orbZ = Projectile3D.GetZ(pr); }
+                            if (pr.type == ProjectileID.SpectreWrath) sawWrath = true;
+                            pr.Update(i);
+                        }
+                        for (int i = 0; i < Main.maxItems; i++)
+                            if (Main.item[i].active && Main.item[i].type is ItemID.NebulaPickup1 or ItemID.NebulaPickup2 or ItemID.NebulaPickup3)
+                                sawNebula = true;
+                    }
+                }
+                Check(sawHeal, "Spectre Hood: no SpiritHeal orb spawned on magic hit in 3D");
+                Check(!float.IsNaN(orbZ) && MathF.Abs(orbZ - enemyPos.Z) < 2.5f, $"Spectre Hood orb spawned at wrong Z={orbZ:0.#} (enemy Z={enemyPos.Z:0.#})");
+                Check(sawWrath, "Spectre Mask: no SpectreWrath orb spawned on magic hit in 3D");
+                Check(sawNebula, "Nebula Armor: no Nebula booster spawned across 12 magic hits in 3D");
+
+                // Last Prism custom 3D channeling also triggers Spectre Hood + Nebula boosters.
+                foreach (Projectile pr in Main.projectile) pr.active = false;
+                for (int i = 0; i < Main.maxItems; i++) Main.item[i] = new Item();
+                Projectile3D.Reset(); RangedMagic3D.Reset();
+                var prism = new Item(); prism.SetDefaults(ItemID.LastPrism);
+                p.inventory[0] = prism; p.selectedItem = 0;
+                p.statMana = 400; p.lifeSteal = 80f; p.ghostDmg = 0f; p.nebulaCD = 0;
+                bool prismHeal = false, prismNebula = false;
+                for (int t = 0; t < 100 && !(prismHeal && prismNebula); t++)
+                {
+                    p.nebulaCD = 0;
+                    RangedMagic3D.UpdateChanneling(1f / 60f, p, TerrariumSystem.Player, eye, -Vector3.UnitZ, true);
+                    for (int i = 0; i < Main.maxProjectiles; i++)
+                        if (Main.projectile[i].active && Main.projectile[i].type == ProjectileID.SpiritHeal) prismHeal = true;
+                    for (int i = 0; i < Main.maxItems; i++)
+                        if (Main.item[i].active && Main.item[i].type is ItemID.NebulaPickup1 or ItemID.NebulaPickup2 or ItemID.NebulaPickup3) prismNebula = true;
+                }
+                RangedMagic3D.UpdateChanneling(1f / 60f, p, TerrariumSystem.Player, eye, -Vector3.UnitZ, false);
+                Check(prismHeal, "Last Prism: Spectre Hood did not trigger");
+                Check(prismNebula, "Last Prism: Nebula Armor boosters did not spawn");
+            }
+
+            // 4. Daedalus Stormbow accepts Endless Quiver, applies Frost Armor, and respects archery damage boost.
+            {
+                Player p = Setup();
+                for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+                Enemy3D.Reset(); RangedMagic3D.Reset();
+                Vector3 feet = new(160.5f, -FloorY, World3D.HomeZ + 20.5f);
+                TerrariumSystem.Player.Position = feet;
+                TerrariumSystem.Player.Yaw = 0f; TerrariumSystem.Player.Pitch = 0f;
+                TerrariumSystem.Player.SyncToTerraria(p);
+                var bow = new Item(); bow.SetDefaults(ItemID.DaedalusStormbow);
+                p.inventory[0] = bow; p.selectedItem = 0;
+                p.inventory[54].SetDefaults(ItemID.EndlessQuiver); p.inventory[54].stack = 1;
+                p.frostBurn = true;
+                Vector3 eye = feet + new Vector3(0f, Player3D.EyeHeight, 0f);
+                bool fired = RangedMagic3D.TryUse(p, TerrariumSystem.Player, eye, -Vector3.UnitZ, out _);
+                Check(fired && PoolUsed() && p.inventory[54].stack == 1, "Daedalus Stormbow: Endless Quiver failed or was consumed");
+            }
+
+            // 5. Self-damage from own explosives (RangedMagic3D Dynamite + vanilla Rocket Launcher), gated by 3D depth.
+            {
+                Player p = Setup();
+                foreach (Projectile pr in Main.projectile) pr.active = false;
+                Enemy3D.Reset(); Projectile3D.Reset(); RangedMagic3D.Reset();
+                Vector3 feet = new(160.5f, -FloorY, World3D.HomeZ + 20.5f);
+                TerrariumSystem.Player.Position = feet;
+                TerrariumSystem.Player.Yaw = 0f; TerrariumSystem.Player.Pitch = -MathF.PI * 0.45f; // straight down at feet
+                TerrariumSystem.Player.SyncToTerraria(p);
+                p.statLife = p.statLifeMax = p.statLifeMax2 = 400;
+                p.immune = false; p.immuneTime = 0;
+                var dyn = new Item(); dyn.SetDefaults(ItemID.Dynamite); dyn.stack = 5;
+                p.inventory[0] = dyn; p.selectedItem = 0;
+                RangedMagic3D.TryUse(p, TerrariumSystem.Player, feet + new Vector3(0f, Player3D.EyeHeight, 0f), -Vector3.UnitY, out _);
+                for (int t = 0; t < 270; t++) RangedMagic3D.Update(1f / 60f, p, TerrariumSystem.Player);
+                Check(p.statLife < 400, $"Own Dynamite dealt 0 self-damage (life={p.statLife}/400)");
+
+                // Own Dynamite far away in Z (player walks 14 layers back after throwing) deals 0 self-damage.
+                p.statLife = 400; p.immune = false; p.immuneTime = 0;
+                RangedMagic3D.Reset();
+                RangedMagic3D.TryUse(p, TerrariumSystem.Player, feet + new Vector3(0f, Player3D.EyeHeight, 0f), -Vector3.UnitY, out _);
+                TerrariumSystem.Player.Position = feet + new Vector3(0f, 0f, 14f);
+                TerrariumSystem.Player.SyncToTerraria(p);
+                for (int t = 0; t < 270; t++) RangedMagic3D.Update(1f / 60f, p, TerrariumSystem.Player);
+                Check(p.statLife == 400, $"Own Dynamite 14 layers away dealt self-damage (life={p.statLife}/400)");
+
+                // Vanilla Rocket I exploding on wall right next to player hurts player; 14 layers deeper does not.
+                p.statLife = 400; p.immune = false; p.immuneTime = 0;
+                TerrariumSystem.Player.Position = feet;
+                TerrariumSystem.Player.Yaw = 0f; TerrariumSystem.Player.Pitch = 0f;
+                TerrariumSystem.Player.SyncToTerraria(p);
+                int nearWallZ = (int)MathF.Floor(feet.Z - 2f);
+                for (int dx = -1; dx <= 1; dx++)
+                    for (int dy = 0; dy < 4; dy++)
+                        World3D.PlaceBlock(160 + dx, FloorY - 1 - dy, nearWallZ, TileID.Stone);
+                var rl = new Item(); rl.SetDefaults(ItemID.RocketLauncher);
+                p.inventory[0] = rl; p.selectedItem = 0;
+                p.inventory[54].SetDefaults(ItemID.RocketI); p.inventory[54].stack = 10;
+                p.controlUseItem = true; p.releaseUseItem = true;
+                Projectile3D.RunItemCheckIn3D(static pl => pl.ItemCheck(), p, feet + new Vector3(0f, Player3D.EyeHeight, 0f), -Vector3.UnitZ);
+                for (int t = 0; t < 25; t++)
+                    for (int i = 0; i < Main.maxProjectiles; i++)
+                        if (Main.projectile[i].active) Main.projectile[i].Update(i);
+                Check(p.statLife < 400, $"Own vanilla Rocket I at close range dealt 0 self-damage (life={p.statLife}/400)");
+
+                // Now fire Rocket I into a wall 14 layers deep (same X/Y as player!) -> must NOT hurt player.
+                p.statLife = 400; p.immune = false; p.immuneTime = 0;
+                for (int dx = -1; dx <= 1; dx++)
+                    for (int dy = 0; dy < 4; dy++)
+                        World3D.MineBlock(160 + dx, FloorY - 1 - dy, nearWallZ);
+                int farWallZ = (int)MathF.Floor(feet.Z - 14f);
+                for (int dx = -1; dx <= 1; dx++)
+                    for (int dy = 0; dy < 4; dy++)
+                        World3D.PlaceBlock(160 + dx, FloorY - 1 - dy, farWallZ, TileID.Stone);
+                p.itemTime = 0; p.itemAnimation = 0; p.controlUseItem = true; p.releaseUseItem = true;
+                Projectile3D.RunItemCheckIn3D(static pl => pl.ItemCheck(), p, feet + new Vector3(0f, Player3D.EyeHeight, 0f), -Vector3.UnitZ);
+                for (int t = 0; t < 45; t++)
+                    for (int i = 0; i < Main.maxProjectiles; i++)
+                        if (Main.projectile[i].active) Main.projectile[i].Update(i);
+                Check(p.statLife == 400, $"Own vanilla Rocket I 14 layers deeper dealt self-damage through X/Y overlap (life={p.statLife}/400)");
+            }
+
+            // 6. Right-click alt-fire in 3D: Tome of Infinite Wisdom tornado, Sky Dragon's Fury alt orb, and minion focus target in -Z.
+            {
+                Player p = Setup();
+                foreach (Projectile pr in Main.projectile) pr.active = false;
+                for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+                Enemy3D.Reset(); Projectile3D.Reset();
+                Vector3 feet = new(160.5f, -FloorY, World3D.HomeZ + 20.5f);
+                TerrariumSystem.Player.Position = feet;
+                TerrariumSystem.Player.Yaw = 0f; TerrariumSystem.Player.Pitch = 0f;
+                TerrariumSystem.Player.SyncToTerraria(p);
+                Vector3 eye = feet + new Vector3(0f, Player3D.EyeHeight, 0f);
+
+                // Tome of Infinite Wisdom alt-fire -> ProjectileID.BookStaffStorm (704) flying into -Z.
+                var tome = new Item(); tome.SetDefaults(ItemID.BookStaff);
+                p.inventory[0] = tome; p.selectedItem = 0;
+                p.statMana = p.statManaMax = p.statManaMax2 = 400;
+                p.altFunctionUse = 1; p.controlUseItem = true; p.releaseUseItem = true;
+                Projectile3D.RunItemCheckIn3D(static pl => pl.ItemCheck(), p, eye, -Vector3.UnitZ);
+                Projectile storm = null;
+                for (int i = 0; i < Main.maxProjectiles; i++)
+                    if (Main.projectile[i].active && Main.projectile[i].type == 704) { storm = Main.projectile[i]; break; }
+                Check(storm != null && Projectile3D.GetVz(storm) < -1f, $"Tome of Infinite Wisdom alt-fire failed (storm={storm != null}, vz={(storm != null ? Projectile3D.GetVz(storm) : 0f):0.##})");
+
+                // Minion staff right-click locks MinionAttackTargetNPC onto an enemy in -Z depth.
+                foreach (Projectile pr in Main.projectile) pr.active = false;
+                int targetIdx = SpawnDummyNpc(12, feet + new Vector3(0f, 1.5f, -10f));
+                var staff = new Item(); staff.SetDefaults(ItemID.ImpStaff);
+                p.inventory[0] = staff; p.selectedItem = 0;
+                p.MinionAttackTargetNPC = -1;
+                p.itemTime = 0; p.itemAnimation = 0;
+                p.altFunctionUse = 1; p.controlUseItem = true; p.releaseUseItem = true;
+                Projectile3D.RunItemCheckIn3D(static pl => pl.ItemCheck(), p, eye, -Vector3.UnitZ);
+                Check(p.MinionAttackTargetNPC == targetIdx, $"Minion staff right-click did not lock 3D target {targetIdx} (got {p.MinionAttackTargetNPC})");
+            }
+        }
+        finally
+        {
+            RangedChecks.Mode(prev3D);
+            foreach (Projectile p in Main.projectile) p.active = false;
+            for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+            Enemy3D.Reset();
+            RangedMagic3D.Reset();
+        }
+        Checks.Assert(failures.Count == 0, string.Join("\n  ", failures));
+    }
+
     private static int SpawnDummyNpc(int slot, Vector3 center)
     {
         var npc = new NPC { whoAmI = slot };

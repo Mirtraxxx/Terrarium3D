@@ -160,6 +160,7 @@ public static class PlayerMechanicsChecks
         Main.player[0] = p;
         Main.myPlayer = 0;
         TerrariumSystem.Player.Position = new Vector3(tx + 0.5f, -FloorY, z);
+        TerrariumSystem.Player.ResetFallPeak();
         TerrariumSystem.Player.Velocity = Vector3.Zero;
         TerrariumSystem.Player.OnGround = true;
         TerrariumSystem.Player.Yaw = -MathF.PI * 0.5f;
@@ -547,6 +548,7 @@ public static class PlayerMechanicsChecks
             setup?.Invoke(p);
             // Settle gear/buffs once before dropping.
             TerrariumSystem.Player.Position = new Vector3(160.5f, -(FloorY - height), OffZ);
+            TerrariumSystem.Player.ResetFallPeak();
             TerrariumSystem.Player.OnGround = false;
             TerrariumSystem.Player.Velocity = Vector3.Zero;
             TerrariumSystem.Player.SyncToTerraria(p);
@@ -679,5 +681,133 @@ public static class PlayerMechanicsChecks
 
         Set3D(false);
         Console.WriteLine($"  noFlipper={plainDelta:F1}, flipper={flipperDelta:F1}, potion={potionDelta:F1}, merman={mermanDelta:F1}, tube={tubeDelta:F1}, edgeExit={TerrariumSystem.Player.Position.X:F1}");
+    }
+
+    // Check 5: Enemy hits push the player in X and Z with vanilla knockback (cancelled by Cobalt Shield);
+    // Frozen, Webbed, Stoned, Confused, Slow, Chilled, Cursed and Silenced restrict movement and attacks as in vanilla.
+    public static void KnockbackDebuffs3DCheck()
+    {
+        // 1. 3D Knockback away from enemy in X and Z, and cancellation by Cobalt Shield.
+        ResetArena();
+        Set3D(true);
+        Player p = MakePlayer(160, OffZ);
+        NPC zombie = RangedChecks.Spawn(NPCID.Zombie, 158, OffZ - 2f); // enemy at (-2, -2) from player
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Vector3 startPos = TerrariumSystem.Player.Position;
+        p.Hurt(PlayerDeathReason.ByNPC(zombie.whoAmI), 20, 1);
+        Vector3 kbVel = TerrariumSystem.Player.Velocity;
+        Checks.Assert(kbVel.X > 5f && kbVel.Z > 5f && kbVel.Y > 8f,
+            $"3D knockback did not push away in +X/+Z/+Y: vel={kbVel}");
+        for (int t = 0; t < 12; t++) Tick3D(p);
+        Vector3 disp = TerrariumSystem.Player.Position - startPos;
+        Checks.Assert(disp.X > 1.0f && disp.Z > 1.0f,
+            $"3D knockback did not carry player across X and Z: disp={disp}");
+
+        // Cobalt Shield cancels knockback completely.
+        ResetArena();
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        p.armor[3].SetDefaults(ItemID.CobaltShield);
+        zombie = RangedChecks.Spawn(NPCID.Zombie, 158, OffZ - 2f);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Tick3D(p); // populate noKnockback from Cobalt Shield
+        Vector3 shieldStart = TerrariumSystem.Player.Position;
+        p.Hurt(PlayerDeathReason.ByNPC(zombie.whoAmI), 20, 1);
+        Checks.Assert(TerrariumSystem.Player.Velocity.LengthSquared() < 0.01f,
+            $"Cobalt Shield did not cancel knockback: vel={TerrariumSystem.Player.Velocity}");
+        for (int t = 0; t < 5; t++) Tick3D(p);
+        Checks.Assert(Vector3.Distance(TerrariumSystem.Player.Position, shieldStart) < 0.05f,
+            $"Player moved despite Cobalt Shield knockback immunity");
+
+        // 2. Frozen: blocks horizontal movement, jumping and dashing.
+        ResetArena();
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        p.armor[3].SetDefaults(ItemID.EoCShield);
+        p.AddBuff(BuffID.Frozen, 600);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Vector3 frzStart = TerrariumSystem.Player.Position;
+        for (int t = 0; t < 20; t++) Tick3D(p, moveX: 1f, jump: true, dashWish: Vector3.UnitX);
+        Checks.Assert(MathF.Abs(TerrariumSystem.Player.Position.X - frzStart.X) < 0.05f
+            && MathF.Abs(TerrariumSystem.Player.Position.Y - frzStart.Y) < 0.05f,
+            $"Frozen player moved/jumped: start={frzStart}, end={TerrariumSystem.Player.Position}");
+
+        // 3. Webbed: stops mid-air falling and horizontal movement.
+        ResetArena();
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        p.AddBuff(BuffID.Webbed, 600);
+        TerrariumSystem.Player.Position = new Vector3(160.5f, -(FloorY - 10), OffZ);
+        TerrariumSystem.Player.OnGround = false;
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Vector3 webStart = TerrariumSystem.Player.Position;
+        for (int t = 0; t < 20; t++) Tick3D(p, moveX: 1f, jump: true);
+        Checks.Assert(Vector3.Distance(TerrariumSystem.Player.Position, webStart) < 0.1f,
+            $"Webbed player moved/fell: start={webStart}, end={TerrariumSystem.Player.Position}");
+
+        // 4. Stoned: blocks movement and deals heavy fall damage on a 5-block drop.
+        ResetArena();
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        p.AddBuff(BuffID.Stoned, 600);
+        p.stoned = p.lastStoned = true; // already petrified so only fall damage is measured
+        TerrariumSystem.Player.Position = new Vector3(160.5f, -(FloorY - 6), OffZ);
+        TerrariumSystem.Player.OnGround = false;
+        TerrariumSystem.Player.ResetFallPeak();
+        TerrariumSystem.Player.SyncToTerraria(p);
+        float stX0 = TerrariumSystem.Player.Position.X;
+        for (int t = 0; t < 60; t++) Tick3D(p, moveX: 1f);
+        Checks.Assert(MathF.Abs(TerrariumSystem.Player.Position.X - stX0) < 0.05f,
+            $"Stoned player walked horizontally");
+        Checks.Assert(500 - p.statLife > 40, $"Stoned 6-block fall dealt only {500 - p.statLife} dmg");
+
+        // 5. Confused: reverses horizontal movement (+X input moves -X).
+        ResetArena();
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        p.AddBuff(BuffID.Confused, 600);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        float cfX0 = TerrariumSystem.Player.Position.X;
+        for (int t = 0; t < 20; t++) Tick3D(p, moveX: 1f);
+        Checks.Assert(TerrariumSystem.Player.Position.X < cfX0 - 1f,
+            $"Confused did not reverse movement: x {cfX0:F2} -> {TerrariumSystem.Player.Position.X:F2}");
+
+        // 6. Slow: halves walk speed even without boots.
+        ResetArena();
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Tick3D(p, moveX: 1f);
+        float normalVx = TerrariumSystem.Player.Velocity.X;
+        p.AddBuff(BuffID.Slow, 600);
+        Tick3D(p, moveX: 1f);
+        float slowVx = TerrariumSystem.Player.Velocity.X;
+        Checks.Assert(slowVx > 0.5f && slowVx <= normalVx * 0.55f,
+            $"Slow did not halve walk speed: normal={normalVx:F2}, slow={slowVx:F2}");
+
+        // 7. Cursed & Silenced: Cursed blocks sword and spell; Silenced blocks mana spell but allows sword.
+        ResetArena();
+        Set3D(true);
+        p = MakePlayer(160, OffZ);
+        var sword = new Item(); sword.SetDefaults(ItemID.IronBroadsword);
+        var wand = new Item(); wand.SetDefaults(ItemID.WandofSparking);
+        p.AddBuff(BuffID.Cursed, 600);
+        Tick3D(p);
+        Vector3 eye = TerrariumSystem.Player.Position + Vector3.Up * Player3D.EyeHeight;
+        p.inventory[0] = sword; p.selectedItem = 0;
+        Checks.Assert(!Melee3D.TryAttack(p, TerrariumSystem.Player, eye, Vector3.UnitX, out _), "Cursed allowed sword swing");
+        p.inventory[0] = wand;
+        Checks.Assert(!RangedMagic3D.TryUse(p, TerrariumSystem.Player, eye, Vector3.UnitX, out _), "Cursed allowed magic cast");
+
+        p.ClearBuff(BuffID.Cursed);
+        p.AddBuff(BuffID.Silenced, 600);
+        Tick3D(p);
+        p.inventory[0] = wand;
+        Checks.Assert(!RangedMagic3D.TryUse(p, TerrariumSystem.Player, eye, Vector3.UnitX, out _), "Silenced allowed magic cast");
+        p.inventory[0] = sword;
+        Checks.Assert(Melee3D.TryAttack(p, TerrariumSystem.Player, eye, Vector3.UnitX, out _), "Silenced wrongly blocked melee sword");
+
+        Set3D(false);
+        Console.WriteLine($"  kb=({kbVel.X:F1},{kbVel.Y:F1},{kbVel.Z:F1}), slow={slowVx:F1}/{normalVx:F1}, frozen/webbed/stoned/confused/cursed/silenced: all vanilla");
     }
 }

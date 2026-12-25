@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using Microsoft.Xna.Framework;
+using MonoMod.RuntimeDetour;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
@@ -34,8 +35,21 @@ public sealed class Hazards3D : ModSystem
     private static Vector3 _prevSwitchPos;
     private static bool _hasPrevSwitchPos;
     private static Player _breathHandledPlayer;
+    private static readonly List<IDisposable> _customHooks = new();
+
+    private delegate bool TryUseItem3DDelegate(Player local, Player3D player, Vector3 eye, Vector3 aimDir, out float cooldown);
+    private delegate bool TryUseItem3DHook(TryUseItem3DDelegate orig, Player local, Player3D player, Vector3 eye, Vector3 aimDir, out float cooldown);
 
     public override void Load() => InstallHooks();
+
+    public override void Unload()
+    {
+        foreach (IDisposable h in _customHooks)
+            h.Dispose();
+        _customHooks.Clear();
+        _installed = false;
+        Reset();
+    }
 
     public override void OnWorldLoad() => Reset();
 
@@ -167,6 +181,57 @@ public sealed class Hazards3D : ModSystem
                 && settings.BiomeScanCenterPositionInWorld.HasValue)
                 ApplyAreaBuffs3D(self, settings.BiomeScanCenterPositionInWorld.Value);
         };
+
+        On_Player.Hurt_HurtInfo_bool += (orig, self, info, quiet) =>
+        {
+            orig(self, info, quiet);
+            if (IsLocal3D(self) && !self.dead && info.Knockback != 0f && info.HitDirection != 0
+                && (!self.mount.Active || !self.mount.Cart))
+                ApplyKnockback3D(self, info);
+        };
+
+        HookItemUseGate(typeof(Melee3D), "TryAttack");
+        HookItemUseGate(typeof(RangedMagic3D), "TryUse");
+    }
+
+    private static void HookItemUseGate(Type owner, string methodName)
+    {
+        MethodInfo m = owner.GetMethod(methodName, BindingFlags.Public | BindingFlags.Static);
+        if (m == null)
+            return;
+        TryUseItem3DHook hook = (TryUseItem3DDelegate orig, Player local, Player3D player, Vector3 eye, Vector3 aimDir, out float cooldown) =>
+        {
+            if (local != null && !Player3D.CanUseItem(local, local.HeldItem))
+            {
+                cooldown = 0f;
+                return false;
+            }
+            return orig(local, player, eye, aimDir, out cooldown);
+        };
+        _customHooks.Add(new Hook(m, hook));
+    }
+
+    private static void ApplyKnockback3D(Player self, Player.HurtInfo info)
+    {
+        Player3D body = TerrariumSystem.Player;
+        Vector2 dir = Vector2.Zero;
+        if (info.DamageSource != null && info.DamageSource.TryGetCausingEntity(out Entity cause))
+        {
+            if (cause is NPC npc)
+            {
+                Vector3 enemyPos = Enemy3D.GetWorldCenter(npc);
+                dir = new Vector2(body.Position.X - enemyPos.X, body.Position.Z - enemyPos.Z);
+            }
+            else if (cause is Projectile proj)
+            {
+                float px = proj.Center.X / 16f;
+                float pz = Projectile3D.GetZ(proj);
+                dir = new Vector2(body.Position.X - px, body.Position.Z - pz);
+            }
+        }
+        if (dir.LengthSquared() < 1e-4f)
+            dir = new Vector2(info.HitDirection, 0f);
+        body.ApplyKnockback(dir, info.Knockback);
     }
 
     private static void PostLocalUpdate(Player self)

@@ -62,6 +62,7 @@ public partial class Player3D
     private bool _dashBashDone;
     private int _dashLastHitNpc;
     private float _fallPeakY;
+    private bool _knockbackAir;
 
     private float FlightTimeMax => _wingsLogic > 0 ? _wingTimeMax + (_rocketBoots > 0 ? _rocketTimeMax * 6 : 0)
         : _rocketBoots > 0 ? _rocketTimeMax : 0f;
@@ -76,6 +77,34 @@ public partial class Player3D
     internal int HomeLayer => World3D.Home((int)MathF.Floor(Position.X), (int)MathF.Floor(-Position.Y) - 1);
 
     internal void ResetFallPeak() => _fallPeakY = Position.Y;
+
+    internal void ApplyKnockback(Vector2 horizontalDir, float knockbackPx)
+    {
+        if (knockbackPx <= 0f)
+            return;
+        if (horizontalDir.LengthSquared() > 1e-6f)
+            horizontalDir.Normalize();
+        else
+            horizontalDir = Vector2.UnitX;
+        Velocity.X = horizontalDir.X * knockbackPx * Px;
+        Velocity.Z = horizontalDir.Y * knockbackPx * Px;
+        Velocity.Y = knockbackPx * (7f / 9f) * Px;
+        OnGround = false;
+        _knockbackAir = true;
+        _fallPeakY = Position.Y;
+        _dashTimer = 0f;
+    }
+
+    public static bool CanUseItem(Player local, Item item)
+    {
+        if (local == null)
+            return true;
+        if (local.dead || local.CCed || local.frozen || local.webbed || local.stoned || local.cursed || local.noItems)
+            return false;
+        if (local.silence && item != null && !item.IsAir && local.GetManaCost(item) > 0)
+            return false;
+        return true;
+    }
 
     private static bool HoldingUmbrella(Player local)
         => local?.HeldItem is { IsAir: false, type: ItemID.Umbrella or ItemID.TragicUmbrella };
@@ -175,6 +204,7 @@ public partial class Player3D
         _fallPeakY = Position.Y;
         Velocity = Vector3.Zero;
         OnGround = false;
+        _knockbackAir = false;
     }
 
     public void SyncFromTerraria(Player player)
@@ -187,6 +217,7 @@ public partial class Player3D
         FacingYaw = Yaw;
         Pitch = 0f;
         OnGround = false;
+        _knockbackAir = false;
         _accumulator = 0f;
         _pendingDash = Vector3.Zero;
         _jumpTicks = _rocketDelay = _rocketTime = 0;
@@ -275,7 +306,31 @@ public partial class Player3D
             Position.Z = Math.Clamp(Position.Z, HalfWidth, World3D.Depth - HalfWidth);
             return;
         }
-        if (MoveGrappled(dt, local, wish, jump, dropThrough, ropeUpByLook))
+        if (local is { webbed: true })
+        {
+            Velocity = Vector3.Zero;
+            _dashTimer = 0f;
+            _prevJump = jump;
+            ClampToWorld();
+            return;
+        }
+        bool immobilized = local is { frozen: true } or { stoned: true } or { CCed: true };
+        if (immobilized)
+        {
+            wish = Vector3.Zero;
+            jump = false;
+            dropThrough = false;
+            dashWish = Vector3.Zero;
+            ropeDown = false;
+            ropeUpByLook = false;
+            _dashTimer = 0f;
+        }
+        else if (local is { confused: true })
+        {
+            wish = -wish;
+            dashWish = -dashWish;
+        }
+        if (!immobilized && MoveGrappled(dt, local, wish, jump, dropThrough, ropeUpByLook))
             return;
         if (Mount3D.UpdateRide(this, local, wish, jump, dropThrough, out Mount3D.Ride ride))
         {
@@ -286,7 +341,7 @@ public partial class Player3D
         }
         bool jumpJustPressed = jump && !_prevJump;
         _prevJump = jump;
-        bool onRope = IsTouchingRope();
+        bool onRope = !immobilized && IsTouchingRope();
         float effectiveJump = ComputeEffectiveJump(local);
         _wingsLogic = local?.wingsLogic ?? 0;
         _wingTimeMax = _wingsLogic > 0 ? local.wingTimeMax : 0;
@@ -385,6 +440,9 @@ public partial class Player3D
             }
         }
 
+        if (local is { vortexDebuff: true } && !SandboxHooks.FlyMode)
+            Velocity.Y = Velocity.Y * 0.8f - MathF.Cos((Position.X * 16f) % 120f / 120f * MathHelper.TwoPi) * 5f * 0.2f * Px;
+
         UpdateDash(dt, local);
 
         float prevY = Position.Y;
@@ -414,6 +472,7 @@ public partial class Player3D
                     if (dmg > 0)
                     {
                         try { local.Hurt(Terraria.DataStructures.PlayerDeathReason.ByOther(5), dmg, 0); } catch { }
+                        local.immune = false;
                     }
                 }
                 else if (!local.noFallDmg && local.equippedWings == null && local.wingTimeMax <= 0
@@ -425,6 +484,7 @@ public partial class Player3D
                         int dmg = (int)MathF.Round((fallBlocks - safeFall) * 10f);
                         if (dmg > 0)
                         {
+                            local.immune = false;
                             try { local.Hurt(Terraria.DataStructures.PlayerDeathReason.ByOther(0), dmg, 0); } catch { }
                         }
                     }
@@ -817,17 +877,23 @@ public partial class Player3D
         IsBootRunning = false;
         if (_runSoundDelay > 0)
             _runSoundDelay--;
+        if (OnGround)
+            _knockbackAir = false;
         bool moving = wish.Length() > 0.05f;
         // Running shoes anywhere, or wings in the air, move the vanilla way. Otherwise: instant walk/sprint.
         bool boots = local != null && local.accRunSpeed > 4f;
         bool winged = _wingsLogic > 0 && !OnGround;
-        if (SandboxHooks.FlyMode || !(boots || winged || GrappleFling && local != null))
+        if (SandboxHooks.FlyMode || !(boots || winged || (GrappleFling || _knockbackAir) && local != null))
         {
             float speed = 18f;
             if (!SandboxHooks.FlyMode)
             {
-                float moveMult = local != null ? Math.Clamp(local.moveSpeed, 0.7f, 1.85f) : 1f;
-                speed = sprint && (TerrariumConfig.Instance?.AllowSprint ?? true)
+                float moveMult = local != null ? Math.Clamp(local.moveSpeed, 0.15f, 1.85f) : 1f;
+                if (local is { vortexStealthActive: true })
+                    moveMult *= 0.3f;
+                bool slowed = local is { slow: true } or { chilled: true } or { slowOgreSpit: true }
+                    or { dazed: true } or { shieldRaised: true } or { vortexStealthActive: true };
+                speed = sprint && !slowed && (TerrariumConfig.Instance?.AllowSprint ?? true)
                     ? SprintSpeed * Math.Clamp(moveMult, 0.9f, 1.45f)
                     : WalkSpeed * moveMult;
             }
@@ -844,8 +910,8 @@ public partial class Player3D
         }
         if (winged)
             WingRunSpeeds(local, jump && down && _wingTime > 0f, ref acc, ref accel, ref slow);
-        if (local.chilled)
-            acc = max;
+        if (local.chilled || local.slow || local.slowOgreSpit || local.dazed || local.shieldRaised)
+            acc = MathF.Min(acc, max);
 
         var velocity = new Vector2(Velocity.X, Velocity.Z) / Px;
         float current = velocity.Length();

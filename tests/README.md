@@ -121,6 +121,7 @@ install: `-p:tML=<folder>\`.
 | area-buffs-3d | campfire, heart lantern, star in a bottle, sunflower, bast statue, banners and water candle count near the player in 3D depth on any layer without leaking 40 layers away, while biome detection stays intact |
 | falls-3d | water, honey, Frog Leg / Amphibian Boots (`extraFall`), Featherfall, Djinn's Curse, Umbrella (with and without boots) and fall-negating blocks stop or slow falls as in vanilla |
 | water-swim-3d | without Flippers or similar the player sinks instead of swimming up freely in deep water, with Flippers/Flipper Potion/Neptune's Shell/Inner Tube swimming/floating works, and jumping out at a pool edge stays possible |
+| knockback-debuffs-3d | enemy hits push the player in X and Z with vanilla knockback (cancelled by Cobalt Shield), and Frozen, Webbed, Stoned, Confused, Slow, Cursed and Silenced restrict movement and attacks as in vanilla |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 

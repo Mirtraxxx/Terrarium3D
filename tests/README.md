@@ -74,6 +74,7 @@ install: `-p:tML=<folder>\`.
 | horizon-cache | Warm allocations, edit locality, stale job rejection after teleport, depth change and disposal |
 | bench-horizon | Main-thread scheduler slices for cold fill, entry, teleport and edits. Reports median, p95, p99, worst, cached vertices and triangles. Excludes background time, sleep and GPU work. |
 | bench-walk | Paired 280-frame wide-world walk with the horizon disabled and enabled, followed by surface and cave walks and bombs |
+| bench-torch | Walking and flying through caves carrying a torch, bare and with 30 placed torches around, reporting frame times and relight settle time |
 | hell | Hell is a vast volcanic cavern open at HomeZ ± 40 and sealed at the z edges, ruined towers stand alone (interior ± 10, shell ± 11), lava spans the depth, and HomeZ matches vanilla |
 | sky-islands | round sky islands: watertight bowl water, HomeZ fidelity, house pavilion (DiscWall ± 6 and door jambs ± 2..6 all Sunplate, zero Stone), dig/save-load stability, z-aware swimming |
 | ocean | Ocean seabed varies in 3D relief at shoreline and deep floor, deep water stays open across the depth, HomeZ +/- 1 matches vanilla, no underwater air pockets, liquid cached == full, inland pools untouched |

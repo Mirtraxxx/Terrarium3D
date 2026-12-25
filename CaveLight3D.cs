@@ -34,6 +34,10 @@ public static class CaveLight3D
     private static bool _liveHolding;
     private static Vector3 _liveOrigin;
     private static IReadOnlyList<Vector3> _livePlaced = Array.Empty<Vector3>();
+    private static VoxelLight3D.LightField _liveHeldField;
+    private static VoxelLight3D.LightField _livePlacedField;
+    private static bool _hasLiveHeld;
+    private static bool _hasLivePlaced;
     private static int _liveVersion = 1;
     private static int _lastPlacedHash;
 
@@ -140,6 +144,33 @@ public static class CaveLight3D
         _lastPlacedHash = hash;
         if (changed)
             _liveVersion++;
+    }
+
+    internal static void SetLiveHeldField(VoxelLight3D.LightField field)
+    {
+        bool changed = !ReferenceEquals(_liveHeldField, field) || !_hasLiveHeld;
+        _liveHeldField = field;
+        _hasLiveHeld = true;
+        if (changed)
+            _liveVersion++;
+    }
+
+    internal static void SetLivePlacedField(VoxelLight3D.LightField field)
+    {
+        bool changed = !ReferenceEquals(_livePlacedField, field) || !_hasLivePlaced;
+        _livePlacedField = field;
+        _hasLivePlaced = true;
+        if (changed)
+            _liveVersion++;
+    }
+
+    internal static void ResetLiveFields()
+    {
+        _liveHeldField = null;
+        _livePlacedField = null;
+        _hasLiveHeld = false;
+        _hasLivePlaced = false;
+        _liveVersion++;
     }
 
     // Normalized 0..1 torch strength (0 = Old, 0.5 = Default, 1 = Strongest).
@@ -322,12 +353,44 @@ public static class CaveLight3D
         return new Color(total.X, total.Y, total.Z, shade.A * (1f / 255f));
     }
 
-    internal static Color WarmLive(Color shade, float wx, float wy, float wz)
+    internal static Color WarmLive(Color shade, float wx, float wy, float wz, bool allowAdjacent = false)
     {
         if (!HasLiveLights)
             return shade;
-        WarmParams p = CurrentWarm;
-        return Warm(shade, wx, wy, wz, _liveHolding, _liveOrigin, _livePlaced, in p);
+        Color c = shade;
+        int tx = (int)MathF.Floor(wx), ty = (int)MathF.Floor(-wy), z = (int)MathF.Floor(wz);
+        if (_hasLivePlaced)
+        {
+            VoxelLight3D.LightField placed = _livePlacedField;
+            if (placed != null && placed.HasAnyLight)
+            {
+                float w = allowAdjacent ? placed.SampleWeightOrAdjacent(tx, ty, z) : placed.SampleWeight(tx, ty, z);
+                if (w > 0f)
+                    c = placed.ApplyTo(c, w);
+            }
+        }
+        else if (_livePlaced != null && _livePlaced.Count > 0)
+        {
+            WarmParams p = CurrentWarm;
+            c = Warm(c, wx, wy, wz, false, default, _livePlaced, in p);
+        }
+
+        if (_hasLiveHeld)
+        {
+            VoxelLight3D.LightField held = _liveHeldField;
+            if (held != null && held.HasAnyLight)
+            {
+                float w = allowAdjacent ? held.SampleWeightOrAdjacent(tx, ty, z) : held.SampleWeight(tx, ty, z);
+                if (w > 0f)
+                    c = held.ApplyTo(c, w);
+            }
+        }
+        else if (_liveHolding)
+        {
+            WarmParams p = CurrentWarm;
+            c = Warm(c, wx, wy, wz, true, _liveOrigin, null, in p);
+        }
+        return c;
     }
 
     // Fast 2D column check so Liquid3D only splits Z-runs for columns within reach of a 3D light.
@@ -335,16 +398,42 @@ public static class CaveLight3D
     {
         if (!HasLiveLights)
             return false;
+        if (_hasLivePlaced && _hasLiveHeld)
+        {
+            VoxelLight3D.LightField placed = _livePlacedField;
+            if (placed != null && placed.HasAnyLight
+                && tx >= placed.MinLitX && tx <= placed.MaxLitX && ty >= placed.MinLitY && ty <= placed.MaxLitY)
+                return true;
+            VoxelLight3D.LightField held = _liveHeldField;
+            if (held != null && held.HasAnyLight
+                && tx >= held.MinLitX && tx <= held.MaxLitX && ty >= held.MinLitY && ty <= held.MaxLitY)
+                return true;
+            return false;
+        }
         float r2 = WarmRadius;
         r2 *= r2;
         float wx = tx + 0.5f, wy = -ty - 0.5f;
-        if (_liveHolding)
+        if (_hasLiveHeld)
+        {
+            VoxelLight3D.LightField held = _liveHeldField;
+            if (held != null && held.HasAnyLight
+                && tx >= held.MinLitX && tx <= held.MaxLitX && ty >= held.MinLitY && ty <= held.MaxLitY)
+                return true;
+        }
+        else if (_liveHolding)
         {
             float dx = _liveOrigin.X - wx, dy = _liveOrigin.Y - wy;
             if (dx * dx + dy * dy < r2)
                 return true;
         }
-        if (_livePlaced != null)
+        if (_hasLivePlaced)
+        {
+            VoxelLight3D.LightField placed = _livePlacedField;
+            if (placed != null && placed.HasAnyLight
+                && tx >= placed.MinLitX && tx <= placed.MaxLitX && ty >= placed.MinLitY && ty <= placed.MaxLitY)
+                return true;
+        }
+        else if (_livePlaced != null)
         {
             for (int i = 0; i < _livePlaced.Count; i++)
             {

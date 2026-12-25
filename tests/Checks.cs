@@ -56,6 +56,7 @@ public static class Checks
         ("horizon-cache", HorizonChecks.Cache),
         ("bench-horizon", HorizonChecks.Bench),
         ("bench-walk", RendererChecks.BenchWalk),
+        ("bench-torch", RendererChecks.BenchTorch),
         ("liquid", LiquidChecks.Incremental),
         ("bench-liquid", LiquidChecks.Bench),
         ("liquid-range", LiquidChecks.Range),

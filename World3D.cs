@@ -20,6 +20,7 @@ public static class World3D
     private static readonly Dictionary<long, ushort> Overrides = new();
     private static readonly HashSet<long> OverrideColumns = new(); // key >> 8
     private static readonly HashSet<long> LightProps = new();      // torch/campfire keys
+    internal static bool HasLightProps => LightProps.Count > 0;
 
     private static bool IsLightPropTile(ushort type) => type is TileID.Torches or TileID.Campfire
         or TileID.Candles or TileID.WaterCandle or TileID.PeaceCandle or TileID.ShadowCandle

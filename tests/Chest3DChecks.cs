@@ -190,9 +190,11 @@ internal static class Chest3DChecks
             //    and mod SaveWorldData/LoadWorldData preserves items, names, and isolation.
             Checks.Assert(RightClick(zFront) && player.chest >= 0, "zFront reopen before save failed");
             using (var ms = new MemoryStream())
-            using (var bw = new BinaryWriter(ms))
+            using (var bw = new WatchingWriter(ms, () => Main.chest[player.chest] != null))
             {
                 WorldFile.SaveChests(bw);
+                // Autosave runs beside the chest window, which replaces a missing chest by an empty one.
+                Checks.Assert(bw.AlwaysHeld, "the open 3D chest left its slot while the game was saving");
                 ms.Position = 0;
                 using var br = new BinaryReader(ms);
                 short savedVanillaCount = br.ReadInt16();
@@ -269,6 +271,16 @@ internal static class Chest3DChecks
             Crafting3D.Reset();
             Placing3D.Reset();
             typeof(World3D).Assembly.GetType("Terrarium3D.Chest3D")?.GetMethod("Reset", Any)?.Invoke(null, null);
+        }
+    }
+
+    private sealed class WatchingWriter(Stream stream, Func<bool> held) : BinaryWriter(stream)
+    {
+        public bool AlwaysHeld = true;
+        public override void Write(short value)
+        {
+            AlwaysHeld &= held();
+            base.Write(value);
         }
     }
 }

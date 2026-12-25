@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
+using MonoMod.Cil;
 using Terraria;
 using Terraria.Audio;
 using Terraria.ID;
@@ -471,21 +472,40 @@ public static class Chest3D
         return (chestX, chestY, 2, 2);
     }
 
+    // The game autosaves on another thread while the chest window is drawn, and the window puts an
+    // empty chest into a slot it finds null. So the open 3D chest stays where it is, and the save
+    // reads a copy of the table without it.
+    [ThreadStatic] private static Chest[] _saveView;
+
     internal static int SaveChestsGuarded(On_WorldFile.orig_SaveChests orig, System.IO.BinaryWriter writer)
     {
-        int slot = _openSlot;
-        Chest held = slot >= 0 && slot < Main.chest.Length ? Main.chest[slot] : null;
-        if (slot >= 0 && ReferenceEquals(held, _openChest))
-            Main.chest[slot] = null;
+        Chest[] live = Main.chest;
+        var before = (Chest[])live.Clone();
+        var view = (Chest[])before.Clone();
+        Chest open = _openChest;
+        for (int i = 0; i < view.Length; i++)
+            if (open != null && ReferenceEquals(view[i], open))
+                before[i] = view[i] = null;
+        _saveView = view;
         try
         {
             return orig(writer);
         }
         finally
         {
-            if (slot >= 0 && slot == _openSlot && _openChest != null && Main.chest[slot] == null)
-                Main.chest[slot] = _openChest;
+            _saveView = null;
+            // Vanilla drops chests whose tiles are gone while it saves.
+            for (int i = 0; i < view.Length; i++)
+                if (view[i] == null && before[i] != null && ReferenceEquals(live[i], before[i]))
+                    live[i] = null;
         }
+    }
+
+    internal static void SaveReadsView(ILContext il)
+    {
+        var c = new ILCursor(il);
+        while (c.TryGotoNext(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.chest))))
+            c.EmitDelegate<Func<Chest[], Chest[]>>(chests => _saveView ?? chests);
     }
 
     internal static void DrawNameWithTile(On_ChestUI.orig_DrawName orig, Microsoft.Xna.Framework.Graphics.SpriteBatch spriteBatch)
@@ -542,7 +562,7 @@ public static class Chest3D
                     Item item = c.Data.item[i];
                     if (item == null || item.IsAir || item.type <= ItemID.None || item.stack <= 0)
                         continue;
-                    slots.Add(new TagCompound { ["s"] = i, ["i"] = SaveItem(item) });
+                    slots.Add(new TagCompound { ["s"] = i, ["i"] = ItemIO.Save(item) });
                 }
             }
             if (slots.Count > 0)
@@ -575,7 +595,7 @@ public static class Chest3D
                 {
                     int idx = s.GetInt("s");
                     if ((uint)idx < data.item.Length)
-                        data.item[idx] = LoadItem(s.GetCompound("i"));
+                        data.item[idx] = ItemIO.Load(s.GetCompound("i"));
                 }
             }
             Placed[(tx, ty, z)] = new StoredChest
@@ -587,33 +607,6 @@ public static class Chest3D
                 ItemType = itemType, Data = data
             };
         }
-    }
-
-    private static TagCompound SaveItem(Item item)
-    {
-        if (ModLoader.Mods.Length > 0)
-            return ItemIO.Save(item);
-        return new TagCompound
-        {
-            ["mod"] = "Terraria",
-            ["id"] = item.netID > 0 ? item.netID : item.type,
-            ["stack"] = item.stack,
-            ["prefix"] = (byte)item.prefix
-        };
-    }
-
-    private static Item LoadItem(TagCompound tag)
-    {
-        if (ModLoader.Mods.Length > 0)
-            return ItemIO.Load(tag);
-        int id = tag.GetInt("id");
-        return new Item
-        {
-            type = id,
-            netID = id,
-            stack = Math.Max(1, tag.ContainsKey("stack") ? tag.GetInt("stack") : 1),
-            prefix = tag.ContainsKey("prefix") ? tag.GetByte("prefix") : (byte)0
-        };
     }
 }
 
@@ -628,6 +621,7 @@ public sealed class Chest3DSystem : ModSystem
         _hooksInstalled = true;
         On_Player.HandleBeingInChestRange += Chest3D.HandleRange;
         On_WorldFile.SaveChests += Chest3D.SaveChestsGuarded;
+        IL_WorldFile.SaveChests += Chest3D.SaveReadsView;
         On_ChestUI.DrawName += Chest3D.DrawNameWithTile;
     }
 

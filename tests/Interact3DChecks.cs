@@ -26,8 +26,7 @@ internal static class Interact3DChecks
         if (_loaded)
             return;
         _loaded = true;
-        if (typeof(TileObjectData).GetField("_data", Any).GetValue(null) == null)
-            TileObjectData.Initialize();
+        CraftingChecks.InitOnce(); // the banks stand on workbenches
         var tileLoader = typeof(ModLoader).Assembly.GetType("Terraria.ModLoader.TileLoader");
         foreach (string field in new[] { "HookAdjTiles", "HookRightClick" })
         {

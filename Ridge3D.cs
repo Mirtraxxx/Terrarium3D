@@ -133,6 +133,9 @@ internal sealed class Ridge3D : IDisposable
         return (int)MathF.Floor(land + rise + bumps + 0.5f);
     }
 
+    private const float OutsideHaze = 0.22f;
+    private static readonly Vector3 OutsideTint = new(0.8f, 0.86f, 0.98f);
+
     private static ushort TypeAt(in Column c, int side, int x, int dz)
     {
         float patch = BiomeBackground3D.SmoothNoise(x * 0.11f, dz * 0.11f + side * 500f, 439);
@@ -427,8 +430,13 @@ internal sealed class Ridge3D : IDisposable
         var sampler = gd.SamplerStates[0];
         var texture = effect.Texture;
         var diffuse = effect.DiffuseColor;
+        float fogStart = effect.FogStart;
         try
         {
+            // Land nobody can reach stands in a light haze from the glass on, so the edge of the
+            // playable ground shows. It is the sky's own haze and still ends where the fog ends:
+            // right at night, and no rim against the far hills.
+            effect.FogStart = MathF.Min(fogStart, -effect.FogEnd * OutsideHaze / (1f - OutsideHaze));
             gd.RasterizerState = RasterizerState.CullNone;
             int bound = int.MinValue;
             foreach (var (material, page, start, count) in _draws)
@@ -440,7 +448,7 @@ internal sealed class Ridge3D : IDisposable
                     Vector3 plain = material == WaterMaterial ? HorizonGeometry3D.Blue.ToVector3()
                         : picture == null ? HorizonGeometry3D.Palette((ushort)(material >> 1)).ToVector3() : Vector3.One;
                     effect.Texture = picture ?? white;
-                    effect.DiffuseColor = daylight.ToVector3() * plain;
+                    effect.DiffuseColor = daylight.ToVector3() * plain * OutsideTint;
                     effect.CurrentTechnique.Passes[0].Apply();
                     gd.SamplerStates[0] = SamplerState.PointWrap;
                 }
@@ -455,6 +463,7 @@ internal sealed class Ridge3D : IDisposable
             gd.SamplerStates[0] = sampler;
             effect.Texture = texture;
             effect.DiffuseColor = diffuse;
+            effect.FogStart = fogStart;
         }
     }
 

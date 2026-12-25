@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria;
@@ -797,11 +798,22 @@ internal sealed class BiomeBackground3D
     // =========================================================================
 
     private readonly List<VertexPositionColorTexture>[] _surfKindBatches = InitKindBatches();
-    private const int RingPanels = 96;
-    private readonly Vector3[] _ringPos = new Vector3[RingPanels];
-    private readonly float[] _ringX = new float[RingPanels];
-    private readonly float[] _ringWeights = new float[RingPanels * (int)BiomeKind.Count];
-    private readonly Color[] _ringRidge = new Color[RingPanels];
+    private const int StripStep = 16;
+    private const int CapSegments = 16;
+    private readonly List<Vector3> _loopPos = new(256);
+    private readonly List<float> _loopX = new(256);
+    private readonly List<float> _loopArc = new(256);
+    private readonly List<float> _loopAlpha = new(256);
+    private readonly List<float> _loopWeights = new(256 * (int)BiomeKind.Count);
+    private readonly List<Color> _loopRidge = new(256);
+    private readonly List<VertexPositionColorTexture> _skirtVerts = new(1024);
+
+    // Cached world-X surface samples shared across all 3 layers in a single frame.
+    private int _wallGridStart = int.MinValue;
+    private int _wallGridCount;
+    private float[] _wallWeights = Array.Empty<float>();
+    private float[] _wallGround = Array.Empty<float>();
+    private Color[] _wallRidge = Array.Empty<Color>();
 
     private static List<VertexPositionColorTexture>[] InitKindBatches()
     {
@@ -851,134 +863,259 @@ internal sealed class BiomeBackground3D
         }
     }
 
-    // Shared smooth-ellipse panorama builder anchored to real SurfaceField GroundY (never eye.Y).
-    // Transitions biomes by sinking outgoing trees/mountains behind the hills while keeping them
-    // solid opaque — zero ghost transparency and zero vertical sky cutoff edges.
+    private void CacheWallColumns(int gridStart, int count)
+    {
+        const int kinds = (int)BiomeKind.Count;
+        if (_wallWeights.Length < count * kinds)
+            _wallWeights = new float[count * kinds];
+        if (_wallGround.Length < count)
+        {
+            _wallGround = new float[count];
+            _wallRidge = new Color[count];
+        }
+        _wallGridStart = gridStart;
+        _wallGridCount = count;
+        for (int i = 0; i < count; i++)
+        {
+            float wx = gridStart + i * StripStep;
+            SampleSurfaceWeights(wx, _wallWeights.AsSpan(i * kinds, kinds), out _wallGround[i], out _wallRidge[i]);
+        }
+    }
+
+    internal static (float ZOut, float XSpan, float Height, float Mist, float SinkBase, float RidgeLift) SurfaceLayerSpec(int layerSlot) => layerSlot switch
+    {
+        0 => (270f, 560f, 205f, 0.30f, 26f, 0f),
+        1 => (195f, 520f, 145f, 0.16f, 18f, 2f),
+        _ => (132f, 480f, 96f, 0.06f, 12f, 6f),
+    };
+
+    private static int PickSurfaceId(BiomeKind kind, int layerSlot)
+    {
+        var (far, mid, near) = SurfaceTextureIds(kind);
+        return layerSlot switch
+        {
+            0 => far,
+            1 => mid,
+            _ => near
+        };
+    }
+
+    // World-fixed horizon walls along both glass sides (z = -zOut and z = depth + zOut),
+    // joined by curved haze-faded end caps so walking leaves every painted mountain and tree
+    // anchored in world space with natural 3D parallax and zero gaps in any look direction.
     internal void DrawSurfaceAnchoredLayers(GraphicsDevice gd, BasicEffect effect, Texture2D white,
         Vector3 eye, float playerX, int depth, Color skyTint, Color haze)
     {
-        // Keep warm sunset orange, Blood Moon crimson, rain overcast, and night indigo intact
-        // instead of washing colored skies back to pure white.
         float warmth = Math.Clamp((skyTint.R - skyTint.B) / 140f, 0f, 1f);
         float whiteMix = Main.dayTime ? 0.44f * Weather3D.Clearness * (1f - 0.85f * warmth) : 0f;
         Color mountainTint = Color.Lerp(skyTint, Color.White, whiteMix);
 
-        DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 0, 270f, 520f, 205f, 0.30f, 0.05f, mountainTint, haze, true, 0f);
-        DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 1, 195f, 440f, 145f, 0.16f, 0.10f, mountainTint, haze, false, 2f);
-        DrawBiomeLayer(gd, effect, white, eye, playerX, depth, 2, 132f, 365f, 96f, 0.06f, 0.16f, mountainTint, haze, false, 6f);
+        int maxSpan = (int)SurfaceLayerSpec(0).XSpan;
+        int gridStart = (int)MathF.Floor((eye.X - maxSpan) / StripStep) * StripStep;
+        int gridEnd = (int)MathF.Ceiling((eye.X + maxSpan) / StripStep) * StripStep;
+        CacheWallColumns(gridStart, (gridEnd - gridStart) / StripStep + 1);
+
+        for (int slot = 0; slot < 3; slot++)
+        {
+            var spec = SurfaceLayerSpec(slot);
+            DrawBiomeLayer(gd, effect, white, eye.X, depth, slot,
+                spec.ZOut, spec.XSpan, spec.Height, spec.Mist, spec.SinkBase, spec.RidgeLift,
+                mountainTint, haze, slot == 0);
+        }
     }
 
-    private void DrawBiomeLayer(GraphicsDevice gd, BasicEffect effect, Texture2D white,
-        Vector3 eye, float playerX, int depth, int layerSlot,
-        float zOut, float xHalf, float height, float mist, float scroll,
-        Color mountainTint, Color haze, bool drawSkirt, float ridgeLift)
+    // Builds world-locked side-wall and end-cap geometry for one layer. Separated from GPU draw
+    // so headless tests can inspect vertex positions, UVs, colors, and loop closure directly.
+    internal void BuildSurfaceLayer(float eyeX, int depth, int layerSlot,
+        float zOut, float xSpan, float height, float sinkBase, float ridgeLift,
+        Color mountainTint, Color haze, bool buildSkirt, Func<int, (int Width, int Height)> texSize)
     {
-        const int count = (int)BiomeKind.Count;
-        for (int k = 0; k < count; k++)
+        const int kinds = (int)BiomeKind.Count;
+        for (int k = 0; k < kinds; k++)
             _surfKindBatches[k].Clear();
+        _skirtVerts.Clear();
+        _loopPos.Clear();
+        _loopX.Clear();
+        _loopArc.Clear();
+        _loopAlpha.Clear();
+        _loopWeights.Clear();
+        _loopRidge.Clear();
 
+        int x0 = (int)MathF.Floor((eyeX - xSpan) / StripStep) * StripStep;
+        int x1 = (int)MathF.Ceiling((eyeX + xSpan) / StripStep) * StripStep;
+        int colCount = (x1 - x0) / StripStep + 1;
+        if (_wallGridStart == int.MinValue || x0 < _wallGridStart || x0 + (colCount - 1) * StripStep > _wallGridStart + (_wallGridCount - 1) * StripStep)
+            CacheWallColumns(x0, colCount);
+
+        int baseCol = (x0 - _wallGridStart) / StripStep;
         float zCenter = depth * 0.5f;
         float zRad = depth * 0.5f + zOut;
-        float xRad = MathF.Max(zRad + 60f, xHalf);
-        float sinkBase = layerSlot == 2 ? 12f : layerSlot == 1 ? 18f : 26f;
 
-        for (int i = 0; i < RingPanels; i++)
+        void PushVertex(Vector3 pos, float wx, float arc, float capFade, int wallCol)
         {
-            float angle = i * MathF.Tau / RingPanels;
-            float wx = eye.X + MathF.Cos(angle) * xRad;
-            float wz = zCenter + MathF.Sin(angle) * zRad;
-            _ringX[i] = wx;
-            Span<float> w = _ringWeights.AsSpan(i * count, count);
-            SampleSurfaceWeights(wx, w, out float gy, out Color ridge);
-            _ringRidge[i] = ridge;
-            _ringPos[i] = new Vector3(wx, -gy - sinkBase + ridgeLift, wz);
+            _loopPos.Add(pos);
+            _loopX.Add(wx);
+            _loopArc.Add(arc);
+            _loopAlpha.Add(capFade);
+            _loopRidge.Add(_wallRidge[wallCol]);
+            int src = wallCol * kinds;
+            for (int k = 0; k < kinds; k++)
+                _loopWeights.Add(_wallWeights[src + k]);
         }
 
-        // Grounded biome-colored skirt extends deep below the horizon so looking down from a
-        // sky island or tall tower never exposes an open sky gap beneath the foothills.
-        if (drawSkirt)
+        // North wall (z = -zOut): x0 -> x1, fixed world X.
+        for (int i = 0; i < colCount; i++)
         {
-            int sc = 0;
+            int c = baseCol + i;
+            float wx = x0 + i * StripStep;
+            PushVertex(new Vector3(wx, -_wallGround[c] - sinkBase + ridgeLift, -zOut), wx, wx, 1f, c);
+        }
+
+        // East curved cap: (x1, -zOut) -> (x1 + zRad, zCenter) -> (x1, depth + zOut).
+        int eastCol = baseCol + colCount - 1;
+        float eastY = -_wallGround[eastCol] - sinkBase + ridgeLift;
+        for (int i = 1; i < CapSegments; i++)
+        {
+            float t = i / (float)CapSegments;
+            float ang = -MathF.PI * 0.5f + t * MathF.PI;
+            float cx = x1 + MathF.Cos(ang) * zRad;
+            float cz = zCenter + MathF.Sin(ang) * zRad;
+            float edge = MathF.Min(t, 1f - t) * 2f;
+            float fade = 1f - MathHelper.SmoothStep(0f, 1f, edge);
+            // Mirror arc from each wall corner into the faded apex so neither corner compresses UVs.
+            float arc = x1 + (t <= 0.5f ? t : 1f - t) * MathF.PI * zRad;
+            PushVertex(new Vector3(cx, eastY, cz), cx, arc, fade, eastCol);
+        }
+
+        // South wall (z = depth + zOut): x1 -> x0, fixed world X.
+        for (int i = colCount - 1; i >= 0; i--)
+        {
+            int c = baseCol + i;
+            float wx = x0 + i * StripStep;
+            PushVertex(new Vector3(wx, -_wallGround[c] - sinkBase + ridgeLift, depth + zOut), wx, wx, 1f, c);
+        }
+
+        // West curved cap: (x0, depth + zOut) -> (x0 - zRad, zCenter) -> (x0, -zOut).
+        int westCol = baseCol;
+        float westY = -_wallGround[westCol] - sinkBase + ridgeLift;
+        for (int i = 1; i < CapSegments; i++)
+        {
+            float t = i / (float)CapSegments;
+            float ang = MathF.PI * 0.5f + t * MathF.PI;
+            float cx = x0 + MathF.Cos(ang) * zRad;
+            float cz = zCenter + MathF.Sin(ang) * zRad;
+            float edge = MathF.Min(t, 1f - t) * 2f;
+            float fade = 1f - MathHelper.SmoothStep(0f, 1f, edge);
+            float arc = x0 - (t <= 0.5f ? t : 1f - t) * MathF.PI * zRad;
+            PushVertex(new Vector3(cx, westY, cz), cx, arc, fade, westCol);
+        }
+
+        int n = _loopPos.Count;
+
+        // Grounded biome-colored skirt seals the entire perimeter so sky islands and tall towers
+        // never expose an open sky gap beneath the hills.
+        if (buildSkirt)
+        {
             Vector3 lightTint = Weather3D.LightTint();
             float dayScale = Main.dayTime ? 1f : 0.45f;
+            Vector3 up = Vector3.Up * 8f;
             Vector3 down = Vector3.Down * 420f;
-            for (int i = 0; i < RingPanels; i++)
+            for (int i = 0; i < n; i++)
             {
-                int j = (i + 1) % RingPanels;
-                Vector3 a = _ringPos[i], b = _ringPos[j];
-                Color ca = Color.Lerp(new Color(_ringRidge[i].ToVector3() * lightTint * dayScale), haze, 0.32f);
-                Color cb = Color.Lerp(new Color(_ringRidge[j].ToVector3() * lightTint * dayScale), haze, 0.32f);
+                int j = (i + 1) % n;
+                Vector3 a = _loopPos[i], b = _loopPos[j];
+                Color ca = Color.Lerp(new Color(_loopRidge[i].ToVector3() * lightTint * dayScale), haze, 0.36f);
+                Color cb = Color.Lerp(new Color(_loopRidge[j].ToVector3() * lightTint * dayScale), haze, 0.36f);
+                // Gently haze the skirt across the far west/east caps to match the fogged horizon.
+                ca = Color.Lerp(haze, ca, _loopAlpha[i]);
+                cb = Color.Lerp(haze, cb, _loopAlpha[j]);
                 ca.A = cb.A = 255;
-                if (sc + 6 > _scratch.Length) Array.Resize(ref _scratch, _scratch.Length * 2);
-                _scratch[sc++] = new(a + Vector3.Up * 18f, ca, Vector2.Zero);
-                _scratch[sc++] = new(b + Vector3.Up * 18f, cb, Vector2.Zero);
-                _scratch[sc++] = new(b + down, cb, Vector2.Zero);
-                _scratch[sc++] = new(a + Vector3.Up * 18f, ca, Vector2.Zero);
-                _scratch[sc++] = new(b + down, cb, Vector2.Zero);
-                _scratch[sc++] = new(a + down, ca, Vector2.Zero);
-            }
-            effect.FogEnabled = false;
-            effect.Texture = white;
-            foreach (var pass in effect.CurrentTechnique.Passes)
-            {
-                pass.Apply();
-                gd.DrawUserPrimitives(PrimitiveType.TriangleList, _scratch, 0, sc / 3);
+                _skirtVerts.Add(new(a + up, ca, Vector2.Zero));
+                _skirtVerts.Add(new(b + up, cb, Vector2.Zero));
+                _skirtVerts.Add(new(b + down, cb, Vector2.Zero));
+                _skirtVerts.Add(new(a + up, ca, Vector2.Zero));
+                _skirtVerts.Add(new(b + down, cb, Vector2.Zero));
+                _skirtVerts.Add(new(a + down, ca, Vector2.Zero));
             }
         }
 
-        int PickId(BiomeKind kind)
+        Span<float> effA = stackalloc float[kinds];
+        Span<float> effB = stackalloc float[kinds];
+        Span<int> texId = stackalloc int[kinds];
+        Span<float> texW = stackalloc float[kinds];
+        Span<int> texTicks = stackalloc int[kinds];
+        for (int k = 0; k < kinds; k++)
         {
-            var (far, mid, near) = SurfaceTextureIds(kind);
-            return layerSlot switch
-            {
-                0 => far,
-                1 => mid,
-                _ => near
-            };
+            int id = PickSurfaceId((BiomeKind)k, layerSlot);
+            texId[k] = id;
+            if (id <= 0) continue;
+            var (tw, th) = texSize(id);
+            if (tw <= 0 || th <= 0) { texId[k] = 0; continue; }
+            texW[k] = height * (tw / (float)th);
+            texTicks[k] = id switch { 235 => 20, 219 or 220 or 221 or 271 or 272 or 273 => 15, 281 => 5, _ => 0 };
         }
 
-        // Biome silhouettes remain 100% solid opaque while visible; they transition by sinking
-        // smoothly into the foothills/valley as weight drops, avoiding ghost trees and vertical seams.
-        float sinkDrop = height * (layerSlot == 0 ? 0.85f : 0.92f);
-
-        float arc = 0f;
-        for (int i = 0; i < RingPanels; i++)
+        // Fixed-order Porter-Duff weights with a smooth low-weight fade envelope:
+        // solid opaque inside every biome and across the overlap core, never terminating
+        // in a vertical cliff where a taller silhouette fades past a shorter biome.
+        static void ComputeAlphas(ReadOnlySpan<float> weights, ReadOnlySpan<int> ids, Span<float> dst)
         {
-            int j = (i + 1) % RingPanels;
-            Vector3 a = _ringPos[i], b = _ringPos[j];
-            float segLen = Vector2.Distance(new(a.X, a.Z), new(b.X, b.Z));
-            int offA = i * count, offB = j * count;
-
-            for (int k = 0; k < count; k++)
+            float prefix = 0f;
+            for (int k = 0; k < kinds; k++)
             {
-                float wa = _ringWeights[offA + k];
-                float wb = _ringWeights[offB + k];
-                if (wa <= 0.005f && wb <= 0.005f)
+                float wk = weights[k];
+                if (wk <= 0.002f || ids[k] <= 0)
+                {
+                    dst[k] = 0f;
                     continue;
-                int id = PickId((BiomeKind)k);
-                if (id <= 0)
-                    continue;
-                Texture2D tex = LoadBg(id);
-                if (tex == null)
+                }
+                prefix += wk;
+                float env = MathHelper.SmoothStep(0f, 1f, Math.Clamp(wk / 0.25f, 0f, 1f));
+                dst[k] = Math.Clamp(wk / prefix, 0f, 1f) * env;
+            }
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            int j = (i + 1) % n;
+            float fadeA = _loopAlpha[i], fadeB = _loopAlpha[j];
+            if (fadeA <= 0.001f && fadeB <= 0.001f)
+                continue;
+            Vector3 a = _loopPos[i], b = _loopPos[j];
+            float arcA = _loopArc[i], arcB = _loopArc[j];
+            int offA = i * kinds, offB = j * kinds;
+            ReadOnlySpan<float> allWeights = CollectionsMarshal.AsSpan(_loopWeights);
+            ComputeAlphas(allWeights.Slice(offA, kinds), texId, effA);
+            ComputeAlphas(allWeights.Slice(offB, kinds), texId, effB);
+
+            bool reverse = arcB < arcA;
+            if (reverse)
+            {
+                (a, b) = (b, a);
+                (arcA, arcB) = (arcB, arcA);
+                (fadeA, fadeB) = (fadeB, fadeA);
+            }
+            float spanArc = arcB - arcA;
+            if (spanArc < 1e-4f)
+                continue;
+
+            for (int k = 0; k < kinds; k++)
+            {
+                if (texId[k] <= 0) continue;
+                float aa = (reverse ? effB[k] : effA[k]) * fadeA;
+                float ab = (reverse ? effA[k] : effB[k]) * fadeB;
+                if (aa <= 0.002f && ab <= 0.002f)
                     continue;
 
-                int ticks = id switch { 235 => 20, 219 or 220 or 221 or 271 or 272 or 273 => 15, 281 => 5, _ => 0 };
+                int ticks = texTicks[k];
                 int frame = ticks == 0 ? 0 : (int)(Main.GameUpdateCount / ticks % 4);
                 float span = ticks == 0 ? 1f : 0.5f;
                 float uBase = (frame % 2) * span, vBase = (frame / 2) * span;
-                float texWidth = height * (tex.Width / (float)tex.Height);
-                float offset = (playerX * scroll / texWidth) % 1f;
-                if (offset < 0f) offset += 1f;
-                float s0 = offset + arc / texWidth;
-                float s1 = offset + (arc + segLen) / texWidth;
-
-                float riseA = MathF.Pow(Math.Clamp((wa - 0.02f) / 0.58f, 0f, 1f), 0.72f);
-                float riseB = MathF.Pow(Math.Clamp((wb - 0.02f) / 0.58f, 0f, 1f), 0.72f);
-                // Keep trees/peaks fully opaque while risen; taper alpha only when sunk behind the skirt.
-                float alphaA = Math.Clamp((wa - 0.005f) / 0.11f, 0f, 1f);
-                float alphaB = Math.Clamp((wb - 0.005f) / 0.11f, 0f, 1f);
-                Vector3 paBase = a + Vector3.Down * ((1f - riseA) * sinkDrop);
-                Vector3 pbBase = b + Vector3.Down * ((1f - riseB) * sinkDrop);
+                float invW = 1f / texW[k];
+                float s0 = arcA * invW;
+                float s1 = arcB * invW;
+                float vTop = vBase + span * 0.005f;
+                float vBot = vBase + span * 0.995f;
 
                 var list = _surfKindBatches[k];
                 for (float x = s0; x < s1;)
@@ -987,16 +1124,14 @@ internal sealed class BiomeBackground3D
                     float next = Math.Min(s1, cell + 1f);
                     float t0 = (x - s0) / MathF.Max(1e-5f, s1 - s0);
                     float t1 = (next - s0) / MathF.Max(1e-5f, s1 - s0);
-                    Vector3 p = Vector3.Lerp(paBase, pbBase, t0);
-                    Vector3 q = Vector3.Lerp(paBase, pbBase, t1);
-                    float aa = MathHelper.Lerp(alphaA, alphaB, t0);
-                    float ab = MathHelper.Lerp(alphaA, alphaB, t1);
+                    Vector3 p = Vector3.Lerp(a, b, t0);
+                    Vector3 q = Vector3.Lerp(a, b, t1);
+                    float ca = MathHelper.Lerp(aa, ab, t0);
+                    float cb = MathHelper.Lerp(aa, ab, t1);
                     float su = uBase + span * (x - cell);
                     float tu = uBase + span * (next - cell);
-                    float vTop = vBase + span * 0.005f;
-                    float vBot = vBase + span * 0.995f;
-                    Color cL = mountainTint * aa;
-                    Color cR = mountainTint * ab;
+                    Color cL = mountainTint * ca;
+                    Color cR = mountainTint * cb;
                     list.Add(new(p, cL, new(su, vBot)));
                     list.Add(new(q, cR, new(tu, vBot)));
                     list.Add(new(q + Vector3.Up * height, cR, new(tu, vTop)));
@@ -1006,7 +1141,30 @@ internal sealed class BiomeBackground3D
                     x = next;
                 }
             }
-            arc += segLen;
+        }
+    }
+
+    internal ReadOnlySpan<VertexPositionColorTexture> LastSkirt => CollectionsMarshal.AsSpan(_skirtVerts);
+    internal ReadOnlySpan<VertexPositionColorTexture> LastBiomeBatch(BiomeKind kind) => CollectionsMarshal.AsSpan(_surfKindBatches[(int)kind]);
+    internal ReadOnlySpan<Vector3> LastLoopPositions => CollectionsMarshal.AsSpan(_loopPos);
+
+    private void DrawBiomeLayer(GraphicsDevice gd, BasicEffect effect, Texture2D white,
+        float eyeX, int depth, int layerSlot, float zOut, float xSpan, float height, float mist,
+        float sinkBase, float ridgeLift, Color mountainTint, Color haze, bool drawSkirt)
+    {
+        BuildSurfaceLayer(eyeX, depth, layerSlot, zOut, xSpan, height, sinkBase, ridgeLift, mountainTint, haze, drawSkirt,
+            static id => LoadBg(id) is { } t ? (t.Width, t.Height) : (0, 0));
+
+        if (drawSkirt && _skirtVerts.Count > 0)
+        {
+            CopyToScratch(_skirtVerts);
+            effect.FogEnabled = false;
+            effect.Texture = white;
+            foreach (var pass in effect.CurrentTechnique.Passes)
+            {
+                pass.Apply();
+                gd.DrawUserPrimitives(PrimitiveType.TriangleList, _scratch, 0, _skirtVerts.Count / 3);
+            }
         }
 
         const float fogRange = 100000f;
@@ -1015,11 +1173,11 @@ internal sealed class BiomeBackground3D
         effect.FogEnd = effect.FogStart + fogRange;
         effect.FogEnabled = true;
         // Deterministic draw order by BiomeKind (no Dictionary hash order flickering).
-        for (int k = 0; k < count; k++)
+        for (int k = 0; k < (int)BiomeKind.Count; k++)
         {
             var list = _surfKindBatches[k];
             if (list.Count == 0) continue;
-            int id = PickId((BiomeKind)k);
+            int id = PickSurfaceId((BiomeKind)k, layerSlot);
             Texture2D tex = LoadBg(id);
             if (tex == null) continue;
             CopyToScratch(list);

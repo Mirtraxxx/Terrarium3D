@@ -18,8 +18,11 @@ public enum LandShape { Stretched, Round, Centered }
 //     the flanks come down in front and behind, to the ground the hill stands on;
 //   - air under that ground: the balls that fit the 2D opening, so a shaft is a round shaft, a
 //     tunnel a tube and a cave mouth a mouth.
-// Oceans and buildings keep the stretched land around them, blended in. It is all
-// worked out once from the original tiles (Natural3D), so no edit reshapes it.
+// Away from the slice the land also bends: a layer has the height and the cover of a column some
+// way to the left or right, so no slope, stripe of ice or stream runs straight from glass to glass.
+// The shore of an ocean only bends out into the water, which has no water to spare for the land.
+// Buildings keep the stretched land as far as they reach into the depth, blended in.
+// It is all worked out once from the original tiles (Natural3D), so no edit reshapes it.
 internal static class Relief3D
 {
     internal static LandShape Shape { get; private set; } // tests start Stretched
@@ -33,7 +36,6 @@ internal static class Relief3D
     internal const int Widen = 22;       // rows above the surface line where openings start to widen
     private const int NearTop = 14;     // rows under the ground's top where a building keeps the whole column
     private const int GrassRows = 26;   // how far down holes grass grows on bare soil
-    private const byte Kept = 255;
 
     // Changes at once. Whoever stands where land closes goes to the middle.
     internal static void SetShape(LandShape shape)
@@ -50,6 +52,10 @@ internal static class Relief3D
     {
         public int Version, Surface, Width, Depth, First, Rows;
         public bool[] Round;        // per column
+        public bool[] Sea;          // per column: open water all the way, or the shore beside it
+        public bool[] Fixed;        // per column: stretched on every layer (the dungeon's entrance)
+        public int Span;            // layers from the slice that a building takes up
+        public sbyte[] Bend;        // per column and layer: how far to the side its cover comes from
         public short[] Top;         // first ground row per column and layer
         public sbyte[] Drift;       // per column: how far the 2D map's slice lies from the middle layer
         public short[] High;        // per column: the row in the sky where it is back in the middle
@@ -60,9 +66,11 @@ internal static class Relief3D
         public ushort[] Lining;
         public byte[] Wet;          // per column: how far from the slice a pool up on a hill goes, or 255
         public byte[] Ring;
-        // Per cell from row First on: layers the opening reaches from the middle, 0 for rock, or
-        // Kept where the stretched rules still decide.
+        // Per cell from row First on: layers the opening reaches from the middle, 0 for rock.
         public byte[] Reach;
+        public bool[] Kept;         // per cell: a building is near, so up to Span the stretched rules decide
+
+        public bool Claims(int x, int away) => Round[x] || !Fixed[x] && (Sea[x] || away >= Span);
     }
 
     private static readonly object Gate = new();
@@ -75,12 +83,10 @@ internal static class Relief3D
         if (Shape == LandShape.Stretched || depth < 60 || ty >= surface + 2)
             return NoClaim;
         Plan p = Current(depth, surface);
-        if (!p.Round[tx])
-            return NoClaim;
         int row = ty - p.First, away = Math.Abs(z - depth / 2 - Drift(p, tx, ty));
-        byte reach = row < 0 ? (byte)0 : p.Reach[tx * p.Rows + row];
-        if (reach == Kept)
+        if (!p.Claims(tx, away) || row >= 0 && away < p.Span && p.Kept[tx * p.Rows + row])
             return NoClaim;
+        byte reach = row < 0 ? (byte)0 : p.Reach[tx * p.Rows + row];
         int top = p.Top[tx * depth + z];
         NaturalTile t = Natural3D.At(tx, ty);
         // World3D shapes the trunks and boughs of Living Trees, and asks for what is around them.
@@ -91,20 +97,22 @@ internal static class Relief3D
         bool solid = IsSolid(t) && !besideTree;
         if (reach >= away && !besideTree)
             return Loose(p, tx, ty) && solid && away <= 3 ? t.TileType : Air;
+        int from = Math.Clamp(tx + p.Bend[tx * depth + z], 0, p.Width - 1);
+        ushort cover = p.Cover[from], under = p.Under[from];
         bool ring = p.Lining[tx] != 0 && away <= p.Ring[tx];
         if (ty == top)
-            return ring ? p.Lining[tx] - 1 : p.Cover[tx];
-        ushort rock = p.Under[tx];
-        if (solid && !(ty - top <= 3 && t.TileType is TileID.Stone or TileID.ClayBlock))
+            return ring ? p.Lining[tx] - 1 : cover;
+        ushort rock = under;
+        if (solid && !Building(t) && !(ty - top <= 3 && t.TileType is TileID.Stone or TileID.ClayBlock))
             rock = Soil(t.TileType);
         else if (!solid && ty >= p.Land[tx] && row >= 0 && p.Fill[tx * p.Rows + row] is > 0 and ushort beside)
             rock = (ushort)(beside - 1);
         if (p.Lining[tx] != 0 && !ring && Evil(rock) && ty < surface - Widen)
-            rock = p.Under[tx];
+            rock = under;
         // Like in 2D, soil has grass on it where it is open to the air, here on this layer.
-        if (rock == p.Under[tx] && ty - top < GrassRows || solid && Soil(t.TileType) != t.TileType)
+        if (rock == under && ty - top < GrassRows || solid && Soil(t.TileType) != t.TileType)
             if (Open(p, tx, ty, z, away))
-                return solid && Soil(t.TileType) != t.TileType ? t.TileType : p.Cover[tx];
+                return solid && Soil(t.TileType) != t.TileType ? t.TileType : cover;
         return rock;
     }
 
@@ -118,7 +126,8 @@ internal static class Relief3D
         if (Shape == LandShape.Stretched || depth < 60 || tx < 0 || tx >= Main.maxTilesX)
             return -1;
         Plan p = Current(depth, (int)Main.worldSurface);
-        return p.Round[tx] && Math.Abs(z - depth / 2 - Drift(p, tx, p.Land[tx])) >= 2 ? p.Top[tx * depth + z] : -1;
+        int away = Math.Abs(z - depth / 2 - Drift(p, tx, p.Land[tx]));
+        return away >= 2 && p.Claims(tx, away) ? p.Top[tx * depth + z] : -1;
     }
 
     // Whether the round land left a voxel of the 2D map's ground in the open.
@@ -228,10 +237,10 @@ internal static class Relief3D
         {
             int row = y - p.First;
             return x >= 0 && x < p.Width && row >= 0 && row < p.Rows
-                && p.Reach[x * p.Rows + row] is byte r && r != Kept && r >= from;
+                && !p.Kept[x * p.Rows + row] && p.Reach[x * p.Rows + row] >= from;
         }
         bool Below(int x, int layer) => x >= 0 && x < p.Width && layer >= 0 && layer < p.Depth
-            && p.Round[x] && p.Top[x * p.Depth + layer] > ty;
+            && !p.Fixed[x] && p.Top[x * p.Depth + layer] > ty;
         return Hollow(tx - 1, ty, away) || Hollow(tx + 1, ty, away) || Hollow(tx, ty - 1, away) || Hollow(tx, ty + 1, away)
             || Hollow(tx, ty, Math.Max(1, away - 1)) || Below(tx - 1, z) || Below(tx + 1, z) || Below(tx, z - 1) || Below(tx, z + 1);
     }
@@ -278,7 +287,8 @@ internal static class Relief3D
     }
 
     private static bool Fits(Plan p, int depth, int surface)
-        => p != null && p.Version == Natural3D.Version && p.Depth == depth && p.Surface == surface && p.Width == Main.maxTilesX;
+        => p != null && p.Version == Natural3D.Version && p.Depth == depth && p.Surface == surface && p.Width == Main.maxTilesX
+            && p.Span == World3D.RoomDepth / 2 + 3;
 
     private static Plan Build(int depth, int surface)
     {
@@ -302,9 +312,13 @@ internal static class Relief3D
             // Rows count down, so the highest ground is the smallest row.
             Ground = ground, Land = Slide(Slide(ground, HoleHalf, highest: true), HoleHalf, highest: false),
             Fill = new ushort[width * (bottom - first)], Drift = new sbyte[width], High = new short[width], Lining = new ushort[width], Ring = new byte[width],
-            Wet = new byte[width],
+            Wet = new byte[width], Sea = new bool[width], Fixed = new bool[width], Span = World3D.RoomDepth / 2 + 3, Bend = new sbyte[width * depth],
+            Kept = new bool[width * (bottom - first)],
         };
-        float[] round = RoundShare(ground, surface);
+        var (west, east) = Shores(ground);
+        for (int x = 0; x < width; x++)
+            (p.Sea[x], p.Fixed[x]) = (x < west || x > east, DungeonEntrance3D.Owns(x));
+        float[] round = RoundShare(p, ground, surface);
         for (int x = 0; x < width; x++)
             p.Round[x] = round[x] > 0f;
         Winding(p, round);
@@ -426,7 +440,7 @@ internal static class Relief3D
             if (p.Ground[hole] <= p.Land[hole] + 2)
                 continue;
             int at = hole * p.Rows + Math.Min(p.Rows - 1, p.Land[hole] + 4 - p.First);
-            if (p.Fill[at] == 0 || !Evil((ushort)(p.Fill[at] - 1)) || p.Reach[at] == Kept)
+            if (p.Fill[at] == 0 || !Evil((ushort)(p.Fill[at] - 1)) || p.Kept[at])
                 continue;
             for (int x = Math.Max(0, hole - Lined); x <= Math.Min(p.Width - 1, hole + Lined); x++)
             {
@@ -448,14 +462,30 @@ internal static class Relief3D
                 && t.TileType is not (TileID.Pots or TileID.Heart or TileID.ManaCrystal or TileID.Cloud or TileID.RainCloud));
     }
 
-    // 0 at oceans and buildings, 1 a little away from them.
-    private static float[] RoundShare(int[] ground, int surface)
+    // A block of a building, which ends where the building does.
+    private static bool Building(NaturalTile t)
+        => t.HasTile && World3D.IsStructuralTile(t.TileType) && !TileID.Sets.Ore[t.TileType];
+
+    // The first and the last column that are neither ocean nor its shore.
+    private static (int West, int East) Shores(int[] ground)
     {
-        int width = ground.Length, beach = Math.Min(380, width / 6);
+        const int Shore = 10, Edge = 60; // beaches lie within the outer sixth; the edge itself may be bare
+        int width = ground.Length, west = 0, east = width - 1;
+        for (int x = 0, dry = 0; x < width / 6 && dry < Edge; x++, dry++)
+            if (WaterRow(x, ground[x]) >= 0) (west, dry) = (x + Shore, west == 0 ? 0 : Edge - Shore);
+        for (int x = width - 1, dry = 0; x > width - width / 6 && dry < Edge; x--, dry++)
+            if (WaterRow(x, ground[x]) >= 0) (east, dry) = (x - Shore, east == width - 1 ? 0 : Edge - Shore);
+        return (west, east);
+    }
+
+    // 0 at oceans and buildings, 1 a little away from them.
+    private static float[] RoundShare(Plan p, int[] ground, int surface)
+    {
+        int width = ground.Length;
         var away = new int[width];
         Parallel.For(0, width, x =>
         {
-            bool kept = x < beach || x >= width - beach;
+            bool kept = p.Sea[x] || p.Fixed[x];
             for (int y = Math.Max(0, ground[x] - 6); !kept && y < Math.Min(ground[x] + NearTop, surface + 2); y++)
                 kept = Built(x, y);
             away[x] = kept ? 0 : width;
@@ -473,6 +503,11 @@ internal static class Relief3D
     private static float Smooth(float t) => t * t * (3f - 2f * t);
 
     // ---- the land ----
+
+    // Smooth noise keeps to the middle of its range: 0..1 to about -1..1.
+    private static float Spread(float noise) => Math.Clamp((noise - 0.5f) * 3f, -1f, 1f);
+
+    private const float Swing = 34f, Patch = 26f; // tiles the land bends to either side, and its cover on top
 
     private static void Tops(Plan p, int[] ground, int[] below, float[] round)
     {
@@ -492,7 +527,7 @@ internal static class Relief3D
         var reaches = new float[width][];
         Parallel.For(0, width, x =>
         {
-            int rows = p.Round[x] ? Math.Max(0, (int)flat[x] - land[x]) : 0;
+            int rows = p.Fixed[x] ? 0 : Math.Max(0, (int)flat[x] - land[x]);
             var reach = reaches[x] = new float[rows];
             bool shelf = below[x] > ground[x]; // land over a gap says how high it is, not how deep: a mound as deep as it is high
             int left = 1, right = 1;
@@ -513,13 +548,11 @@ internal static class Relief3D
                 reach[r] = r > 0 ? Math.Max(reach[r - 1], value) : value;
             }
         });
-        var (dam, high, wide) = Dams(p, ground, flat, reaches, round);
+        var (high, wide) = Dams(p, ground, flat, reaches);
         Parallel.For(0, width, x =>
         {
-            if (!p.Round[x])
+            if (p.Fixed[x])
                 return;
-            float[] reach = reaches[x];
-            int rows = reach.Length;
             for (int z = 0; z < depth; z++)
             {
                 int slice = home + Drift(p, x, land[x]), away = Math.Abs(z - slice);
@@ -528,53 +561,66 @@ internal static class Relief3D
                 float roll = Math.Clamp((away - 3) / 12f, 0f, 1f)
                     * (6f * (World3D.SmoothNoise(x * 0.045f + side, 9.1f, z * 0.05f) - 0.5f)
                         + 2.5f * (World3D.SmoothNoise(x * 0.13f, 5.7f, z * 0.14f) - 0.5f));
-                int rim = World3D.ValleyRimRaise(depth, x, z);
-                float top = flat[x] + roll - rim;
-                for (int r = 0; r < rows && land[x] + r < top; r++)
+                // The column this layer is like, and the one it has its cover from. Its patches are smaller.
+                float far = Smooth(Math.Clamp((away - 3) / 18f, 0f, 1f));
+                float sway = Swing * Spread(World3D.SmoothNoise(x * 0.024f + side, 21.7f, z * 0.05f));
+                float patch = Patch * Spread(World3D.SmoothNoise(x * 0.06f + side, 33.1f, z * 0.1f));
+                p.Bend[x * depth + z] = (sbyte)MathF.Round((sway + patch) * far);
+                int like = x + (int)MathF.Round(sway * far);
+                if (p.Sea[x])
+                {
+                    // Toward the land, so the shore has bays and headlands. No lower than in 2D: water fills only that.
+                    like = Math.Clamp(x + (int)MathF.Round((x < width / 2 ? 1 : -1) * Math.Abs(sway) * 1.3f * far), 0, width - 1);
+                    int bed = ground[x] - (int)MathF.Round(Math.Abs(roll) * 0.6f);
+                    p.Top[x * depth + z] = (short)(ground[x] >= p.First + p.Rows - 1 ? p.First + p.Rows : Math.Max(1, Math.Min(bed, ground[like])));
+                    continue;
+                }
+                if (like < 0 || like >= width || p.Sea[like] || p.Fixed[like])
+                    like = x;
+                float[] reach = reaches[like];
+                float top = flat[like] + roll;
+                for (int r = 0; r < reach.Length && land[like] + r < top; r++)
                     if (reach[r] * bend >= away - 1)
-                        top = land[x] + r;
-                top = (ground[x] - rim) + (top - (ground[x] - rim)) * round[x];
-                p.Top[x * depth + z] = (short)Math.Clamp((int)MathF.Round(Math.Min(top, away <= wide[x] ? Math.Min(dam[x], high[x]) : dam[x])), 1, p.First + p.Rows - 1);
+                        top = land[like] + r;
+                // Past the end of a building its columns are land like any other.
+                float share = Math.Max(round[x], Smooth(Math.Clamp((away - p.Span) / (float)Blend, 0f, 1f)));
+                top = ground[x] + (top - ground[x]) * share;
+                p.Top[x * depth + z] = (short)Math.Clamp((int)MathF.Round(away <= wide[x] ? Math.Min(top, high[x]) : top), 1, p.First + p.Rows - 1);
             }
         });
     }
 
-    // Beside open water the land is at least as high as the water, on every layer. A pool up on a
-    // hill is as round as the hill, so there it is `High` as far as `Wide` from the slice.
-    private static (int[] Dam, int[] High, int[] Wide) Dams(Plan p, int[] ground, float[] flat, float[][] reaches, float[] round)
+    // A pool is about as deep as it is wide, and round it the land is at least as high as the water:
+    // `High` as far as `Wide` from the slice. Beside a building it goes on to the building's end.
+    private static (int[] High, int[] Wide) Dams(Plan p, int[] ground, float[] flat, float[][] reaches)
     {
         const int Bank = 5;
         int width = ground.Length;
-        int[] dam = new int[width], high = new int[width], wide = new int[width], water = new int[width];
-        Array.Fill(dam, int.MaxValue);
+        int[] high = new int[width], wide = new int[width], water = new int[width];
         Array.Fill(high, int.MaxValue);
         Array.Fill(p.Wet, byte.MaxValue);
         for (int x = 0; x < width; x++)
-            water[x] = WaterRow(x, ground[x]);
-        bool High(int x) => flat[x] - water[x] >= 4 && reaches[x].Length > 0
-            && round[Math.Max(0, x - Bank)] >= 1f && round[x] >= 1f && round[Math.Min(width - 1, x + Bank)] >= 1f;
+            water[x] = p.Sea[x] || p.Fixed[x] ? -1 : WaterRow(x, ground[x]);
+        bool Up(int x) => flat[x] - water[x] >= 4 && reaches[x].Length > 0;
         for (int from = 0, to; from < width; from = water[from] < 0 ? from + 1 : to)
         {
             to = from;
             if (water[from] < 0)
                 continue;
-            bool up = High(from);
+            bool up = Up(from);
             // Water running down a hill is up on it only as far as its foot.
-            for (; to < width && water[to] >= 0 && High(to) == up; to++) { }
+            for (; to < width && water[to] >= 0 && Up(to) == up; to++) { }
             float half = (to - from) * 0.5f;
             for (int x = from; x < to; x++)
             {
-                float near = Math.Min(x - from, to - 1 - x) + 0.5f;
-                if (up)
-                    p.Wet[x] = (byte)Math.Clamp(Math.Min(0.6f * reaches[x][0], 1.2f * MathF.Sqrt(near * (2f * half - near))), 2f, 40f);
+                float near = Math.Min(x - from, to - 1 - x) + 0.5f, length = 1.2f * MathF.Sqrt(near * (2f * half - near));
+                // Up on a hill it is no longer than the hill.
+                p.Wet[x] = (byte)Math.Clamp(up ? Math.Min(0.6f * reaches[x][0], length) : length, 2f, 40f);
                 for (int i = Math.Max(0, x - Bank); i <= Math.Min(width - 1, x + Bank); i++)
-                    if (up)
-                        (high[i], wide[i]) = (Math.Min(high[i], water[x]), Math.Max(wide[i], p.Wet[x] + 3));
-                    else
-                        dam[i] = Math.Min(dam[i], water[x]);
+                    (high[i], wide[i]) = (Math.Min(high[i], water[x]), Math.Max(wide[i], (p.Round[x] ? p.Wet[x] : Math.Max(p.Wet[x], p.Span)) + 3));
             }
         }
-        return (dam, high, wide);
+        return (high, wide);
     }
 
     // The top row of the water standing on the ground of a column, or -1.
@@ -609,10 +655,8 @@ internal static class Relief3D
         if (Shape == LandShape.Stretched || depth < 60 || tx < 0 || tx >= Main.maxTilesX)
             return false;
         Plan p = Current(depth, (int)Main.worldSurface);
-        if (!p.Round[tx])
-            return false;
         int away = Math.Abs(z - depth / 2 - Drift(p, tx, ty));
-        return away > 2 && (ty < p.Top[tx * depth + z] || ty < p.Ground[tx] && away > p.Wet[tx]);
+        return away > 2 && !p.Sea[tx] && p.Claims(tx, away) && (ty < p.Top[tx * depth + z] || ty < p.Ground[tx] && away > p.Wet[tx]);
     }
 
     private static int[] Slide(int[] rows, int half, bool highest)
@@ -653,7 +697,7 @@ internal static class Relief3D
         for (int i = 0; i < field.Length; i++)
             field[i] = field[i] <= 0f ? 1e6f : -Math.Min(field[i], far);
         Transform(field, width, rows);          // minus the square of how far a ball sticks out here
-        var kept = new bool[width * p.Rows];
+        bool[] kept = p.Kept;
         Parallel.For(0, width, x =>
         {
             for (int r = 0; r < p.Rows; r++)
@@ -668,11 +712,6 @@ internal static class Relief3D
             for (int r = 0; r < p.Rows; r++)
             {
                 int i = x * p.Rows + r, y = p.First + r;
-                if (kept[i])
-                {
-                    p.Reach[i] = Kept;
-                    continue;
-                }
                 if (y >= ground[x] && IsSolid(Natural3D.At(x, y)))
                     continue;
                 float ball = MathF.Sqrt(Math.Max(1f, -field[x * rows + r]));
@@ -682,7 +721,9 @@ internal static class Relief3D
                 float deep = Smooth(Math.Clamp((y - (p.Surface - Widen)) / 24f, 0f, 1f));
                 if (y >= ground[x])
                     reach += Math.Max(0f, World3D.UndergroundHalfSpan + 6 - reach) * deep;
-                reach /= Math.Max(0.05f, round[x]);
+                // Nothing opens past the end of a building, so its rooms stay closed there.
+                reach = kept[i] ? Math.Min(reach, p.Span - 1)
+                    : y >= ground[x] && round[x] < 1f ? Math.Max(reach, Math.Min(reach / Math.Max(0.05f, round[x]), p.Span - 1)) : reach;
                 p.Reach[i] = (byte)Math.Clamp((int)reach, 2, 200);
             }
         });

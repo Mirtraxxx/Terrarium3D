@@ -316,7 +316,8 @@ public static class World3D
 
     internal static int ValleyRimRaise(int depth, int tx, int z)
     {
-        if (depth < 60)
+        // The round land goes on beyond the glass instead of closing the world off.
+        if (depth < 60 || Relief3D.Shape != LandShape.Stretched)
             return 0;
         int edgeDist = Math.Min(z, depth - 1 - z);
         if (edgeDist >= 10)

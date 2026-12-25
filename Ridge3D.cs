@@ -83,7 +83,7 @@ internal sealed class Ridge3D : IDisposable
         bool ocean = water > 0 && World3D.IsOceanBand(tx, ground);
         for (int side = 0; side < 2; side++)
         {
-            int z = side == 0 ? 0 : depth - 1, round = ocean ? -1 : Relief3D.GroundRow(tx, z, depth);
+            int z = side == 0 ? 0 : depth - 1, round = Relief3D.GroundRow(tx, z, depth);
             int row = round >= 0 ? round : ground - (ocean ? World3D.OceanDeltaValue(tx, z, depth / 2) : World3D.ValleyRimRaise(depth, tx, z));
             ushort type = None;
             // The rule above can be a row or two off what really stands there.

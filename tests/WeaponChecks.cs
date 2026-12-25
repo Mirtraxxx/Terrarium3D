@@ -620,6 +620,97 @@ public static class WeaponChecks
         if (expectReturn && !returned) failures.Add($"{label}: boomerang did not return to player");
     }
 
+    private static bool _breakableHooks;
+
+    // Pots, webs and plants break to a shot at their depth, on whatever layer that is, and to a tool's swing.
+    public static void Breakables()
+    {
+        Setup();
+        if (!_breakableHooks)
+        {
+            _breakableHooks = true;
+            Breakables3D.InstallHooks();
+        }
+        bool was = TerrariumSystem.Active3D;
+        RangedChecks.Mode(true);
+        try
+        {
+            const int tx = 160, ty = FloorY - 1;
+            float Web()
+            {
+                SyntheticWorld.Set(tx, ty, TileID.Cobweb);
+                World3D.Reset();
+                return World3D.GetPropZ(tx, ty, TileID.Cobweb);
+            }
+            bool Cut(float z)
+            {
+                Projectile3D.Reset();
+                foreach (Projectile p in Main.projectile) p.active = false;
+                TerrariumSystem.Player.Position = new Vector3(tx + 0.5f, -FloorY, z);
+                Projectile shot = Main.projectile[Projectile.NewProjectile(new Terraria.DataStructures.EntitySource_Parent(Main.LocalPlayer), new Vector2(tx * 16 + 8, ty * 16 + 8),
+                    Vector2.UnitX, ProjectileID.WoodenArrowFriendly, 10, 0f, 0)];
+                if ((bool)typeof(Projectile).GetMethod("CanCutTiles", Any).Invoke(shot, null))
+                    typeof(Projectile).GetMethod("CutTiles", Any).Invoke(shot, null);
+                return !Main.tile[tx, ty].HasTile;
+            }
+            float at = Web();
+            Checks.Assert(!Cut(at + 12f), "an arrow twelve layers away cut a web");
+            Web();
+            Checks.Assert(Cut(at + 1f), "an arrow through a web one layer off the map's slice left it standing");
+            at = Web();
+            Vector3 eye = new(tx + 0.5f, -ty + 1f, at + 3f);
+            Checks.Assert(Breakables3D.Swing(eye, Vector3.UnitZ, 3f) == 0, "a swing the other way broke it");
+            Checks.Assert(Breakables3D.Swing(eye, -Vector3.UnitZ, 3f) == 1 && !Main.tile[tx, ty].HasTile, "a tool's swing left a web standing");
+        }
+        finally { RangedChecks.Mode(was); }
+    }
+
+    // The wheel sets how far a yoyo in play goes; without one it is the hotbar's.
+    public static void YoyoReach()
+    {
+        Player player = Setup();
+        bool was = TerrariumSystem.Active3D;
+        RangedChecks.Mode(true);
+        try
+        {
+            foreach (Projectile p in Main.projectile) p.active = false;
+            for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+            Projectile3D.Reset();
+            Yoyo3D.Reset();
+            Vector3 feet = new(160.5f, -FloorY, World3D.HomeZ + 38.5f), eye = feet + new Vector3(0f, Player3D.EyeHeight, 0f);
+            TerrariumSystem.Player.Position = feet;
+            TerrariumSystem.Player.Yaw = TerrariumSystem.Player.Pitch = 0f;
+            TerrariumSystem.Player.SyncToTerraria(player);
+            var item = new Item();
+            item.SetDefaults(ItemID.Terrarian);
+            ContentSamples.ItemsByType[item.type] = item;
+            player.inventory[0] = item;
+            player.selectedItem = 0;
+            Checks.Assert(!Yoyo3D.Scroll(player, 1), "the wheel is the hotbar's while no yoyo is out");
+            float Fly(int ticks)
+            {
+                for (int t = 0; t < ticks; t++)
+                {
+                    player.controlUseItem = true;
+                    player.releaseUseItem = Yoyo3D.InPlay(player) == null;
+                    Projectile3D.RunItemCheckIn3D(static p => p.ItemCheck(), player, eye, -Vector3.UnitZ);
+                    for (int i = 0; i < Main.maxProjectiles; i++)
+                        if (Main.projectile[i].active) Main.projectile[i].Update(i);
+                }
+                Projectile yoyo = Yoyo3D.InPlay(player);
+                return yoyo == null ? -1f : MathF.Abs(Projectile3D.GetZ(yoyo) - feet.Z);
+            }
+            float full = Fly(90);
+            Checks.Assert(full > 12f, $"the Terrarian went {full:0.0} tiles at full string");
+            Checks.Assert(Yoyo3D.Scroll(player, 7), "the wheel is the yoyo's while it is out");
+            float near = Fly(90);
+            Checks.Assert(near > 2f && near < full * 0.5f, $"pulled in, it stands at {near:0.0} of {full:0.0} tiles");
+            for (int i = 0; i < 9; i++) Yoyo3D.Scroll(player, -1);
+            Checks.Assert(Yoyo3D.String(player, ProjectileID.Terrarian) == Yoyo3D.FullString(player, ProjectileID.Terrarian), "scrolled out, it has its whole string and no more");
+        }
+        finally { RangedChecks.Mode(was); }
+    }
+
     private static void VerifyBounceOnZWall(List<string> failures)
     {
         Player player = Setup();

@@ -138,6 +138,8 @@ public static class Checks
         ("rocket-launcher", WeaponChecks.RocketLauncher),
         ("weapon-no-waste", WeaponChecks.NoWasteAndHoming),
         ("weapon-classes", WeaponChecks.WeaponClasses),
+        ("breakables", WeaponChecks.Breakables),
+        ("yoyo-reach", WeaponChecks.YoyoReach),
         ("shot-ai-strike", WeaponChecks.StrikeFromAI),
         ("audit-group2", WeaponChecks.AuditGroup2),
         ("audit-group9", WeaponChecks.AuditGroup9),

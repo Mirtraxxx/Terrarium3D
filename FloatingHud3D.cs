@@ -54,7 +54,7 @@ public static class FloatingHud3D
             return false;
         screen = new Vector2((clip.X / clip.W * 0.5f + 0.5f) * width, (0.5f - clip.Y / clip.W * 0.5f) * height);
         float tile = height * 0.5f * _focal / clip.W;
-        scale = Math.Clamp(0.4f * tile / 16f, 0.9f, 1.9f) * height / 1080f;
+        scale = Math.Clamp(0.5f * tile / 16f, 1.1f, 2.2f) * height / 1080f;
         return true;
     }
 

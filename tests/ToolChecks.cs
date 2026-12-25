@@ -1086,6 +1086,7 @@ public static class ToolChecks
     public static void PlatformClearing()
     {
         Player p = SetupArena();
+        Enemy3D.Reset();
         for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
         NPC boss = Main.npc[0];
         float z = World3D.HomeZ + 0.5f;
@@ -1203,6 +1204,33 @@ public static class ToolChecks
     // each horizontal direction extends an unbroken row of 10 with 10 items consumed and the
     // highlighted cell matching the placed cell every time; looking up builds block-by-block
     // stairs; turning sideways widens a row; speed follows useTime * tileSpeed; off stays untouched.
+    // Blocks go down faster by the player's setting, but not with a boss about or right after a hit.
+    public static void BuildingSpeed()
+    {
+        SetupArena();
+        for (int i = 0; i < Main.npc.Length; i++) Main.npc[i] = new NPC { whoAmI = i };
+        Building3D.Reset();
+        float At(int times) => Building3D.Cooldown(0.18f, times);
+        Checks.Assert(At(1) == 0.18f && MathF.Abs(At(3) - 0.06f) < 1e-5f, "the setting does not speed up placing");
+        NPC foe = Main.npc[3];
+        foe.SetDefaults(NPCID.EyeofCthulhu);
+        foe.active = true;
+        Checks.Assert(At(3) == 0.18f, "placing is fast in a boss fight");
+        foe.SetDefaults(NPCID.Zombie);
+        foe.active = true;
+        Checks.Assert(At(3) < 0.1f, "an enemy that is only there slows placing");
+        uint was = Main.GameUpdateCount;
+        var now = typeof(Main).GetField("_gameUpdateCount", BindingFlags.NonPublic | BindingFlags.Static);
+        foe.playerInteraction[Main.myPlayer] = true;
+        new Building3DNPC().HitEffect(foe, default);
+        Checks.Assert(At(3) == 0.18f, "placing is fast right after a hit");
+        now.SetValue(null, was + Building3D.Calm);
+        Checks.Assert(At(3) < 0.1f, "placing stays slow long after the fight");
+        now.SetValue(null, was);
+        foe.active = false;
+        Building3D.Reset();
+    }
+
     public static void PlatformLaying()
     {
         Player p = SetupArena();

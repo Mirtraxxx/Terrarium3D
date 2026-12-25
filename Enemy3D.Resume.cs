@@ -9,7 +9,7 @@ public static partial class Enemy3D
 {
     // Bosses, and what fights with them, that go through a switch between 2D and 3D.
     private static bool Switches(NPC npc)
-        => npc.type is NPCID.KingSlime or NPCID.EyeofCthulhu or NPCID.ServantofCthulhu or NPCID.QueenBee or NPCID.Deerclops
+        => npc.type is NPCID.KingSlime or NPCID.ServantofCthulhu or NPCID.QueenBee or NPCID.Deerclops
             || IsSkeletron(npc) || IsBrain(npc) || IsBossWorm(npc) || IsSwungBoss(npc) || IsWallPart(npc);
 
     // Going to 2D, which has no depth: a boss beside the player in depth would land on top of

@@ -676,7 +676,7 @@ public static class WeaponChecks
             foreach (Projectile p in Main.projectile) p.active = false;
             for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
             Projectile3D.Reset();
-            Yoyo3D.Reset();
+            Reach3D.Reset();
             Vector3 feet = new(160.5f, -FloorY, World3D.HomeZ + 38.5f), eye = feet + new Vector3(0f, Player3D.EyeHeight, 0f);
             TerrariumSystem.Player.Position = feet;
             TerrariumSystem.Player.Yaw = TerrariumSystem.Player.Pitch = 0f;
@@ -686,27 +686,71 @@ public static class WeaponChecks
             ContentSamples.ItemsByType[item.type] = item;
             player.inventory[0] = item;
             player.selectedItem = 0;
-            Checks.Assert(!Yoyo3D.Scroll(player, 1), "the wheel is the hotbar's while no yoyo is out");
+            Checks.Assert(!Reach3D.Scroll(player, 1), "the wheel is the hotbar's while no yoyo is out");
             float Fly(int ticks)
             {
                 for (int t = 0; t < ticks; t++)
                 {
                     player.controlUseItem = true;
-                    player.releaseUseItem = Yoyo3D.InPlay(player) == null;
+                    player.releaseUseItem = Reach3D.InPlay(player) == null;
                     Projectile3D.RunItemCheckIn3D(static p => p.ItemCheck(), player, eye, -Vector3.UnitZ);
                     for (int i = 0; i < Main.maxProjectiles; i++)
                         if (Main.projectile[i].active) Main.projectile[i].Update(i);
                 }
-                Projectile yoyo = Yoyo3D.InPlay(player);
+                Projectile yoyo = Reach3D.InPlay(player);
                 return yoyo == null ? -1f : MathF.Abs(Projectile3D.GetZ(yoyo) - feet.Z);
             }
             float full = Fly(90);
             Checks.Assert(full > 12f, $"the Terrarian went {full:0.0} tiles at full string");
-            Checks.Assert(Yoyo3D.Scroll(player, 7), "the wheel is the yoyo's while it is out");
+            var wheel = new Reach3DPlayer();
+            typeof(ModType<Player, ModPlayer>).GetProperty("Entity").SetValue(wheel, player);
+            void Wheel(int notches)
+            {
+                Terraria.GameInput.PlayerInput.ScrollWheelDelta = notches * 120;
+                wheel.SetControls();
+            }
+            Checks.Assert(player.itemAnimation > 0, "a yoyo in play keeps its item in use, when the hotbar gets no wheel");
+            Wheel(-7);
+            Checks.Assert(Terraria.GameInput.PlayerInput.ScrollWheelDelta == 0, "the wheel is the yoyo's while it is out");
             float near = Fly(90);
             Checks.Assert(near > 2f && near < full * 0.5f, $"pulled in, it stands at {near:0.0} of {full:0.0} tiles");
-            for (int i = 0; i < 9; i++) Yoyo3D.Scroll(player, -1);
-            Checks.Assert(Yoyo3D.String(player, ProjectileID.Terrarian) == Yoyo3D.FullString(player, ProjectileID.Terrarian), "scrolled out, it has its whole string and no more");
+            for (int i = 0; i < 9; i++) Wheel(1);
+            Checks.Assert(Fly(90) > full * 0.9f, "scrolled out, it flies out again");
+            Checks.Assert(Reach3D.String(player, ProjectileID.Terrarian) == Reach3D.FullString(player, ProjectileID.Terrarian), "scrolled out, it has its whole string and no more");
+
+            // The Zenith: as far as the wheel says, whatever the crosshair is on.
+            foreach (Projectile p in Main.projectile) p.active = false;
+            var zenith = new Item();
+            zenith.SetDefaults(ItemID.Zenith);
+            ContentSamples.ItemsByType[zenith.type] = zenith;
+            player.inventory[0] = zenith;
+            player.channel = false;
+            player.itemAnimation = 0;
+            Checks.Assert(!Reach3D.Scroll(player, 1), "the wheel is the hotbar's while the Zenith rests");
+            float Farthest()
+            {
+                float most = 0f;
+                foreach (Projectile p in Main.projectile) p.active = false; // blades thrown before the wheel turned
+                for (int t = 0; t < 120; t++)
+                {
+                    player.controlUseItem = player.releaseUseItem = true;
+                    Projectile3D.RunItemCheckIn3D(static p => p.ItemCheck(), player, eye, -Vector3.UnitZ);
+                    foreach (Projectile p in Main.projectile)
+                        if (p.active)
+                        {
+                            p.Update(p.whoAmI);
+                            if (p.active && p.type == ProjectileID.FinalFractal) most = MathF.Max(most, MathF.Abs(Projectile3D.GetZ(p) - feet.Z));
+                        }
+                }
+                return most;
+            }
+            float plain = Farthest();
+            Wheel(-20);
+            float close = Farthest();
+            Wheel(8);
+            float far = Farthest();
+            Checks.Assert(plain > 12f && close < plain * 0.75f && far > plain * 1.2f, $"the Zenith reaches {close:0.0} pulled in, {plain:0.0} untouched and {far:0.0} scrolled out");
+            Terraria.GameInput.PlayerInput.ScrollWheelDelta = 0;
         }
         finally { RangedChecks.Mode(was); }
     }

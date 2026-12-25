@@ -194,10 +194,10 @@ public static partial class Enemy3D
         ref MobState s = ref States[npc.whoAmI];
         Vector3 center = GetWorldCenter(npc);
         Vector3 look = TerrariumSystem.Player.Position + Vector3.Up * (Player3D.Height / 2f) - center;
-        if (npc.type == NPCID.EyeofCthulhu ? s.BossPhase == 2 : (npc.type == NPCID.ServantofCthulhu || Coasts(npc)) && s.Vel.LengthSquared() > 1f)
-            look = npc.type == NPCID.EyeofCthulhu ? s.DashDir : s.Vel;
+        if ((npc.type == NPCID.ServantofCthulhu || Coasts(npc)) && s.Vel.LengthSquared() > 1f)
+            look = s.Vel;
         look = look.LengthSquared() > 1e-4f ? Vector3.Normalize(look) : Vector3.Down;
-        bool spins = IsTwin(npc) && npc.ai[0] is 1f or 2f; // vanilla's change of phase
+        bool spins = (IsTwin(npc) || npc.type == NPCID.EyeofCthulhu) && npc.ai[0] is 1f or 2f; // vanilla's change of phase
         if (spins)
             look = Vector3.TransformNormal(look, Matrix.CreateRotationY(npc.rotation));
         Vector3 turned = spins ? look : Vector3.Lerp(Gaze[npc.whoAmI], look, 0.2f); // it swings around, it does not snap

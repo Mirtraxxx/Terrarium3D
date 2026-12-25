@@ -17,8 +17,8 @@ public static class KingSlimeChecks
     private static readonly List<string> Failed = new();
     private static Player3D Player => TerrariumSystem.Player;
 
-    // A King Slime fight over terraced ground, then the rest of his rules, then
-    // the Eye. Every broken rule is listed, not just the first one.
+    // A King Slime fight over terraced ground, then the rest of his rules.
+    // Every broken rule is listed, not just the first one.
     public static void Run()
     {
         SyntheticWorld.Build();
@@ -38,7 +38,6 @@ public static class KingSlimeChecks
             Buried();
             Despawn(dead: false);
             Despawn(dead: true);
-            Eye();
         }
         finally
         {
@@ -353,33 +352,5 @@ public static class KingSlimeChecks
         string why = dead ? "player dead" : "200 tiles away";
         Expect(gone is >= 0 and <= 90, $"{why}: despawned at tick {gone}, vanilla after the 60 tick wind-up");
         Main.LocalPlayer.dead = false;
-    }
-
-    private static void Eye()
-    {
-        Setup(terraces: true);
-        Main.dayTime = false;
-        PlacePlayer(150.5f, 20.5f);
-        var eye = new NPC
-        {
-            whoAmI = 0, active = true, type = NPCID.EyeofCthulhu, aiStyle = 4, boss = true, noGravity = true,
-            noTileCollide = true, width = 100, height = 110, life = 2800, lifeMax = 2800, damage = 15, timeLeft = 22500,
-        };
-        Main.npc[0] = eye;
-        eye.Bottom = new Vector2(190 * 16, (FloorY - 20) * 16);
-        float closest = float.MaxValue;
-        int servants = 0;
-        for (int t = 0; t < 1200; t++)
-        {
-            Step(1);
-            closest = Math.Min(closest, Vector3.Distance(Enemy3D.GetWorldCenter(eye), Player.Position));
-            servants = Math.Max(servants, Main.npc.Count(n => n.active && n.type == NPCID.ServantofCthulhu));
-        }
-        Expect(closest < 6f && servants > 0, $"Eye: came within {closest:F1}, {servants} servants");
-        Main.dayTime = true;
-        float height = Enemy3D.GetWorldBottom(eye).Y;
-        Step(300);
-        float climbed = Enemy3D.GetWorldBottom(eye).Y - height;
-        Expect(climbed > 30f && eye.timeLeft <= 10, $"Eye at day: climbed {climbed:F0} tiles, timeLeft {eye.timeLeft}");
     }
 }

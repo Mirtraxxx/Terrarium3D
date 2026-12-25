@@ -62,7 +62,7 @@ public static partial class Enemy3D
             158, 159, 198, 348, 482, 483, // Vampire/Bat, Lihzahrd, Nutcracker, Granite Golem/Elemental
             210, 211, 222, // bees and their queen (Enemy3D.QueenBee.cs)
             668, // Deerclops (Enemy3D.Deerclops.cs)
-            125, 126, 127, 128, 129, 130, 131, // the Twins and Skeletron Prime (Enemy3D.Swung.cs)
+            4, 125, 126, 127, 128, 129, 130, 131, // the Eye of Cthulhu, the Twins and Skeletron Prime (Enemy3D.Swung.cs)
             370, 371, 372, 373, 657, // Duke Fishron, his bubbles and sharks, and Queen Slime
             439, 440, 454, 455, 456, 457, 458, 459, 521, 522, 523, // the Cultist (Enemy3D.Cultist.cs)
             262, 263, 264, 265, // Plantera, her hooks, vines and spores (Enemy3D.Plantera.cs)

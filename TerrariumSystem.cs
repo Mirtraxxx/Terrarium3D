@@ -1034,7 +1034,8 @@ namespace Terrarium3D
                         float placeCd = SmartTools3D.IsPlatformItem(local.HeldItem)
                             ? ToolCooldown(local, local.HeldItem, usePickSpeed: false, extraMultiplier: MathF.Max(0.05f, local.tileSpeed))
                             : 0.18f;
-                        PlayerBillboard3D.Use(local.HeldItem, dir, placeCd);
+                        placeCd = Building3D.Cooldown(placeCd, TerrariumConfig.Instance?.PlaceSpeed ?? 1);
+                        PlayerBillboard3D.Use(local.HeldItem, dir, MathF.Max(placeCd, 0.12f)); // an arm that still reads as a swing
                         _placeCooldown = placeCd;
                         _rightPress.Placed();
                         _placeBounce = 1f;
@@ -1300,7 +1301,7 @@ namespace Terrarium3D
                     spriteBatch.Draw(_backgroundPixel, new Rectangle(bar.X + 1, bar.Y + 1, (int)(54f * frac), 3), new Color(180, 240, 255));
             }
 
-            if (Yoyo3D.Label is { } reachLabel)
+            if (Reach3D.Label is { } reachLabel)
             {
                 Vector2 at = center + new Vector2(16f, -26f);
                 spriteBatch.DrawString(font, reachLabel, at + Vector2.One, Color.Black);

@@ -142,10 +142,26 @@ public static partial class Projectile3D
             }
         }
 
+        float reach = Reach3D.Zenith(local, 0f);
+        if (reach > 0f)
+            target = eye + dir * reach;
+
         toTarget = target - origin;
         if (toTarget.LengthSquared() < 2.25f)
             toTarget = dir * 16f;
     }
+
+    // How far off what the crosshair is on is, in tiles.
+    internal static float AimDistance(Player local)
+    {
+        TerrariumSystem.GetAimRay(local, out Vector3 eye, out Vector3 dir, out _);
+        ComputeAimTarget(local, eye, dir, out _, out Vector3 to);
+        return to.Length();
+    }
+
+    // px
+    internal static float DistanceToOwner(Projectile p, Player owner)
+        => (new Vector3(p.Center.X / 16f, -p.Center.Y / 16f, GetZ(p)) - PlayerOrigin(owner)).Length() * 16f;
 
     private static void HeadingFrom(Vector3 toTarget, out float hx, out float hz)
     {
@@ -445,7 +461,7 @@ public static partial class Projectile3D
                 float flat = MathF.Sqrt(toTarget.X * toTarget.X + toTarget.Z * toTarget.Z);
                 if (p.aiStyle == ProjAIStyleID.Yoyo)
                 {
-                    float share = MathF.Min(1f, Yoyo3D.String(owner, p.type) / (toTarget.Length() * 16f));
+                    float share = MathF.Min(1f, Reach3D.String(owner, p.type) / (toTarget.Length() * 16f));
                     toTarget *= share;
                     flat *= share;
                 }

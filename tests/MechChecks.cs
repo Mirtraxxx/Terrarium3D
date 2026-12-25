@@ -10,7 +10,7 @@ namespace Terrarium3D.Tests;
 // The Twins and Skeletron Prime against vanilla, each phase from the same place.
 public static class MechChecks
 {
-    public static void Run() => BossArena.Run(Twins, Dodged, Prime, Arms, Leaving, EdgeOfDepth, Toggle);
+    public static void Run() => BossArena.Run(Twins, EyeOfCthulhu, Dodged, Prime, Arms, Leaving, EdgeOfDepth, Toggle);
 
     private static int Phase(NPC n) => (int)(n.ai[0] * 10 + n.ai[1]);
 
@@ -20,6 +20,22 @@ public static class MechChecks
         NPC eye = Spawn(type, Bearing(side) * 20f + Vector3.Up * 12f);
         eye.life = (int)(eye.lifeMax * life);
         return Follow(eye, ticks, Phase, true);
+    }
+
+    // Vanilla's fight with its rests between dashes, the spin its mouth opens in, and the mouth in the picture.
+    private static void EyeOfCthulhu()
+    {
+        Twin(NPCID.EyeofCthulhu, true, 0f, false, 1f, 200); // the first servant loads tables that would count as its own
+        foreach (var (expert, life, ticks) in new[] { (false, 1f, 1300), (false, 0.45f, 1100), (true, 0.6f, 700) })
+            Same($"Eye of Cthulhu {(expert ? "Expert" : "Normal")} {life:P0}", (deep, side) => Twin(NPCID.EyeofCthulhu, deep, side, expert, life, ticks), 8, 2.5f, 0.9f);
+        Fresh(true, Home);
+        NPC eye = Spawn(NPCID.EyeofCthulhu, Bearing(40f) * 14f + Vector3.Up * 8f);
+        int height = Math.Max(1, eye.frame.Height);
+        for (int t = 0; t < 30; t++) Tick();
+        Expect(eye.frame.Y < height * 3, $"the Eye starts with its mouth open ({eye.frame})");
+        eye.life = (int)(eye.lifeMax * 0.45f);
+        for (int t = 0; t < 260; t++) Tick();
+        Expect(eye.ai[0] == 3f && eye.frame.Y >= height * 3, $"the Eye's mouth did not open: phase {eye.ai[0]}, picture {eye.frame}");
     }
 
     private static void Twins()
@@ -95,7 +111,7 @@ public static class MechChecks
     // Their whole attack, with the player at another depth: every strike must reach them.
     private static void Leaving()
     {
-        foreach (int type in new[] { (int)NPCID.Retinazer, NPCID.SkeletronPrime })
+        foreach (int type in new[] { (int)NPCID.EyeofCthulhu, NPCID.Retinazer, NPCID.SkeletronPrime })
             foreach (bool dead in new[] { true, false })
             {
                 Fresh(true, Home + 10f, false, dead);
@@ -121,7 +137,7 @@ public static class MechChecks
     private static void EdgeOfDepth()
     {
         foreach (float z in new[] { 3f, World3D.Depth - 3f })
-            foreach (int type in new[] { (int)NPCID.Retinazer, NPCID.Spazmatism, NPCID.SkeletronPrime })
+            foreach (int type in new[] { (int)NPCID.EyeofCthulhu, NPCID.Retinazer, NPCID.Spazmatism, NPCID.SkeletronPrime })
             {
                 Fresh(true, z);
                 NPC boss = Spawn(type, new Vector3(1f, 12f, z < 10f ? 14f : -14f));

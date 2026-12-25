@@ -28,6 +28,7 @@ internal sealed class PlatformClearing3D
     private readonly (int Npc, float Rank)[] _wanted = new (int, float)[MaxWindows];
     private readonly Window[] _windows = new Window[MaxWindows * 2]; // those fading out as well
     private int _count, _frame;
+    private bool _boss; // one is near: seeing it matters more than seeing the floor
     private float _rise, _drop, _look, _focus, _turn;
     private Vector3 _eye, _feet, _forward;
 
@@ -47,10 +48,11 @@ internal sealed class PlatformClearing3D
         float steep = Ease((MathF.Abs(forward.Y) - 0.14f) / 0.22f);
         _look += Math.Clamp(steep - _look, -seconds * 6f, seconds * 6f);
         _turn += (Math.Min(turned, 6f) - _turn) * (1f - MathF.Exp(-seconds * 12f)); // the mouse moves in jerks
-        float rest = steep > 0f && !building ? 1f - Ease((_turn - 0.4f) / 1.8f) : 0f;
-        _focus += Math.Clamp(rest - _focus, -seconds * 2.5f, seconds * 1.6f);
+        float rest = steep <= 0f ? 0f : _boss ? 1f : building ? 0f : 1f - Ease((_turn - 0.4f) / 1.8f);
+        _focus += Math.Clamp(rest - _focus, -seconds * 2.5f, seconds * (_boss ? 6f : 1.6f));
 
         int wanted = 0;
+        _boss = false;
         for (int i = 0; i < Main.maxNPCs; i++)
         {
             NPC npc = Main.npc[i];
@@ -60,6 +62,7 @@ internal sealed class PlatformClearing3D
             float distance = Vector3.Distance(eye, centre);
             if (distance > (npc.boss ? BossRange : EnemyRange))
                 continue;
+            _boss |= npc.boss;
             if (_strength[i] == 0f && !_seen[i] || (_frame + i) % 8 == 0)
                 _seen[i] = Enemy3D.InSight(eye, centre);
             if (!_seen[i])
@@ -100,7 +103,7 @@ internal sealed class PlatformClearing3D
             _windows[_count++] = new Window
             {
                 Way = to / length, Length = length, Strength = _strength[i],
-                Radius = Math.Max(npc.width, npc.height) / 32f,
+                Radius = Math.Max(npc.width, npc.height) / (npc.boss ? 20f : 32f), // room for a boss to move in
                 Bottom = bottom.Y, Top = bottom.Y + npc.height / 16f
             };
         }

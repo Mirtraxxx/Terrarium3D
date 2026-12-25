@@ -398,7 +398,7 @@ public static class AttackVisualChecks
             throw new Exception($"Starfury wrongly hit enemy 14 tiles off in depth (life {farNpc.life})");
     }
 
-    // A sword's arc lies along the aim in the world, not on a sheet facing the camera; the wave it throws rises as an arch.
+    // A sword's arc lies along the aim in the world, not on a sheet facing the camera; the wave it throws flies edge first.
     public static void SlashLiesAlongAim()
     {
         EnsureWorld();
@@ -420,7 +420,7 @@ public static class AttackVisualChecks
                 plane.Invoke(null, args);
                 Vector3 along = (Vector3)args[3], side = (Vector3)args[4];
                 Checks.Assert(MathF.Abs(Vector3.Dot(along, side)) < 0.001f && Vector3.Dot(side, right) > 0.9f, $"slash at {way} is not from the right: {side}");
-                Checks.Assert(Vector3.Dot(along, aim) > (swing ? 0.95f : 0.6f) && along.Y > aim.Y - 0.01f, $"slash at {way} points to {along}");
+                Checks.Assert(Vector3.Dot(along, aim) > (swing ? 0.95f : 0.9f) && along.Y > aim.Y - 0.01f, $"slash at {way} points to {along}");
             }
         p.active = false;
         Projectile3D.Reset();

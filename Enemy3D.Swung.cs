@@ -22,7 +22,7 @@ public static partial class Enemy3D
 
     // Mechdusa is one figure built in X/Y: it stays vanilla's.
     internal static bool IsSwungBoss(NPC npc)
-        => npc.type is NPCID.DukeFishron or NPCID.QueenSlimeBoss or NPCID.HallowBoss || IsCultistPart(npc) || IsPlanteraPart(npc) || IsGolemPart(npc) || IsMoonPart(npc)
+        => npc.type is NPCID.EyeofCthulhu or NPCID.DukeFishron or NPCID.QueenSlimeBoss or NPCID.HallowBoss || IsCultistPart(npc) || IsPlanteraPart(npc) || IsGolemPart(npc) || IsMoonPart(npc)
             || (IsTwin(npc) || IsPrimeArm(npc) || npc.type == NPCID.SkeletronPrime) && !NPC.IsMechQueenUp;
 
     private static bool _aims; // what is shot now flies at the player, not along the plane
@@ -80,8 +80,9 @@ public static partial class Enemy3D
 
     // A charge is aimed once. It keeps the plane it was aimed in, so it stays straight past a
     // player who dodged.
-    private static bool Coasts(NPC npc) => npc.type switch
+    internal static bool Coasts(NPC npc) => npc.type switch
     {
+        NPCID.EyeofCthulhu => npc.ai[1] == 2f && npc.ai[0] is 0f or 3f || npc.ai[1] == 4f && npc.ai[0] == 3f,
         NPCID.Retinazer or NPCID.Spazmatism => npc.ai[1] == 2f && npc.ai[0] is 0f or 3f,
         NPCID.PrimeSaw or NPCID.PrimeVice => npc.ai[2] is 2f or 5f,
         NPCID.DukeFishron => npc.ai[0] is 1f or 6f or 7f or 11f, // and its loop, blowing bubbles
@@ -91,13 +92,19 @@ public static partial class Enemy3D
         _ => false,
     };
 
+    // Expert's chain of rushes comes at 75 tiles/s, which only a view of the whole screen gives time to see.
+    private const float EyeRush = 0.65f;
+
     private static void SwingBoss(On_NPC.orig_VanillaAI orig, NPC npc)
     {
         ref MobState s = ref States[npc.whoAmI];
         bool coasts = Coasts(npc);
         Vector2 real = coasts && (s.HeadingX != 0f || s.HeadingZ != 0f) ? HoldPlane(npc, s.Pos, npc.Center.X, s.HeadingX, s.HeadingZ)
             : EnterPlane(npc, s.Pos, npc.Center.X, ref s.HeadingX, ref s.HeadingZ);
+        bool rushes = npc.type == NPCID.EyeofCthulhu && npc.ai[0] == 3f && npc.ai[1] == 3f;
         Vector2 stood = npc.position, before = RunSwung(orig, npc, real);
+        if (rushes && npc.ai[1] == 4f)
+            npc.velocity *= EyeRush;
         if (Vector2.DistanceSquared(npc.position, stood) > 48f * 48f) // it put itself elsewhere
         {
             s.Pos = Unswung(npc.Center.X, npc.Bottom.Y);

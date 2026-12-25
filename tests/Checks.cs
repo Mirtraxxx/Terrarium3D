@@ -179,6 +179,7 @@ public static class Checks
         ("tool-falling-blocks", ToolChecks.FallingBlocks),
         ("tool-seeds-extractinator", ToolChecks.SeedsRegrowthExtractinator),
         ("smart-tools", ToolChecks.SmartTools),
+        ("building-speed", ToolChecks.BuildingSpeed),
         ("platform-laying", ToolChecks.PlatformLaying),
         ("platform-clearing", ToolChecks.PlatformClearing),
         ("cave-height", CaveHeightChecks.Run),

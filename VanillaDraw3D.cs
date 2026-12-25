@@ -1023,7 +1023,7 @@ public static class VanillaDraw3D
 
     // Where a sword's arc (190) and the wave it throws (191) lie in the world. Their art is a circle around
     // the projectile, turned from the aim: `along` is that aim, `side` what is up in 2D. The swing sweeps
-    // around the player from the right; the wave flies off as an arch, so it shows from behind as well.
+    // around the player from the right; the wave flies off edge first, leaning back just enough to show its face from behind.
     private static void SlashPlane(Projectile proj, bool swing, bool firstPerson, out Vector3 along, out Vector3 side, out float turn)
     {
         float vz = Projectile3D.GetVz(proj);
@@ -1042,7 +1042,7 @@ public static class VanillaDraw3D
         along = along * cos + Vector3.Cross(side, along) * sin;
     }
 
-    private const float SwingRoll = 0.22f, SwingLift = 0.2f, SwingLead = 0.9f, WaveRoll = 0.2f, WaveLift = 0.75f;
+    private const float SwingRoll = 0.22f, SwingLift = 0.2f, SwingLead = 0.9f, WaveRoll = 0.15f, WaveLift = 0.35f;
 
     private static Vector3 ApplyTilt(Vector3 p, Vector3 pivot, Vector3 axis, float cosT, float sinT)
     {

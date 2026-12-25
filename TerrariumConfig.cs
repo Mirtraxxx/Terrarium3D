@@ -72,6 +72,11 @@ public class TerrariumConfig : ModConfig
     [DefaultValue(PlatformStyle.Wood)]
     public PlatformStyle PlatformStyle { get; set; } = PlatformStyle.Wood;
 
+    [DefaultValue(2)]
+    [Range(1, 3)]
+    [Slider]
+    public int PlaceSpeed { get; set; } = 2;
+
     [DefaultValue(CaveWidth.Larga)]
     public CaveWidth CaveWidth { get; set; } = CaveWidth.Larga;
 

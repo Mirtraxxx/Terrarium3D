@@ -4722,7 +4722,7 @@ namespace Terrarium3D
                 break;
             }
 
-            if (npc.type == NPCID.EyeofCthulhu && npc.velocity.LengthSquared() > 16f)
+            if (npc.type == NPCID.EyeofCthulhu && Enemy3D.Coasts(npc) && npc.velocity.LengthSquared() > 16f)
             {
                 Vector3 center = pos + Vector3.Up * (spriteHeight * 0.5f);
                 float radius = npc.width / 32f * (1.1f + 0.04f * MathF.Sin(Main.GameUpdateCount * 0.3f));

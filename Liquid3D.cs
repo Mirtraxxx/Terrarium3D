@@ -553,6 +553,58 @@ public static class Liquid3D
         }
     }
 
+    private static bool ColumnMayHaveLiquid(int x, int y)
+    {
+        if (!InWorld(x, y))
+            return false;
+        return Main.tile[x, y].LiquidAmount > 0
+            || LiquidFlow3D.ColumnHasOverride(x, y)
+            || SkyIsland3D.ColumnHasWater(x, y)
+            || Beehive3D.ColumnHasHoney(x, y)
+            || World3D.IsOceanBand(x, y);
+    }
+
+    // Incrementally applies off-HomeZ override edits without scanning Main.tile or
+    // rebuilding unaffected liquid pieces. Returns false when a full Rebuild is needed.
+    private static bool ApplyOverrideEdits(out bool anyDirty)
+    {
+        anyDirty = false;
+        _edits.Clear();
+        if (!World3D.TryGetEditsSince(version, _edits) || World3D.Version - version != _edits.Count)
+            return false;
+        int left = centerX - LiquidRadiusX, top = centerY - LiquidRadiusY;
+        int maxX = Math.Min(Main.maxTilesX - 1, centerX + LiquidRadiusX);
+        int maxY = Math.Min(Main.maxTilesY - 1, centerY + LiquidRadiusY);
+        foreach (World3D.EditRegion r in _edits)
+        {
+            if (r.Background)
+                continue;
+            if (!r.OverrideOnly)
+                return false;
+            int x0 = Math.Max(0, r.MinTx), x1 = Math.Min(Main.maxTilesX - 1, r.MaxTx);
+            int y0 = Math.Max(0, r.MinTy), y1 = Math.Min(Main.maxTilesY - 1, r.MaxTy);
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                    Invalidate(x, y, false);
+            int px0 = Math.Max(left, x0 - 1), px1 = Math.Min(maxX, x1 + 1);
+            int py0 = Math.Max(top, y0 - 1), py1 = Math.Min(maxY, y1 + 1);
+            for (int y = py0; y <= py1; y++)
+                for (int x = px0; x <= px1; x++)
+                {
+                    int idx = (y - top) * PiecesWide + (x - left) / PieceWidth;
+                    Piece p = _pieces[idx];
+                    if (p != null && p.Dirty)
+                        continue;
+                    bool occupied = p != null && (p.Clear.Count > 0 || p.Molten.Count > 0);
+                    if (occupied || ColumnMayHaveLiquid(x, y))
+                    {
+                        (_pieces[idx] ??= new Piece()).Dirty = anyDirty = true;
+                    }
+                }
+        }
+        return true;
+    }
+
     // True when an edit since the given version may have changed visible liquid.
     private static bool EditsTouchLiquid(int since)
     {
@@ -560,19 +612,20 @@ public static class Liquid3D
         // Version bumps without a logged region have no known location.
         if (!World3D.TryGetEditsSince(since, _edits) || World3D.Version - since != _edits.Count)
             return true;
-        // A sky island can change from much farther than EditMargin.
-        if (_skyColumns > 0 && _edits.Count > 0)
-            return true;
+        int skyRows = Math.Max(Math.Max(40, Main.spawnTileY - 55), (int)Main.worldSurface - 25);
         foreach (World3D.EditRegion r in _edits)
         {
             if (r.Background)
                 continue;
-            const int reach = EditMargin + 1; // a face also reads the next column
+            // A sky island can change from much farther than EditMargin.
+            if (!r.OverrideOnly && _skyColumns > 0 && r.MinTy - EditMargin < skyRows)
+                return true;
+            int reach = r.OverrideOnly ? 1 : EditMargin + 1; // a face also reads the next column
             if ((long)(r.MaxTx - r.MinTx + 2 * reach) * (r.MaxTy - r.MinTy + 2 * reach) > 4096)
                 return true;
             for (int y = Math.Max(0, r.MinTy - reach); y <= Math.Min(Main.maxTilesY - 1, r.MaxTy + reach); y++)
             for (int x = Math.Max(0, r.MinTx - reach); x <= Math.Min(Main.maxTilesX - 1, r.MaxTx + reach); x++)
-                if (Main.tile[x, y].LiquidAmount > 0)
+                if (Main.tile[x, y].LiquidAmount > 0 || (r.OverrideOnly && ColumnMayHaveLiquid(x, y)))
                     return true;
         }
         return false;
@@ -1049,16 +1102,22 @@ public static class Liquid3D
             depth != cachedDepth || underground != cachedUnderground;
         bool flowed = _flowVersion != LiquidFlow3D.Version;
         bool relit = underground && cachedLightVersion != CaveLight3D.LiveVersion;
+        bool editedDirty = false;
         if (version != World3D.Version)
         {
-            if (flowed || EditsTouchLiquid(version))
+            if (!needRebuild && _cacheVersion == version && ApplyOverrideEdits(out editedDirty))
+            {
+                version = World3D.Version;
+                _cacheVersion = World3D.Version;
+            }
+            else if (flowed || EditsTouchLiquid(version))
                 needRebuild = true;
             else
                 version = World3D.Version;
         }
         if (needRebuild)
             Rebuild(x, y, depth, underground);
-        else if (relit || flowed && Main.GameUpdateCount - _flowMeshed >= FlowTicks)
+        else if (relit || editedDirty || flowed && Main.GameUpdateCount - _flowMeshed >= FlowTicks)
         {
             if (_cacheVersion != World3D.Version)
                 Rebuild(x, y, depth, underground); // dug dry ground may lie where the water goes now

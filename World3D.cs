@@ -877,8 +877,9 @@ public static class World3D
                     }
                 }
                 var column = new Column(tx, ty, in e, in box, colIdx, treeStrip);
-                for (int z = 0; z < depth; z++)
-                    cells[i + z] = column.Voxel(e, z);
+                if (!column.TryFillUniform(e, cells.AsSpan(i, depth)))
+                    for (int z = 0; z < depth; z++)
+                        cells[i + z] = column.Voxel(e, z);
                 if (edited)
                 {
                     long baseKey = Key(tx, ty, 0);
@@ -1786,6 +1787,55 @@ public static class World3D
             NaturalTile t = Nat();
             return t.HasTile && t.TileType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[t.TileType]
                 && IsTreeHollow(tx, ty) && OutsideTrunk(e, z);
+        }
+
+        // Whole-column shortcut when nothing can change any layer (open sky, deep plain rock).
+        // Everything else falls straight through to Voxel so every rule has one copy.
+        public bool TryFillUniform(in Env world, Span<ushort> col)
+        {
+            ref readonly Env e = ref Around(world);
+            if (_hive.Active || _island != null || _crimsonView.HasAt || _reliefView.Active || _treeHere)
+                return false;
+            NaturalTile t = _t;
+            Tile now = Main.tile[tx, ty];
+            if (t.HasTile != now.HasTile || (t.HasTile && (now.TileType != t.TileType || now.IsActuated != t.IsActuated
+                || ((t.TileType < Main.tileFrameImportant.Length && Main.tileFrameImportant[t.TileType])
+                    || t.TileType is TileID.Containers or TileID.Containers2 or TileID.OpenDoor)
+                    && !NaturalTile.From(now).SameTile(in t))))
+                return false;
+
+            if (!t.HasTile && t.WallType == WallID.None && t.LiquidAmount == 0 && ty < e.Surface + 2)
+            {
+                if (Sky(e))
+                    return CaveDepth3D.IsAirColumnInert(ref _depth, tx, ty, e.Depth, e.Surface, e.Underworld, e.Organic);
+                if (OceanColumn(e) || (ty >= e.Surface && RoomWall()))
+                    return false;
+                if (_hasRimRaise && (RimGround(10, out _, out _) || _waterDy == 1))
+                    return false;
+                if (e.Organic && !Wet()
+                    && ((ty + 1 < Main.maxTilesY && IsSolidPlane(tx, ty + 1)) || (!NonHouseWall() && EdgeNeighbor(out _))))
+                    return false;
+                return CaveDepth3D.IsAirColumnInert(ref _depth, tx, ty, e.Depth, e.Surface, e.Underworld, e.Organic);
+            }
+
+            if (t.HasTile && ty > e.Surface + 18 && !_crimsonView.HasOuter && !Sky(e))
+            {
+                ushort type = t.TileType;
+                if (type >= Main.tileSolid.Length || type >= Main.tileSolidTop.Length
+                    || !Main.tileSolid[type] || Main.tileSolidTop[type]
+                    || IsDoor(type) || IsLivingTrunk(type) || IsLivingLeaves(type)
+                    || (ty >= e.Underworld && type is TileID.ObsidianBrick or TileID.HellstoneBrick)
+                    || (type is TileID.Sand or TileID.HardenedSand or TileID.ShellPile && OceanColumn(e))
+                    || (type < TileID.Sets.Ore.Length && TileID.Sets.Ore[type]))
+                    return false;
+                if (e.Organic && !IsStructuralTile(type) && !Wet() && AirNeighbor() && !NonHouseWall())
+                    return false;
+                if (!CaveDepth3D.IsSolidColumnInert(ref _depth, tx, ty, e.Depth, e.Surface, e.Underworld, e.Organic))
+                    return false;
+                col.Fill((ushort)(type + 1));
+                return true;
+            }
+            return false;
         }
 
         public ushort Voxel(in Env world, int z)

@@ -91,7 +91,7 @@ public static class CaveDepth3D
             return true;
         if (!p.Ready)
             Load(ref p, tx, ty, depth, surface, underworld, organic);
-        return !p.Envelope && !p.Carves && !p.Detail && p.ChestZ == 0 && p.Ore == 0;
+        return !p.Envelope && !p.Carves && p.Strata == 0 && p.ChestZ == 0 && p.Ore == 0;
     }
 
     internal static bool Apply(ref Profile p, int tx, int ty, int z, int depth, int surface, int underworld,
@@ -417,7 +417,6 @@ public static class CaveDepth3D
             int lo = Math.Clamp((int)MathF.Round(center - half), 3, 250);
             int hi = Math.Clamp((int)MathF.Round(center + half), 3, 250);
             p.Halls = p.Halls << 16 | (uint)(lo | hi << 8);
-            p.Detail = true;
         }
     }
 

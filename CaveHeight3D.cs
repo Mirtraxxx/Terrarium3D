@@ -23,14 +23,17 @@ public static class CaveHeight3D
     private const int SurfaceCover = 14;   // rows under the ground that are never opened
     private const int SurfaceRamp = 16;    // rows below that where the raise grows to full
     private const int HellCover = 230;     // rows above the world's bottom left alone
+    private const int HellRamp = 25;       // rows above that where the raise fades out
     private const int MinCave = 24;        // smaller pockets stay as they are
     private const int Pocket = 12;         // open specks and crawlspaces a raised cave may take in
     private const int FullHeight = 12;     // caves up to this height are raised in full
     private const int HugeHeight = 30;     // caves this tall are left alone
     private const int Reach = 4;           // columns each side that set a column's raise
+    private const int SpanReach = 12;      // columns each side counted for a pocket's width cap
     private const int Wall = 2;            // rock left between a raised cave and another one
     private const int Slot = 1;            // columns each side of the narrowest raised slot
-    private const int Vault = 2;           // columns each side the new ceiling is averaged over
+    private const int Chimney = 2;         // columns each side needed for tall (>6) ceiling raises
+    private const int Vault = 3;           // columns each side the new ceiling is averaged over
 
     // Normal adds nothing: the seed gives the vanilla world.
     public static void AddPasses(List<GenPass> tasks, ref double totalWeight, CaveHeight height, int seed)
@@ -66,14 +69,17 @@ public static class CaveHeight3D
 
     private sealed class Carver
     {
+        private static readonly (int dx, int dy)[] Dir4 = { (-1, 0), (1, 0), (0, -1), (0, 1) };
+
         private readonly int factor, seed, ocean, width, height;
         private readonly int keep;          // rock left under the floor of whatever is above
         private readonly int[] ceiling;     // highest row each column may open
         private readonly int[] label;       // cave number per open cell, 0 = rock or out of bounds
         private readonly bool[] open;       // as generated, before any carving
-        private readonly List<int> sizes = new() { 0 }, lefts = new() { 0 }, rights = new() { 0 };
+        private readonly List<int> sizes = new() { 0 }, widths = new() { 0 };
         private readonly List<Run> runs = new();
         private readonly int[] first;       // runs of column x are first[x] .. first[x + 1] - 1
+        private int[] prev, next;           // neighbouring run in x - 1 / x + 1, or -1
         private readonly List<(int X, int Y)> carved = new();
 
         public Carver(int factor, int seed, int ocean)
@@ -100,12 +106,14 @@ public static class CaveHeight3D
 
         public void Run()
         {
+            if (width < 12 || height <= HellCover + SurfaceCover + 4) return;
             for (int x = 0; x < width; x++)
                 for (int y = 0; y < height; y++)
                     open[Index(x, y)] = !Solid(x, y);
             Ceilings();
             Caves();
             Columns();
+            Link();
             Plan();
             Carve();
             Tidy();
@@ -116,17 +124,19 @@ public static class CaveHeight3D
         private void Ceilings()
         {
             const int Probe = 40, Mostly = 26, Near = 10;
+            int probe = Math.Min(Probe, height - 1);
+            int mostly = Math.Min(Mostly, probe);
             var ground = new int[width];
             for (int x = 0; x < width; x++)
             {
                 int solid = 0;
-                for (int y = 0; y < Probe; y++)
+                for (int y = 0; y < probe; y++)
                     if (!open[Index(x, y)]) solid++;
                 int top = 0;
-                while (top + Probe < height - 1 && (open[Index(x, top)] || solid < Mostly))
+                while (top + probe < height - 1 && (open[Index(x, top)] || solid < mostly))
                 {
                     if (!open[Index(x, top)]) solid--;
-                    if (!open[Index(x, top + Probe)]) solid++;
+                    if (!open[Index(x, top + probe)]) solid++;
                     top++;
                 }
                 ground[x] = top;
@@ -167,8 +177,7 @@ public static class CaveHeight3D
                         Visit(cx, cy + 1);
                     }
                     sizes.Add(size);
-                    lefts.Add(left);
-                    rights.Add(right);
+                    widths.Add(right - left + 1);
 
                     void Visit(int vx, int vy)
                     {
@@ -190,7 +199,7 @@ public static class CaveHeight3D
                 for (int y = 1; y < height - 1; y++)
                 {
                     int cave = label[Index(x, y)];
-                    if (cave == 0 || sizes[cave] < MinCave || rights[cave] - lefts[cave] < 4) continue;
+                    if (cave == 0 || sizes[cave] < MinCave || widths[cave] < 5) continue;
                     int top = y;
                     while (y + 1 < height && label[Index(x, y + 1)] == cave) y++;
                     if (!open[Index(x, top - 1)] && !open[Index(x, y + 1)])
@@ -200,8 +209,19 @@ public static class CaveHeight3D
             first[width] = runs.Count;
         }
 
-        // The run in the next column that continues this one, or -1.
-        private int Next(int run, int step)
+        // Precompute the run in the previous/next column that continues each run, or -1.
+        private void Link()
+        {
+            prev = new int[runs.Count];
+            next = new int[runs.Count];
+            for (int i = 0; i < runs.Count; i++)
+            {
+                prev[i] = Neighbour(i, -1);
+                next[i] = Neighbour(i, 1);
+            }
+        }
+
+        private int Neighbour(int run, int step)
         {
             Run r = runs[run];
             int x = r.X + step, best = -1, most = -1;
@@ -225,9 +245,17 @@ public static class CaveHeight3D
             {
                 near.Clear();
                 near.Add(runs[i].Height);
-                int left = 0, right = 0;
-                for (int at = i; left < Reach && (at = Next(at, -1)) >= 0; left++) near.Add(runs[at].Height);
-                for (int at = i; right < Reach && (at = Next(at, 1)) >= 0; right++) near.Add(runs[at].Height);
+                int left = 0, right = 0, span = 1;
+                for (int at = i; left < SpanReach && (at = prev[at]) >= 0; left++)
+                {
+                    span++;
+                    if (left < Reach) near.Add(runs[at].Height);
+                }
+                for (int at = i; right < SpanReach && (at = next[at]) >= 0; right++)
+                {
+                    span++;
+                    if (right < Reach) near.Add(runs[at].Height);
+                }
                 near.Sort();
                 float usual = Math.Max(3, near[near.Count * 3 / 5]);
                 float part = usual <= FullHeight ? usual
@@ -235,17 +263,21 @@ public static class CaveHeight3D
                 Run r = runs[i];
                 float ragged = 1.6f + 0.35f * Noise(r.X, r.Top, 13, 0) + 0.15f * Noise(r.X, r.Top, 5, 1);
                 float end = Math.Min(1f, (Math.Min(left, right) + 2) / 4f);
-                wanted[i] = (factor - 1) * part * ragged * end;
+                float maxBySpan = span * (factor == 2 ? 0.9f : 1.25f);
+                wanted[i] = Math.Min((factor - 1) * part * ragged * end, maxBySpan);
             }
+            int hellFloor = height - HellCover;
             for (int i = 0; i < runs.Count; i++)
             {
                 float sum = wanted[i] * 2;
                 int count = 2;
-                int l = Next(i, -1), r = Next(i, 1);
+                int l = prev[i], r = next[i];
                 if (l >= 0) { sum += wanted[l]; count++; }
                 if (r >= 0) { sum += wanted[r]; count++; }
                 Run run = runs[i];
-                run.Raise = sum / count * Math.Clamp((run.Top - ceiling[run.X]) / (float)SurfaceRamp, 0f, 1f);
+                float topFade = Math.Clamp((run.Top - ceiling[run.X]) / (float)SurfaceRamp, 0f, 1f);
+                float bottomFade = Math.Clamp((hellFloor - run.Bottom) / (float)HellRamp, 0f, 1f);
+                run.Raise = sum / count * Math.Min(topFade, bottomFade);
                 runs[i] = run;
             }
         }
@@ -262,37 +294,32 @@ public static class CaveHeight3D
                 while (n < want && CanOpen(run.X, run.Top - 1 - n, run.Cave)) n++;
                 rows[i] = n;
             }
-            var open = Each(rows, Slot, Math.Min);
-            open = Each(open, Slot, Math.Max);
+            var openRows = Morph(Morph(rows, Slot, erode: true), Slot, erode: false);
+            var wideRows = Morph(Morph(rows, Chimney, erode: true), Chimney, erode: false);
+            for (int i = 0; i < openRows.Length; i++)
+                openRows[i] = Math.Min(rows[i], Math.Min(openRows[i], wideRows[i] + 6));
             var shaped = new int[runs.Count];
-            var near = new List<int>();
             for (int i = 0; i < runs.Count; i++)
             {
-                near.Clear();
-                Around(i, Vault, at => near.Add(runs[at].Top - open[at]));
-                float ceiling = 0;
-                foreach (int c in near) ceiling += c;
-                int up = (int)MathF.Round(runs[i].Top - ceiling / near.Count + Noise(runs[i].X, runs[i].Top, 3, 2));
-                shaped[i] = Math.Clamp(up, 0, open[i]);
+                int sum = runs[i].Top - openRows[i], count = 1;
+                for (int n = 0, at = i; n < Vault && (at = prev[at]) >= 0; n++) { sum += runs[at].Top - openRows[at]; count++; }
+                for (int n = 0, at = i; n < Vault && (at = next[at]) >= 0; n++) { sum += runs[at].Top - openRows[at]; count++; }
+                int up = (int)MathF.Round(runs[i].Top - (float)sum / count + Noise(runs[i].X, runs[i].Top, 3, 2));
+                shaped[i] = Math.Clamp(up, 0, openRows[i]);
             }
             return shaped;
         }
 
-        private void Around(int run, int reach, Action<int> see)
-        {
-            see(run);
-            for (int step = -1; step <= 1; step += 2)
-                for (int n = 0, at = run; n < reach && (at = Next(at, step)) >= 0; n++)
-                    see(at);
-        }
-
-        private int[] Each(int[] from, int reach, Func<int, int, int> pick)
+        private int[] Morph(int[] from, int reach, bool erode)
         {
             var to = new int[from.Length];
             for (int i = 0; i < from.Length; i++)
             {
                 int best = from[i];
-                Around(i, reach, at => best = pick(best, from[at]));
+                for (int n = 0, at = i; n < reach && (at = prev[at]) >= 0; n++)
+                    best = erode ? Math.Min(best, from[at]) : Math.Max(best, from[at]);
+                for (int n = 0, at = i; n < reach && (at = next[at]) >= 0; n++)
+                    best = erode ? Math.Min(best, from[at]) : Math.Max(best, from[at]);
                 to[i] = best;
             }
             return to;
@@ -341,13 +368,12 @@ public static class CaveHeight3D
             // The floor of whatever is above stays.
             for (int dy = 1; dy <= keep; dy++)
                 if (open[Index(x, y - dy)] && !Spare(x, y - dy)) return false;
-            // So does the wall to another cave. Water only runs down or sideways, so
-            // these two rules also keep every pool where it is.
+            // So does the wall to another cave.
             for (int dx = -Wall; dx <= Wall; dx++)
                 for (int dy = -Wall; dy <= Wall; dy++)
                 {
-                    int other = label[Index(x + dx, y + dy)];
-                    if (open[Index(x + dx, y + dy)] && other != cave && !Spare(x + dx, y + dy)) return false;
+                    int idx = Index(x + dx, y + dy);
+                    if (open[idx] && label[idx] != cave && !Spare(x + dx, y + dy)) return false;
                 }
             return true;
 
@@ -376,44 +402,53 @@ public static class CaveHeight3D
                 for (int i = 0; i < count; i++)
                 {
                     var (cx, cy) = carved[i];
-                    foreach (var (x, y) in new[] { (cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1) })
+                    ushort wall = Main.tile[cx, cy].WallType;
+                    foreach (var (dx, dy) in Dir4)
                     {
+                        int x = cx + dx, y = cy + dy;
                         // A tooth one wide: air on both sides, and not the floor of anything.
                         if (!Inside(x, y) || !Natural(Main.tile[x, y]) || Solid(x - 1, y) || Solid(x + 1, y)
-                            || !Solid(x, y - 1) && open[Index(x, y - 1)] || Loose(x, y - 1))
+                            || (!Solid(x, y - 1) && open[Index(x, y - 1)]) || Loose(x, y - 1))
                             continue;
-                        Open(x, y);
+                        Open(x, y, wall);
                     }
                 }
             }
-            var lump = new List<(int X, int Y)>(Lump + 1);
-            var seen = new HashSet<(int, int)>();
+            var lump = new List<int>(Lump + 1);
+            var seen = new HashSet<int>();
+            var mine = new HashSet<int>();
             int made = carved.Count;
             for (int i = 0; i < made; i++)
             {
                 var (cx, cy) = carved[i];
-                foreach (var start in new[] { (cx - 1, cy), (cx + 1, cy), (cx, cy - 1) })
+                ushort wall = Main.tile[cx, cy].WallType;
+                for (int d = 0; d < 3; d++) // left, right, above
                 {
-                    if (!Solid(start.Item1, start.Item2) || seen.Contains(start)) continue;
+                    int sx = cx + Dir4[d].dx, sy = cy + Dir4[d].dy;
+                    int start = Index(sx, sy);
+                    if (!Solid(sx, sy) || seen.Contains(start)) continue;
                     lump.Clear();
+                    mine.Clear();
                     lump.Add(start);
-                    var mine = new HashSet<(int, int)> { start };
+                    mine.Add(start);
                     bool loose = true;
                     for (int n = 0; loose && n < lump.Count; n++)
                     {
-                        var (x, y) = lump[n];
-                        if (!Natural(Main.tile[x, y])) loose = false;
-                        foreach (var next in new[] { (x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1) })
+                        int cur = lump[n], x = cur / height, y = cur % height;
+                        if (!Inside(x, y) || !Natural(Main.tile[x, y])) loose = false;
+                        foreach (var (dx, dy) in Dir4)
                         {
-                            if (!loose || !Solid(next.Item1, next.Item2) || !mine.Add(next)) continue;
-                            lump.Add(next);
-                            if (lump.Count > Lump || seen.Contains(next)) loose = false;
+                            if (!loose) break;
+                            int nx = x + dx, ny = y + dy, idx = Index(nx, ny);
+                            if (!Solid(nx, ny) || !mine.Add(idx)) continue;
+                            lump.Add(idx);
+                            if (lump.Count > Lump || seen.Contains(idx)) loose = false;
                         }
                     }
                     seen.UnionWith(mine);
                     if (!loose) continue;
-                    foreach (var (x, y) in lump)
-                        if (Inside(x, y)) Open(x, y);
+                    foreach (int idx in lump)
+                        Open(idx / height, idx % height, wall);
                 }
             }
 
@@ -421,10 +456,11 @@ public static class CaveHeight3D
                 => Main.tile[x, y].HasTile && (TileID.Sets.Falling[Main.tile[x, y].TileType]
                     || Main.tileFrameImportant[Main.tile[x, y].TileType]);
 
-            void Open(int x, int y)
+            void Open(int x, int y, ushort wall)
             {
                 Tile t = Main.tile[x, y];
                 t.HasTile = false;
+                if (t.WallType == WallID.None) t.WallType = wall;
                 carved.Add((x, y));
             }
         }
@@ -452,6 +488,7 @@ public static class CaveHeight3D
 public sealed class CaveHeight3DSystem : ModSystem
 {
     public override void ModifyWorldGenTasks(List<GenPass> tasks, ref double totalWeight)
-        => CaveHeight3D.AddPasses(tasks, ref totalWeight, TerrariumConfig.Instance.CaveHeight,
+        => CaveHeight3D.AddPasses(tasks, ref totalWeight,
+            TerrariumConfig.Instance?.CaveHeight ?? CaveHeight.Double,
             Main.ActiveWorldFileData?.Seed ?? 0);
 }

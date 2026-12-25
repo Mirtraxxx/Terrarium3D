@@ -130,6 +130,7 @@ public static class Checks
         ("ocean", OceanChecks.Run),
         ("first-person", FirstPersonChecks.Run),
         ("grapple", GrappleChecks.Run),
+        ("cave-height", CaveHeightChecks.Run),
     };
 
     // Opening a door must only clear the doorway: the walls beside it in depth

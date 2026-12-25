@@ -762,6 +762,106 @@ public static class ToolChecks
         Checks.Assert(allocAfter - allocBefore == 0, $"settled FallingBlocks3D.Step allocated {allocAfter - allocBefore} bytes");
     }
 
+    // Holding Shift picks the tool for what the crosshair is on and letting go brings the item back; any kind
+    // of torch can be quick-placed, keeps its own colour and comes back as itself; the Smart Cursor builds past
+    // an edge and keeps torches apart.
+    public static void SmartTools()
+    {
+        Player p = SetupArena();
+        var sys = new TerrariumSystem();
+        int home = World3D.HomeZ, off = home + 20;
+        for (int i = 0; i < p.inventory.Length; i++)
+            p.inventory[i] = new Item();
+        Item sword = p.inventory[0] = new Item { type = ItemID.CopperShortsword, stack = 1 };
+        p.inventory[3] = MakeTool(ItemID.CopperPickaxe, pick: 35);
+        p.inventory[4] = MakeTool(ItemID.CopperAxe, axe: 7);
+        p.inventory[5] = MakeTool(ItemID.CopperHammer, hammer: 35);
+        Item ice = p.inventory[20] = new Item { type = ItemID.IceTorch, stack = 5, maxStack = 9999, consumable = true, createTile = TileID.Torches, placeStyle = 9 };
+        p.selectedItem = 0;
+
+        SyntheticWorld.Set(140, FloorY - 1, TileID.Trees);
+        SyntheticWorld.Set(146, FloorY - 1, TileID.DemonAltar);
+        World3D.Reset();
+        MethodInfo aimed = typeof(TerrariumSystem).GetMethod("AimedStrategy", Any);
+        FieldInfo aimEye = typeof(TerrariumSystem).GetField("_aimEye", Any), aimDir = typeof(TerrariumSystem).GetField("_aimDir", Any);
+        PropertyInfo target = typeof(TerrariumSystem).GetProperty("CurrentTarget", Any);
+        void Look(Vector3 eye, Vector3 at, int expected, string what)
+        {
+            Vector3 dir = Vector3.Normalize(at - eye);
+            aimEye.SetValue(sys, eye);
+            aimDir.SetValue(sys, dir);
+            target.SetValue(null, Raycast3D.Cast(eye, dir, 7f, out Raycast3D.HitResult hit) ? hit : null);
+            object[] args = { p, 0, 0 };
+            int strategy = (int)aimed.Invoke(sys, args);
+            SmartTools3D.Select(p, (int)args[1], (int)args[2], strategy, keepTool: false);
+            Checks.Assert(p.selectedItem == expected, $"Shift on {what} holds slot {p.selectedItem}, expected {expected}");
+        }
+        Vector3 TreeSpot(int x, ushort type) => new(x + 0.5f, -FloorY + 0.5f, World3D.GetPropZ(x, FloorY - 1, type));
+        try
+        {
+            void OpenAround(Vector3 at)
+            {
+                for (int x = (int)at.X - 4; x <= (int)at.X + 4; x++)
+                for (int y = FloorY - 4; y < FloorY; y++)
+                for (int z = (int)at.Z - 1; z <= (int)at.Z + 1; z++)
+                    if (World3D.IsSolid(x, y, z))
+                        World3D.MineBlock(x, y, z);
+            }
+            Vector3 stand = new(125.5f, -FloorY + 2.5f, home + 0.5f);
+            Look(stand, stand - Vector3.UnitY, 3, "the ground");
+            Vector3 tree = TreeSpot(140, TileID.Trees);
+            OpenAround(tree);
+            Look(tree + new Vector3(-3f, 0f, 0f), tree, 4, "a tree");
+            Vector3 altar = TreeSpot(146, TileID.DemonAltar);
+            OpenAround(altar);
+            Look(altar + new Vector3(3f, 0f, 0f), altar, 5, "an altar");
+            Look(stand + Vector3.UnitY * 7f, stand + Vector3.UnitY * 7f + Vector3.UnitX, 20, "open air");
+            Checks.Assert(p.nonTorch == 0, "Shift forgot the item to go back to");
+            p.selectedItem = 3;
+            SmartTools3D.Select(p, 125, 140, SmartTools3D.FarLight, keepTool: true);
+            Checks.Assert(p.selectedItem == 3, "digging through a wall swapped the pickaxe for a torch");
+            p.controlTorch = false;
+            p.SmartSelectLookup();
+            Checks.Assert(p.selectedItem == 0 && p.HeldItem == sword, "letting go of Shift did not bring the item back");
+
+            // Quick torch with no plain torch in the bag.
+            Checks.Assert(SmartTools3D.FindTorch(p, wet: false) == ice, "the quick torch key ignores ice torches");
+            Checks.Assert(SmartTools3D.FindTorch(p, wet: true) == null, "an ice torch burns under water");
+            World3D.MineBlock(130, FloorY - 1, off);
+            Checks.Assert(Placing3D.Place(p, ice, 130, FloorY - 1, off) && ice.stack == 4, "ice torch not placed off the middle");
+            ContentSamples.ItemsByType.TryAdd(ItemID.IceTorch, ice);
+            Checks.Assert(SmartTools3D.TorchStyle(130, FloorY - 1, off) == 9, "an ice torch burns like a plain one");
+            Checks.Assert(Placing3D.Take(130, FloorY - 1, off, TileID.Torches).Item == ItemID.IceTorch, "an ice torch comes back as another");
+
+            // Smart Cursor: past a ledge, and torches apart.
+            for (int x = 200; x <= 220; x++)
+            for (int y = FloorY - 8; y <= FloorY + 6; y++)
+            for (int z = off - 10; z <= off + 10; z++)
+                World3D.MineBlock(x, y, z);
+            for (int x = 200; x <= 205; x++)
+                World3D.PlaceBlock(x, FloorY, off, TileID.Stone);
+            var body = new Player3D { Position = new Vector3(205.5f, -FloorY, off + 0.5f) };
+            Vector3 eye = body.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+            Vector3 ahead = Vector3.Normalize(new Vector3(206.9f, -FloorY - 0.5f, off + 0.5f) - eye);
+            Checks.Assert(!Raycast3D.Cast(eye, ahead, 7f, out _), "the ledge is in the way of this check");
+            Checks.Assert(SmartTools3D.FindBuildCell(eye, ahead, 7f, body, false, out var next) && next == new SmartTools3D.Point3(206, FloorY, off),
+                $"building past a ledge went to {next}");
+            Vector3 down = Vector3.Normalize(new Vector3(202.5f, -FloorY, off + 0.5f) - eye);
+            Checks.Assert(SmartTools3D.FindTorchCell(eye, down, 7f, out var lit) && lit == new SmartTools3D.Point3(202, FloorY - 1, off), $"first torch went to {lit}");
+            Checks.Assert(World3D.PlaceProp(lit.X, lit.Y, lit.Z, TileID.Torches), "first torch not placed");
+            Checks.Assert(!SmartTools3D.FindTorchCell(eye, down, 7f, out var second)
+                || Math.Max(Math.Abs(second.X - lit.X), Math.Max(Math.Abs(second.Y - lit.Y), Math.Abs(second.Z - lit.Z))) > SmartTools3D.TorchSpacing,
+                $"a second torch crowds the first at {second}");
+        }
+        finally
+        {
+            target.SetValue(null, null);
+            p.nonTorch = -1;
+            World3D.Reset();
+            Placing3D.Reset();
+        }
+    }
+
     // Item 5: Grass seeds and Staff/Axe of Regrowth convert only matching unactuated
     // target blocks (never open air or wrong base), on Home and off-Home layers;
     // Extractinator accepts silt, slush and desert fossil and drops vanilla loot.

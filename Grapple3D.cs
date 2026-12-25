@@ -599,8 +599,8 @@ public static partial class Grapple3D
     private static readonly (string Key, string Use)[] ModKeys =
     {
         ("W", "andar"), ("A", "andar"), ("S", "andar"), ("D", "andar"), ("Space", "pular"),
-        ("LeftShift", "correr"), ("RightShift", "correr"), ("LeftControl", "descer"), ("C", "descer"),
-        (TerrariumSystem.CameraKey().ToString(), "camera"), ("LeftAlt", "smart cursor"), ("Tab", "smart cursor"), ("F", "tocha rapida"),
+        ("C", "descer"),
+        (TerrariumSystem.CameraKey().ToString(), "camera"), ("F", "tocha rapida"),
         ("G", "voltar a camada do meio"), ("R", "montaria e carrinho"), ("X", "dash"),
         ("Up", "olhar"), ("Down", "olhar"), ("Left", "olhar"), ("Right", "olhar"),
         ("Mouse1", "atacar e minerar"), ("Mouse2", "usar e colocar blocos"),

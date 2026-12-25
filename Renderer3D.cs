@@ -2052,7 +2052,8 @@ namespace Terrarium3D
                 if (oz == World3D.HomeOf(tx, ty) && t.HasTile && t.TileType == propType)
                     continue;
                 int modelFx = Chest3D.TryGetPlaced(tx, ty, oz, out var placedChest) ? placedChest.Style * 36 : 0;
-                if (EmitModelAt(chunk, models, propType, modelFx, 0, tx, ty, oz + 0.5f, 0))
+                int modelFy = propType == TileID.Torches ? 22 * SmartTools3D.TorchStyle(tx, ty, oz) : 0;
+                if (EmitModelAt(chunk, models, propType, modelFx, modelFy, tx, ty, oz + 0.5f, 0))
                     continue;
                 if (!TryGetTileTextureCached(propType, out Texture2D overrideTex))
                     continue;
@@ -2669,6 +2670,14 @@ namespace Terrarium3D
                     Part(0, 0.64f, 0, 0.22f, 0.13f, 0.22f, bark);
                     if (fx < 66)
                     {
+                        if (fy >= 22)
+                        {
+                            // Ice, cursed, demon, gem and biome torches burn in their own colour.
+                            TorchID.TorchColor(fy / 22, out float r, out float g, out float b);
+                            Vector3 flame = new Vector3(r, g, b) / Math.Max(1f, Math.Max(r, Math.Max(g, b)));
+                            orange = new Color(flame);
+                            yellow = Color.Lerp(orange, Color.White, 0.6f);
+                        }
                         Glow(0, 0.77f, 0, 0.27f, 0.2f, 0.27f, orange);
                         Glow(0, 0.92f, 0, 0.16f, 0.2f, 0.16f, yellow);
                     }

@@ -24,6 +24,9 @@ public static class Placing3D
 
     public static void Reset() => PlacedItems.Clear();
 
+    // The item a player placed at this cell off the vanilla layer, 0 if none.
+    internal static int PlacedItem(int tx, int ty, int z) => PlacedItems.GetValueOrDefault((tx, ty, z));
+
     public static bool Place(Player player, Item item, int tx, int ty, int z)
     {
         int type = item.createTile;
@@ -31,6 +34,8 @@ public static class Placing3D
             return false;
         if (IsGrassSeedTile(type))
             return TryPlantSeed(player, item, tx, ty, z, type);
+        if (SmartTools3D.DrownsAt(item, tx, ty, z))
+            return false;
         // Wands (living wood, leaves) place their material instead of themselves.
         Item paid = item;
         if (item.tileWand > 0)

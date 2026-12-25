@@ -3098,6 +3098,26 @@ public static class World3D
     // Collects world positions of torch/campfire overrides within `range`
     // tiles (in the tx/ty plane) of the centre, and refreshes their vanilla
     // 2D light so caves brighten even when the prop sits on an outer Z layer.
+    // Every torch around a tile, on the vanilla layer and off it.
+    internal static void CollectTorches(int centerTx, int centerTy, int range, List<SmartTools3D.Point3> torches)
+    {
+        torches.Clear();
+        foreach (long key in LightProps)
+        {
+            int tx = (int)(key / TxStride), ty = (int)(key % TxStride / TyStride), z = (int)(key % TxStride % TyStride);
+            if (Math.Abs(tx - centerTx) <= range && Math.Abs(ty - centerTy) <= range
+                && TryGetOverride(tx, ty, z, out ushort type) && TileID.Sets.Torch[type])
+                torches.Add(new(tx, ty, z));
+        }
+        for (int tx = Math.Max(0, centerTx - range); tx <= Math.Min(Main.maxTilesX - 1, centerTx + range); tx++)
+        for (int ty = Math.Max(0, centerTy - range); ty <= Math.Min(Main.maxTilesY - 1, centerTy + range); ty++)
+        {
+            Tile tile = Main.tile[tx, ty];
+            if (tile.HasTile && TileID.Sets.Torch[tile.TileType])
+                torches.Add(new(tx, ty, HomeOf(tx, ty)));
+        }
+    }
+
     public static void CollectNearbyLightProps(int centerTx, int centerTy, int range, List<Vector3> outPositions)
     {
         if (outPositions == null)
@@ -3115,7 +3135,11 @@ public static class World3D
             outPositions.Add(new Vector3(tx + 0.5f, -(ty + 0.5f), z + 0.5f));
             try
             {
-                Lighting.AddLight(tx, ty, 0.95f, 0.78f, 0.52f);
+                float r = 0.95f, g = 0.78f, b = 0.52f;
+                int style = TryGetOverride(tx, ty, z, out ushort type) && type == TileID.Torches ? SmartTools3D.TorchStyle(tx, ty, z) : 0;
+                if (style > 0)
+                    TorchID.TorchColor(style, out r, out g, out b);
+                Lighting.AddLight(tx, ty, r, g, b);
             }
             catch
             {

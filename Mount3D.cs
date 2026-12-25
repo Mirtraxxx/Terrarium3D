@@ -65,8 +65,8 @@ public static partial class Mount3D
     }
 
     public static string Hint => IsDrill
-        ? "Escavadora | [R] Sair  [Espaco/Ctrl] Subir/Descer  [Esq] Blocos  [Dir] Paredes"
-        : Main.LocalPlayer.mount.CanHover() ? "Montaria | [R] Sair  [Espaco/Ctrl] Subir/Descer"
+        ? "Escavadora | [R] Sair  [Espaco/C] Subir/Descer  [Esq] Blocos  [Dir] Paredes"
+        : Main.LocalPlayer.mount.CanHover() ? "Montaria | [R] Sair  [Espaco/C] Subir/Descer"
         : "Montaria | [R] Sair  [Espaco] Pular";
 
     private static bool IsCart(Mount m) => m.Cart

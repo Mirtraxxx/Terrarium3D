@@ -63,7 +63,8 @@ namespace Terrarium3D
         private bool _poundRelease = true;
         private int _wallHitTx = -1, _wallHitTy = -1;
         private float _wallDamage;
-        private float _smartCooldown;
+        private bool _smartShown;
+        private Vector3 _aimEye, _aimDir;
 
         private bool _hooksActive;
         private bool _announcedBossDead;
@@ -122,6 +123,11 @@ namespace Terrarium3D
                 };
             }
             _hooksActive = true;
+            On_Player.SmartSelectLookup += (orig, self) =>
+            {
+                if (!ShouldSkipVanillaTiles() || self.whoAmI != Main.myPlayer || !TrySmartSelect(self))
+                    orig(self);
+            };
             // Suppress vanilla 2D item use in 3D mode: PostUpdateEverything
             // fires Melee3D / RangedMagic3D / LastPrism / mining from the
             // player's actual 3D position, so a vanilla ItemCheck would
@@ -201,7 +207,7 @@ namespace Terrarium3D
             _poundRelease = true;
             _wallHitTx = _wallHitTy = -1;
             _wallDamage = 0f;
-            _smartCooldown = 0f;
+            _smartShown = SandboxHooks.SmartCursorActive;
             SandboxHooks.HasMiningTarget = false;
             SandboxHooks.LastPrismActive = false;
             WeaponVfx3D.Reset();
@@ -244,7 +250,7 @@ namespace Terrarium3D
             _poundRelease = true;
             _wallHitTx = _wallHitTy = -1;
             _wallDamage = 0f;
-            _smartCooldown = 0f;
+            _smartShown = SandboxHooks.SmartCursorActive;
             SandboxHooks.HasMiningTarget = false;
             SandboxHooks.LastPrismActive = false;
             WeaponVfx3D.Reset();
@@ -431,9 +437,9 @@ namespace Terrarium3D
             => new(Array.FindAll(keys.GetPressedKeys(),
                 k => k is Keys.W or Keys.A or Keys.S or Keys.D or Keys.Space));
 
-        // K is Cheat Sheet's ToggleCheatSheetHotbar keybind; J is free.
+        // K is Cheat Sheet's ToggleCheatSheetHotbar keybind and J is vanilla's Quick Mana; L is free.
         internal static Keys CameraKey()
-            => ModLoader.TryGetMod("CheatSheet", out _) ? Keys.J : Keys.K;
+            => ModLoader.TryGetMod("CheatSheet", out _) ? Keys.L : Keys.K;
 
         public override void PostUpdateEverything()
         {
@@ -584,13 +590,14 @@ namespace Terrarium3D
             float forwardInput = (keyboard.IsKeyDown(Keys.W) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.S) ? 1f : 0f);
             float rightInput = (keyboard.IsKeyDown(Keys.D) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.A) ? 1f : 0f);
             bool jump = keyboard.IsKeyDown(Keys.Space);
-            bool sprint = keyboard.IsKeyDown(Keys.LeftShift) || keyboard.IsKeyDown(Keys.RightShift);
-            bool dropThrough = keyboard.IsKeyDown(Keys.LeftControl) || keyboard.IsKeyDown(Keys.C);
+            // Like the 2D game there is no run key: Shift is vanilla's Auto Select and Ctrl its Smart Cursor.
+            const bool sprint = true;
+            bool dropThrough = keyboard.IsKeyDown(Keys.C);
 
-            // [K] / [J] Cycle FirstPerson -> ThirdPersonBehind -> Diorama25D -> FirstPerson.
+            // [K] / [L] Cycle FirstPerson -> ThirdPersonBehind -> Diorama25D -> FirstPerson.
             // Cheat Sheet's CheatSheetPlayer.ProcessTriggers toggles its hotbar
             // on its ToggleCheatSheetHotbar keybind, which is also K, so with
-            // Cheat Sheet loaded every K press would flip both. Camera uses J
+            // Cheat Sheet loaded every K press would flip both. Camera uses L
             // then, keeping K for the hotbar; without Cheat Sheet, K stays.
             if (keyboard.IsKeyDown(CameraKey()) && _dioramaCooldown <= 0f)
             {
@@ -611,27 +618,20 @@ namespace Terrarium3D
                     _ => "Modo 1a Pessoa ativo!",
                 }, 150, 210, 255);
             }
-            // [Alt] / [Tab] Smart Cursor 3D toggle (0.3s cooldown).
-            if ((keyboard.IsKeyDown(Keys.LeftAlt) || keyboard.IsKeyDown(Keys.Tab)) && _smartCooldown <= 0f)
+            // Vanilla's own key toggles the Smart Cursor; its cursor icon is not drawn here, so say it.
+            if (_smartShown != SandboxHooks.SmartCursorActive)
             {
-                _smartCooldown = 0.3f;
-                SandboxHooks.SmartCursorActive = !SandboxHooks.SmartCursorActive;
-                Main.NewText(SandboxHooks.SmartCursorActive ? "Smart Cursor 3D ON" : "Smart Cursor 3D OFF", 140, 255, 160);
+                _smartShown = SandboxHooks.SmartCursorActive;
+                if (Main.cSmartCursorModeIsToggleAndNotHold)
+                    Main.NewText(_smartShown ? "Smart Cursor 3D ON" : "Smart Cursor 3D OFF", 140, 255, 160);
             }
 
             // [F] Quick-torch: place a real torch at the targeted spot.
             if (keyboard.IsKeyDown(Keys.F) && _torchCooldown <= 0f)
             {
-                Item torch = null;
-                for (int i = 0; i < local.inventory.Length; i++)
-                {
-                    Item item = local.inventory[i];
-                    if (item != null && !item.IsAir && item.type == ItemID.Torch && item.stack > 0)
-                    {
-                        torch = item;
-                        break;
-                    }
-                }
+                bool wet = CurrentTarget is { } spot && World3D.InBounds(spot.PlaceTx, spot.PlaceTy, spot.PlaceZ)
+                    && spot.PlaceZ == World3D.Home(spot.PlaceTx, spot.PlaceTy) && Main.tile[spot.PlaceTx, spot.PlaceTy].LiquidAmount > 0;
+                Item torch = SmartTools3D.FindTorch(local, wet);
 
                 if (torch != null && CurrentTarget.HasValue)
                 {
@@ -645,7 +645,8 @@ namespace Terrarium3D
                 }
                 else if (torch == null)
                 {
-                    Main.NewText("Sem tochas no inventario!", 255, 190, 120);
+                    Main.NewText(wet && SmartTools3D.FindTorch(local, wet: false) != null
+                        ? "Essa tocha apaga na agua!" : "Sem tochas no inventario!", 255, 190, 120);
                     _torchCooldown = 0.25f;
                 }
             }
@@ -800,6 +801,7 @@ namespace Terrarium3D
             if (!DioramaMode && !Mount3D.IsDrill)
                 reach = ToolReach(local, local.HeldItem, reach, placing: local.HeldItem?.createTile >= TileID.Dirt);
             CurrentTarget = Raycast3D.Cast(eye, dir, reach, out Raycast3D.HitResult hit) ? hit : null;
+            (_aimEye, _aimDir) = (eye, dir);
             if (SandboxHooks.SmartCursorActive && !DioramaMode && local.HeldItem != null && local.HeldItem.pick > 0)
                 ApplySmartCursor(local, eye);
             RangedMagic3D.UpdateChanneling(dt, local, Player, eye, dir, mouse.LeftButton == ButtonState.Pressed && !Mount3D.BlocksItems);
@@ -815,7 +817,6 @@ namespace Terrarium3D
             }
 
             _mineCooldown -= dt;
-            _smartCooldown -= dt;
             if (mouse.LeftButton != ButtonState.Pressed)
             {
                 _poundRelease = true;
@@ -973,13 +974,12 @@ namespace Terrarium3D
                 _placeCooldown = 0.25f;
                 _rightPress.Interacted();
             }
-            else if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && _rightPress.CanPlace && CurrentTarget.HasValue)
+            else if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && _rightPress.CanPlace)
             {
-                Raycast3D.HitResult h = CurrentTarget.Value;
                 if (local.HeldItem != null && local.HeldItem.createTile >= TileID.Dirt
-                    && Player.CanPlaceAt(h.PlaceTx, h.PlaceTy, h.PlaceZ))
+                    && TryFindPlaceCell(local, eye, dir, out SmartTools3D.Point3 cell))
                 {
-                    if (Placing3D.Place(local, local.HeldItem, h.PlaceTx, h.PlaceTy, h.PlaceZ))
+                    if (Placing3D.Place(local, local.HeldItem, cell.X, cell.Y, cell.Z))
                     {
                         PlayerBillboard3D.Use(local.HeldItem, dir, 0.18f);
                         _placeCooldown = 0.18f;
@@ -997,12 +997,10 @@ namespace Terrarium3D
             Item held = Main.LocalPlayer?.HeldItem;
             if (held == null || held.IsAir)
                 return false;
-            return held.type == ItemID.Torch
-                || held.type == ItemID.Glowstick
-                || held.type == ItemID.StickyGlowstick
+            return SmartTools3D.IsTorch(held)
+                || ItemID.Sets.Glowsticks[held.type]
                 || held.type == ItemID.Campfire
-                || held.type == ItemID.Flare
-                || held.createTile == TileID.Torches;
+                || held.type == ItemID.Flare;
         }
 
         public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
@@ -1260,7 +1258,7 @@ namespace Terrarium3D
                     ? (fx >= 0f ? "Leste (->)" : "Oeste (<-)")
                     : (fz < 0f ? "Vidro Frente" : "Vidro Fundo");
             Renderer3D.GetBiomeColors(out _, out _, out string biomeName);
-            string camKey = CameraKey() == Keys.J ? "J" : "K";
+            string camKey = CameraKey().ToString();
             string status = DioramaMode
                 ? $"3D | {cameraLabel} | Z {Player.CurrentLayer}/{World3D.Depth} | {biomeName} | [V] 2D  [{camKey}] Camera"
                 : $"3D | {cameraLabel} | Z {Player.CurrentLayer}/{World3D.Depth} | {dirLabel} | {biomeName} | [V] 2D  [{camKey}] Camera";
@@ -1282,9 +1280,9 @@ namespace Terrarium3D
                 string hint = Minecart3D.IsRiding
                     ? "Carrinho | [R] Sair  [Espaco] Pular"
                     : Mount3D.IsRiding ? Mount3D.Hint
-                    : "[Esq] Minerar/Atacar  [Dir] Colocar  [Ctrl/C] Descer plat.  [G] Meio  [F] Tocha";
+                    : "[Esq] Minerar/Atacar  [Dir] Colocar  [C] Descer plat.  [G] Meio  [F] Tocha";
                 if (SandboxHooks.SmartCursorActive && !Minecart3D.IsRiding && !Mount3D.IsRiding)
-                    hint += "  [Alt] Smart";
+                    hint += "  [Ctrl] Smart";
                 // Right-aligned at the bottom-right, above the status line:
                 // the bottom-left (x=12, y=screenHeight-60..140) is where
                 // Terraria's Main.NewText chat messages stack.
@@ -2006,6 +2004,57 @@ namespace Terrarium3D
                 World3D.MineOverrideProp(h.Tx, h.Ty, h.Z);
         }
 
+        // Vanilla's Auto Select, asking the 3D crosshair what is being looked at. False: vanilla handles it,
+        // which is also how letting go brings the old item back.
+        private bool TrySmartSelect(Player local)
+        {
+            if (!local.controlTorch || local.selectedItem == 58 || local.itemAnimation != 0 || IsUiOpen(local))
+                return false;
+            int strategy = AimedStrategy(local, out int tx, out int ty);
+            if (!World3D.InBounds(tx, ty, 0))
+                return false;
+            SmartTools3D.Select(local, tx, ty, strategy, keepTool: local.controlUseItem);
+            return true;
+        }
+
+        private int AimedStrategy(Player local, out int tx, out int ty)
+        {
+            float reach = CurrentTarget?.Distance ?? 6.5f;
+            tx = CurrentTarget?.Tx ?? (int)MathF.Floor(_aimEye.X);
+            ty = CurrentTarget?.Ty ?? (int)MathF.Floor(-_aimEye.Y);
+            int strategy = CurrentTarget.HasValue ? SmartTools3D.Pickaxe : local.wet ? SmartTools3D.WetLight : SmartTools3D.FarLight;
+            if (Placing3D.TryFindExtractinator(_aimEye, _aimDir, reach, out int exX, out int exY, out _, out _))
+                (tx, ty, strategy) = (exX, exY, SmartTools3D.Extractinator);
+            else if (TryFindSpecialPropHit(_aimEye, _aimDir, TileID.DemonAltar, reach, out _)
+                || TryFindSpecialPropHit(_aimEye, _aimDir, TileID.ShadowOrbs, reach, out _))
+                strategy = SmartTools3D.Hammer;
+            else if (TryFindSpecialPropHit(_aimEye, _aimDir, TileID.Heart, reach, out _))
+                strategy = SmartTools3D.Pickaxe;
+            else if (TryFindTree(_aimEye, _aimDir, MathF.Min(reach, 6.5f), 0.97f, out int treeX, out int treeY, out _))
+                (tx, ty, strategy) = (treeX, treeY, SmartTools3D.Axe);
+            return strategy;
+        }
+
+        // Where the held block goes: against the block under the crosshair, or where the Smart Cursor puts it.
+        private bool TryFindPlaceCell(Player local, Vector3 eye, Vector3 dir, out SmartTools3D.Point3 cell)
+        {
+            Item held = local.HeldItem;
+            float reach = ToolReach(local, held, 7f, placing: true);
+            if (SandboxHooks.SmartCursorActive && !DioramaMode && SmartTools3D.IsTorch(held))
+                return SmartTools3D.FindTorchCell(eye, dir, reach, out cell);
+            if (CurrentTarget is { } h)
+            {
+                cell = new(h.PlaceTx, h.PlaceTy, h.PlaceZ);
+                return Player.CanPlaceAt(cell.X, cell.Y, cell.Z);
+            }
+            cell = default;
+            if (!SandboxHooks.SmartCursorActive || DioramaMode)
+                return false;
+            bool platform = TileID.Sets.Platforms[held.createTile];
+            return (platform || Main.tileSolid[held.createTile] && !Main.tileSolidTop[held.createTile] && !Main.tileFrameImportant[held.createTile])
+                && SmartTools3D.FindBuildCell(eye, dir, reach, Player, platform, out cell);
+        }
+
         // Smart Cursor 3D: pick the next solid block to dig based on pitch.
         private void ApplySmartCursor(Player local, Vector3 eye)
         {
@@ -2059,20 +2108,14 @@ namespace Terrarium3D
             }
         }
 
-        // Chop a real Terraria tree/cactus where it is drawn when an axe is held
-        // and a tree sits inside the look cone within reach.
-        private bool TryChopTree(Vector3 eye, Vector3 dir)
+        // The nearest tree or cactus tile within the cone around the crosshair (cone: cosine of its half angle).
+        private static bool TryFindTree(Vector3 eye, Vector3 dir, float reach, float cone, out int bestTx, out int bestTy, out float bestDist)
         {
-            Player local = Main.LocalPlayer;
-            Item held = local?.HeldItem;
-            int axePower = held != null && held.axe > 0 ? held.axe : 30;
-            float reach = ToolReach(local, held, 6.5f);
             int range = Math.Max(7, (int)MathF.Ceiling(reach) + 1);
             int baseTx = (int)MathF.Floor(eye.X);
             int baseTy = (int)MathF.Floor(-eye.Y);
-            int bestTx = 0;
-            int bestTy = 0;
-            float bestDist = reach;
+            bestTx = bestTy = 0;
+            bestDist = reach;
             bool found = false;
             for (int tx = baseTx - range; tx <= baseTx + range; tx++)
             {
@@ -2091,7 +2134,7 @@ namespace Terrarium3D
                     float dist = to.Length();
                     if (dist > reach || dist < 0.001f)
                         continue;
-                    if (Vector3.Dot(to / dist, dir) <= 0.88f)
+                    if (Vector3.Dot(to / dist, dir) <= cone)
                         continue;
                     if (!found || dist < bestDist)
                     {
@@ -2102,7 +2145,17 @@ namespace Terrarium3D
                     }
                 }
             }
-            if (!found)
+            return found;
+        }
+
+        // Chop a real Terraria tree/cactus where it is drawn when an axe is held
+        // and a tree sits inside the look cone within reach.
+        private bool TryChopTree(Vector3 eye, Vector3 dir)
+        {
+            Player local = Main.LocalPlayer;
+            Item held = local?.HeldItem;
+            int axePower = held != null && held.axe > 0 ? held.axe : 30;
+            if (!TryFindTree(eye, dir, ToolReach(local, held, 6.5f), 0.88f, out int bestTx, out int bestTy, out _))
                 return false;
             ushort treeType = Main.tile[bestTx, bestTy].TileType;
             _mineCooldown = ToolCooldown(local, held, usePickSpeed: false);

@@ -154,8 +154,8 @@ Configs: {
 		}
 
 		AllowSprint: {
-			Label: Allow Sprint
-			Tooltip: ""
+			Label: Always run
+			Tooltip: Off, you walk.
 		}
 
 		BackgroundMode: {

@@ -32,6 +32,7 @@ install: `-p:tML=<folder>\`.
 | mesh-torches | a torch off the middle layer lights the blocks around it whether the mesh was built with the player beside it or far away |
 | mesh-backdrop | the cave background picture is only ever on the glass, never inside a cave |
 | biome-bg | new defaults (TerracedBiomeRidges + ReliefRock), spatial biome blending, CaveLight3D fog tint-only (preserving old Today black fog), ReliefRock staying dark in unlit caves, responding to ambient & 3D torch light, and sculpting strictly outside [0, Depth] |
+| biome-bg-ocean | ocean background stays Ocean past world-edge filler tiles, anchors flat at sea level instead of sloping seabed, keeps the horizon low instead of tall blue mountains, extends a flat sea sheet to the horizon, and fades smoothly into neighbouring Forest layers without a hard vertical edge |
 | mesh-faces | every open block face near the crimson chasm is meshed exactly once at every depth (no holes in cave walls) |
 | mesh-bomb | a crater shows in the same frame, rebuilds only chunks around it, and ends equal to a fresh build |
 | mesh-stations | a crafting station off HomeZ is drawn over its whole footprint with the frames vanilla gives it; one without a record stays 1x1 |

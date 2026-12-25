@@ -539,6 +539,120 @@ public static class RendererChecks
         }
     }
 
+    // Ocean horizon must continue as Ocean past dry world-edge filler tiles, anchor flat at sea
+    // level instead of the sloping seabed, stay low at the horizon rather than rising into the sky
+    // like blue mountains, and blend smoothly into neighbouring Forest across all surface layers.
+    public static void BiomeBackgroundOcean()
+    {
+        Fresh();
+        Main.worldID = 991155;
+        Main.maxTilesX = 1200;
+        Main.maxTilesY = 400;
+        Main.worldSurface = 220;
+        Main.rockLayer = 300;
+        Main.tile = Headless.NewTilemap(1201, 401);
+        const int seaY = 160;
+        for (int x = 1; x < 1199; x++)
+        {
+            int gy;
+            if (x == 1)
+            {
+                // World-edge dry clay pillar next to ocean water, just like Terraria worldgen.
+                for (int y = 158; y < 340; y++)
+                {
+                    Tile t = Main.tile[x, y];
+                    t.HasTile = true;
+                    t.TileType = TileID.ClayBlock;
+                }
+                continue;
+            }
+            if (x < 160)
+            {
+                // Sloping sandy ocean seabed from y=250 up to beach at y=158.
+                gy = (int)Math.Round(250 - (x - 2) * 92.0 / 158.0);
+                for (int y = seaY; y < gy; y++)
+                {
+                    Tile t = Main.tile[x, y];
+                    t.LiquidType = LiquidID.Water;
+                    t.LiquidAmount = 255;
+                }
+                for (int y = gy; y < 340; y++)
+                {
+                    Tile t = Main.tile[x, y];
+                    t.HasTile = true;
+                    t.TileType = TileID.Sand;
+                }
+            }
+            else if (x < 200)
+            {
+                gy = 158;
+                for (int y = gy; y < 340; y++)
+                {
+                    Tile t = Main.tile[x, y];
+                    t.HasTile = true;
+                    t.TileType = TileID.Sand;
+                }
+            }
+            else
+            {
+                gy = 160;
+                for (int y = gy; y < 340; y++)
+                {
+                    Tile t = Main.tile[x, y];
+                    t.HasTile = true;
+                    t.TileType = y == gy ? TileID.Grass : TileID.Dirt;
+                }
+            }
+        }
+        World3D.Reset();
+
+        int depth = World3D.Depth;
+        var bg = new BiomeBackground3D();
+        static (int Width, int Height) Size(int id) => id == 28 ? (1024, 600) : (1024, 435);
+
+        bg.UpdateSurface(200, depth);
+
+        // 1. Out-of-bounds west edge and sloping seabed stay Ocean anchored flat near sea level.
+        var beyond = bg.SampleSurface(-40f);
+        var edge = bg.SampleSurface(0f);
+        var deepSea = bg.SampleSurface(80f);
+        Checks.Assert(beyond.Primary == BiomeBackground3D.BiomeKind.Ocean && beyond.SecondaryWeight < 0.05f,
+            $"beyond west edge should stay Ocean, got {beyond.Primary}/{beyond.Secondary} ({beyond.SecondaryWeight:F2})");
+        Checks.Assert(edge.Primary == BiomeBackground3D.BiomeKind.Ocean && edge.SecondaryWeight < 0.05f,
+            $"world-edge column next to ocean should stay Ocean, got {edge.Primary}/{edge.Secondary} ({edge.SecondaryWeight:F2})");
+        Checks.Assert(MathF.Abs(deepSea.GroundY - seaY) < 4f,
+            $"ocean ground anchor followed sloping seabed ({deepSea.GroundY:F1}) instead of sea level ({seaY})");
+        Checks.Assert(MathF.Abs(beyond.GroundY - seaY) < 4f,
+            $"beyond-edge ocean anchor drifted to {beyond.GroundY:F1} instead of sea level ({seaY})");
+
+        // 2. Layer 0 Ocean backdrop stays low at the sea horizon instead of towering into the sky.
+        Color tint = Color.White, haze = new(185, 224, 252);
+        var spec0 = BiomeBackground3D.SurfaceLayerSpec(0);
+        bg.BuildSurfaceLayer(200f, depth, 0, spec0.ZOut, spec0.XSpan, spec0.Height, spec0.SinkBase, spec0.RidgeLift, tint, haze, true, Size);
+        var oceanVerts = bg.LastBiomeBatch(BiomeBackground3D.BiomeKind.Ocean).ToArray();
+        Checks.Assert(oceanVerts.Length > 0, "Ocean layer 0 emitted no vertices");
+        float maxOceanY = oceanVerts.Max(v => v.Position.Y);
+        float seaWorldY = -seaY;
+        Checks.Assert(maxOceanY <= seaWorldY + 40f,
+            $"Ocean backdrop towers {maxOceanY - seaWorldY:F1} tiles above sea level (maxY={maxOceanY:F1}, sea={seaWorldY:F1})");
+
+        // 3. Mid layer (where Ocean has no mountain art) fades Forest smoothly over the beach border.
+        var spec1 = BiomeBackground3D.SurfaceLayerSpec(1);
+        bg.BuildSurfaceLayer(200f, depth, 1, spec1.ZOut, spec1.XSpan, spec1.Height, spec1.SinkBase, spec1.RidgeLift, tint, haze, false, Size);
+        var forestMid = bg.LastBiomeBatch(BiomeBackground3D.BiomeKind.Forest).ToArray()
+            .Where(v => v.Position.Z < 0f && v.Position.Y > -seaY + 10f && v.Position.X >= 130f && v.Position.X <= 300f)
+            .GroupBy(v => v.Position.X).OrderBy(g => g.Key)
+            .Select(g => (X: g.Key, A: g.Average(v => v.Color.A / 255f))).ToList();
+        Checks.Assert(forestMid.Count >= 4 && forestMid.First().A < 0.3f && forestMid.Last().A > 0.7f,
+            $"Forest mid-layer ramp next to Ocean missing or abrupt (n={forestMid.Count}, first={forestMid.FirstOrDefault().A:F2}, last={forestMid.LastOrDefault().A:F2})");
+        for (int i = 1; i < forestMid.Count; i++)
+        {
+            float da = MathF.Abs(forestMid[i].A - forestMid[i - 1].A);
+            Checks.Assert(da < 0.32f,
+                $"Forest mid-layer cut near Ocean between x={forestMid[i - 1].X} ({forestMid[i - 1].A:F2}) and x={forestMid[i].X} ({forestMid[i].A:F2})");
+        }
+    }
+
     private static HashSet<Renderer3D.Chunk> Rebuilt(Renderer3D renderer, Dictionary<Renderer3D.Chunk, int> before)
         => renderer.Chunks.Where(c => before.TryGetValue(c, out int serial) && c.MeshSerial != serial).ToHashSet();
 

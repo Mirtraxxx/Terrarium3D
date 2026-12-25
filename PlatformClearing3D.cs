@@ -4,14 +4,15 @@ using Terraria;
 
 namespace Terrarium3D;
 
-// How solid a platform is drawn at a point. It clears where it hides an enemy from the camera, and where
-// the player is jumping up or dropping through it. Everything moves smoothly with place and time, so
+// How solid a platform is drawn at a point. It clears where it hides an enemy from the camera, where the
+// player is jumping up or dropping through it, and a little where they look down or up at it. Everything moves smoothly with place and time, so
 // nothing pops: the renderer asks for one value per corner of a platform and blends between them.
 internal sealed class PlatformClearing3D
 {
     private const int MaxWindows = 8;
     private const float Soft = 1.5f;          // blocks from clear to solid; wider than the corners are apart
-    private const float WindowAlpha = 0.18f, PassAlpha = 0.12f;
+    private const float WindowAlpha = 0.18f, PassAlpha = 0.12f, LookAlpha = 0.4f;
+    private const float LookSpread = 0.22f;   // how fast the looked-at spot widens with distance
     private const float BossRange = 90f, EnemyRange = 36f;
 
     private struct Window
@@ -25,19 +26,23 @@ internal sealed class PlatformClearing3D
     private readonly (int Npc, float Rank)[] _wanted = new (int, float)[MaxWindows];
     private readonly Window[] _windows = new Window[MaxWindows * 2]; // those fading out as well
     private int _count, _frame;
-    private float _rise, _drop;
-    private Vector3 _eye, _feet;
+    private float _rise, _drop, _look;
+    private Vector3 _eye, _feet, _forward;
 
-    public bool Any => _count > 0 || _rise > 0f || _drop > 0f;
+    public bool Any => _count > 0 || _rise > 0f || _drop > 0f || _look > 0f;
 
-    public void Update(Vector3 eye, Player3D player, float seconds)
+    // `forward`: where the camera looks. `building`: the floor being laid stays solid under the crosshair.
+    public void Update(Vector3 eye, Vector3 forward, Player3D player, bool building, float seconds)
     {
-        (_eye, _feet) = (eye, player.Position);
+        (_eye, _feet, _forward) = (eye, player.Position, forward);
         _frame++;
         static void Move(ref float value, bool on, float seconds, float up, float down)
             => value = on ? Math.Min(1f, value + seconds * up) : Math.Max(0f, value - seconds * down);
         Move(ref _rise, !player.OnGround && player.Velocity.Y > 1f, seconds, 10f, 5f);
         Move(ref _drop, player.DroppingThrough, seconds, 10f, 5f);
+        // Looking ahead while walking leaves the floor whole; from 15 to 35 degrees it comes in.
+        float steep = building ? 0f : Ease((MathF.Abs(forward.Y) - 0.26f) / 0.31f);
+        _look += Math.Clamp(steep - _look, -seconds * 6f, seconds * 6f);
 
         int wanted = 0;
         for (int i = 0; i < Main.maxNPCs; i++)
@@ -117,6 +122,16 @@ internal sealed class PlatformClearing3D
             alpha *= 1f - (1f - WindowAlpha) * inside;
         }
         alpha = Math.Max(alpha, WindowAlpha);
+        if (_look > 0f)
+        {
+            Vector3 to = at - _eye;
+            float along = Vector3.Dot(to, _forward);
+            if (along > 0f)
+            {
+                float outer = along * LookSpread + Soft, off = MathF.Sqrt(Math.Max(0f, to.LengthSquared() - along * along));
+                alpha = Math.Min(alpha, 1f - (1f - LookAlpha) * _look * Ease((outer - off) / Soft));
+            }
+        }
         if (_rise > 0f || _drop > 0f)
         {
             float dx = at.X - _feet.X, dz = at.Z - _feet.Z, high = at.Y - _feet.Y;

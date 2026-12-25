@@ -698,7 +698,7 @@ namespace Terrarium3D
                     gd.RasterizerState = RasterizerState.CullNone;
                     gd.SamplerStates[0] = SamplerState.PointClamp;
                     DrawLayers(gd, _propEffect, Layer.WallBack, Layer.TreeTop, diorama ? Layer.WallFront : null);
-                    ClearFloors(eye, player);
+                    ClearFloors(eye, diorama ? Vector3.Zero : forward, player);
                     DrawFloors(gd, solid: true);
                 }
 
@@ -2986,13 +2986,13 @@ namespace Terrarium3D
         }
 
         // Works out which platforms the player has to see through this frame.
-        private void ClearFloors(Vector3 eye, Player3D player)
+        private void ClearFloors(Vector3 eye, Vector3 forward, Player3D player)
         {
             long now = System.Diagnostics.Stopwatch.GetTimestamp();
             float seconds = _clearedAt == 0 ? 0f : (float)Math.Min(0.1, (now - _clearedAt) / (double)System.Diagnostics.Stopwatch.Frequency);
             _clearedAt = now;
             _floorFrame++;
-            Clearing.Update(eye, player, seconds);
+            Clearing.Update(eye, forward, player, SmartTools3D.IsPlatformItem(Main.LocalPlayer?.HeldItem), seconds);
             if (!Clearing.Any)
                 return;
             foreach (Chunk chunk in _visibleChunks)

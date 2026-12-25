@@ -1100,7 +1100,7 @@ public static class ToolChecks
             (boss.active, boss.boss, boss.lifeMax, boss.life, boss.width, boss.height) = (true, true, 2800, 2800, 96, 96);
             boss.Center = new Vector2((X + 12.5f) * 16f, bossY * 16f);
             var clearing = new PlatformClearing3D();
-            for (int i = 0; i < 30; i++) clearing.Update(body.Position + new Vector3(0f, Player3D.EyeHeight, 0f), body, 0.1f);
+            for (int i = 0; i < 30; i++) clearing.Update(body.Position + new Vector3(0f, Player3D.EyeHeight, 0f), Vector3.UnitX, body, false, 0.1f);
             return clearing;
         }
         float Floor(PlatformClearing3D clearing, float x, float up) => clearing.Alpha(new Vector3(X + 0.5f + x, -Y + up, z));
@@ -1125,7 +1125,7 @@ public static class ToolChecks
         void Tick(float vy, bool ground, bool down, int times)
         {
             (body.Velocity.Y, body.OnGround, body.DroppingThrough) = (vy, ground, down);
-            for (int i = 0; i < times; i++) pass.Update(body.Position + new Vector3(0f, Player3D.EyeHeight, 0f), body, 1f / 60f);
+            for (int i = 0; i < times; i++) pass.Update(body.Position + new Vector3(0f, Player3D.EyeHeight, 0f), Vector3.UnitX, body, false, 1f / 60f);
         }
         Tick(0f, true, false, 5);
         Checks.Assert(!pass.Any, "clears while standing still");
@@ -1137,6 +1137,21 @@ public static class ToolChecks
         Checks.Assert(!pass.Any, "stays clear after landing");
         Tick(-6f, false, true, 12);
         Checks.Assert(Floor(pass, 0f, -1f) < 0.2f && Floor(pass, 0f, -5f) == 1f, "drop clears the wrong floor");
+
+        // Standing on a floor: looking down at it shows what is below, looking ahead or laying it does not.
+        PlatformClearing3D Looking(float degrees, bool building)
+        {
+            (body.Velocity.Y, body.OnGround, body.DroppingThrough) = (0f, true, false);
+            (float sin, float cos) = MathF.SinCos(MathHelper.ToRadians(degrees));
+            var clearing = new PlatformClearing3D();
+            for (int i = 0; i < 30; i++)
+                clearing.Update(body.Position + new Vector3(0f, Player3D.EyeHeight, 0f), new Vector3(cos, -sin, 0f), body, building, 0.1f);
+            return clearing;
+        }
+        float ahead = Player3D.EyeHeight / MathF.Tan(MathHelper.ToRadians(50f));
+        Checks.Assert(MathF.Abs(Floor(Looking(50f, false), ahead, 0f) - 0.4f) < 0.02f, "looking down at the floor does not show what is below");
+        Checks.Assert(Floor(Looking(50f, false), -2f, 0f) == 1f && Floor(Looking(50f, false), 9f, 0f) == 1f, "the floor beside the crosshair cleared");
+        Checks.Assert(!Looking(5f, false).Any && !Looking(50f, true).Any, "clears while looking ahead or laying platforms");
 
         int off = World3D.HomeZ + 3;
         Item stone = new();

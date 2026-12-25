@@ -18,6 +18,7 @@ public static class Checks
         ("match", Match),
         ("prop-spread", PropAndTerrainChecks.PropSpread),
         ("prop-multi", PropAndTerrainChecks.PropMulti),
+        ("prop-models", PropModelsChecks.Run),
         ("stalagmite", PropAndTerrainChecks.Stalagmite),
         ("jungle-water", PropAndTerrainChecks.JungleWater),
         ("living-buried", PropAndTerrainChecks.LivingBuried),

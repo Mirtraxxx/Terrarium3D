@@ -26,6 +26,7 @@ public static partial class Projectile3D
         public float Turn;      // px per update, the homing strength seen in X/Y
         public float HeadingX, HeadingZ; // Drifts(), Planar(), PlayerShot: the plane its AI runs in
         public Vector2 Seen;    // the newest of oldPos whose depth is in Trail
+        public int TrailCount;  // how many entries in Trail[slot, *] belong to this projectile
     }
 
     private const float AimCone = 0.707f;   // cos 45: beyond that the shot was not meant for the player
@@ -244,20 +245,68 @@ public static partial class Projectile3D
     internal static bool Was(Projectile p, int i, out Vector3 at)
     {
         at = default;
-        if (i >= p.oldPos.Length || i >= Trail.GetLength(1) || p.oldPos[i] == Vector2.Zero)
+        if (!Owns(p) || i < 0 || i >= p.oldPos.Length || i >= Trail.GetLength(1) || p.oldPos[i] == Vector2.Zero)
             return false;
-        at = new Vector3((p.oldPos[i].X + p.width / 2f) / 16f, -(p.oldPos[i].Y + p.height / 2f) / 16f, Trail[p.whoAmI, i]);
+        int idx = Math.Min(i, Math.Max(0, States[p.whoAmI].TrailCount - 1));
+        at = new Vector3((p.oldPos[i].X + p.width / 2f) / 16f, -(p.oldPos[i].Y + p.height / 2f) / 16f,
+            States[p.whoAmI].TrailCount > 0 ? Trail[p.whoAmI, idx] : GetZ(p));
         return true;
+    }
+
+    internal static bool TryGetOldDepth(Projectile p, int i, out float z)
+    {
+        z = GetZ(p);
+        if (!Owns(p) || i < 0) return false;
+        ref State s = ref States[p.whoAmI];
+        if (!s.Set || s.TrailCount <= 0) return false;
+        int idx = Math.Min(i, Math.Min(s.TrailCount - 1, Trail.GetLength(1) - 1));
+        z = Trail[p.whoAmI, idx];
+        return true;
+    }
+
+    internal static bool TryDepthAtOldPos(Projectile p, Vector2 worldPos, out float z)
+    {
+        z = GetZ(p);
+        if (!Owns(p) || p.oldPos == null) return false;
+        ref State s = ref States[p.whoAmI];
+        if (!s.Set || s.TrailCount <= 0) return false;
+        int max = Math.Min(Math.Min(p.oldPos.Length, s.TrailCount), Trail.GetLength(1));
+        for (int i = 0; i < max; i++)
+        {
+            Vector2 op = p.oldPos[i];
+            if (op == Vector2.Zero) continue;
+            if (Vector2.DistanceSquared(op, worldPos) <= 4f)
+            {
+                z = Trail[p.whoAmI, i];
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal static bool TryGetMoving(out Projectile p, out float z)
+    {
+        if (_moving >= 0 && _moving < Main.maxProjectiles && Main.projectile[_moving] is { active: true } proj && Owns(proj))
+        {
+            p = proj;
+            z = States[_moving].Set ? States[_moving].Z : GetZ(proj);
+            return true;
+        }
+        p = null;
+        z = 0f;
+        return false;
     }
 
     private static void Remember(Projectile p, ref State s)
     {
-        if (p.oldPos[0] == s.Seen)
+        if (p.oldPos == null || p.oldPos.Length == 0 || p.oldPos[0] == s.Seen)
             return;
         s.Seen = p.oldPos[0];
-        for (int i = Math.Min(p.oldPos.Length, Trail.GetLength(1)) - 1; i > 0; i--)
+        int cap = Math.Min(p.oldPos.Length, Trail.GetLength(1));
+        for (int i = cap - 1; i > 0; i--)
             Trail[p.whoAmI, i] = Trail[p.whoAmI, i - 1];
         Trail[p.whoAmI, 0] = s.Z;
+        if (s.TrailCount < cap) s.TrailCount++;
     }
 
     private static void Drift(On_Projectile.orig_VanillaAI orig, Projectile p, ref State s)
@@ -571,8 +620,7 @@ public static partial class Projectile3D
         if (!self.active)
             return;
         Follow(self, ref s);
-        if (Trails(self))
-            Remember(self, ref s);
+        Remember(self, ref s);
     }
 
     private static void OnVanillaAI(On_Projectile.orig_VanillaAI orig, Projectile self)
@@ -583,8 +631,7 @@ public static partial class Projectile3D
             return;
         }
         ref State s = ref States[_moving];
-        if (Trails(self))
-            Remember(self, ref s);
+        Remember(self, ref s);
         if (s.Npc && self.type == ProjectileID.MoonLeech)
         {
             Enemy3D.ReachOut(orig, self, ref s.Z, ref s.Vz);

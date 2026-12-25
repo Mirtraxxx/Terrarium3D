@@ -1,0 +1,1040 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
+using MonoMod.RuntimeDetour;
+using Terraria;
+using Terraria.DataStructures;
+using Terraria.GameContent;
+using Terraria.Graphics;
+using Terraria.Graphics.Shaders;
+using Terraria.ID;
+using Terraria.ModLoader;
+
+namespace Terrarium3D;
+
+// Captures vanilla Main.DrawProj_Inner sprite and VertexStrip draws and replays them as 3D geometry.
+public static class VanillaDraw3D
+{
+    public enum BlendKind : byte { Alpha, Additive, Multiply }
+
+    public struct CapturedSprite
+    {
+        public Texture2D Texture;
+        public Vector2 Position;     // 2D world px (screenPosition = 0 during capture)
+        public Rectangle Source;
+        public bool HasSource;
+        public Vector2 DestSize;     // >0 when drawn via destinationRectangle overload
+        public Color Color;
+        public float Rotation;
+        public Vector2 Origin;
+        public Vector2 Scale;
+        public SpriteEffects Effects;
+        public float LayerDepth;
+        public BlendKind Blend;
+    }
+
+    public struct CapturedStrip
+    {
+        public int Offset;           // index into _stripVerts
+        public int Count;
+        public BlendKind Blend;
+        public bool IsFinalFractal;
+        public int ProjType;
+    }
+
+    public struct StripVert
+    {
+        public Vector2 Position;     // 2D world px
+        public float Rotation;
+        public Color Color;
+        public float HalfWidth;      // px
+        public float Progress;
+        public int OldPosIndex;      // >=0 if matched to proj.oldPos[i], else -1
+    }
+
+    private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+
+    // Pooled capture buffers (zero steady-state GC)
+    private static readonly List<CapturedSprite> _sprites = new(128);
+    private static readonly List<CapturedStrip> _strips = new(8);
+    private static StripVert[] _stripVerts = new StripVert[1024];
+    private static int _stripVertCount;
+    private static readonly List<Vector2> _padPos = new(128);
+    private static readonly List<float> _padRot = new(128);
+
+    // Pooled GPU vertex buffer
+    private static VertexPositionColorTexture[] _verts = new VertexPositionColorTexture[4096];
+    private static BasicEffect _effect;
+    private static Texture2D _white;
+    private static Texture2D _ribbonTex;
+
+    // Capture state
+    private static bool _capturing;
+    private static bool _installed;
+    private static Projectile _captureProj;
+    private static Color _captureLight;
+    private static BlendKind _captureBlend;
+    private static bool _headlessActive;
+    private static readonly List<Hook> _hooks = new();
+    private static MethodInfo _drawProjInner;
+    private static Action<Main, Projectile> _drawProjInnerFn;
+    private static Main _headlessMain;
+
+    // Expose read-only access for tests
+    public static int LastSpriteCount => _sprites.Count;
+    public static int LastStripCount => _strips.Count;
+    public static IReadOnlyList<CapturedSprite> CapturedSprites => _sprites;
+    public static IReadOnlyList<CapturedStrip> CapturedStrips => _strips;
+    public static StripVert GetStripVert(int index) => _stripVerts[index];
+
+    private static BlendState _multiplyState;
+    private static BlendState MultiplyState => _multiplyState ??= new BlendState
+    {
+        ColorBlendFunction = BlendFunction.Add,
+        ColorSourceBlend = Blend.DestinationColor,
+        ColorDestinationBlend = Blend.Zero,
+        AlphaBlendFunction = BlendFunction.Add,
+        AlphaSourceBlend = Blend.DestinationAlpha,
+        AlphaDestinationBlend = Blend.Zero,
+    };
+
+    private static Texture2D GetWhite(GraphicsDevice gd)
+    {
+        if (_white == null || _white.IsDisposed || _white.GraphicsDevice != gd)
+        {
+            _white?.Dispose();
+            _white = new Texture2D(gd, 1, 1);
+            _white.SetData(new[] { Color.White });
+        }
+        return _white;
+    }
+
+    // Soft cross-section ribbon texture (matches FinalFractal's luminous trail profile)
+    private static Texture2D GetRibbonTex(GraphicsDevice gd)
+    {
+        if (_ribbonTex == null || _ribbonTex.IsDisposed || _ribbonTex.GraphicsDevice != gd)
+        {
+            _ribbonTex?.Dispose();
+            const int w = 64, h = 16;
+            var px = new Color[w * h];
+            for (int y = 0; y < h; y++)
+            {
+                float v = (y + 0.5f) / h * 2f - 1f; // -1..1 across ribbon width
+                float edge = MathF.Max(0f, 1f - MathF.Abs(v));
+                float across = edge * edge * (3f - 2f * edge);
+                float core = MathF.Pow(edge, 4f);
+                for (int x = 0; x < w; x++)
+                {
+                    float u = x / (float)(w - 1); // 0=head, 1=tail
+                    float along = MathF.Pow(MathF.Max(0f, 1f - u), 0.7f);
+                    float intensity = Math.Clamp(across * along * 0.9f + core * along * 0.4f, 0f, 1f);
+                    byte c = (byte)(255f * intensity);
+                    byte a = (byte)(255f * MathF.Min(1f, across * along * 0.85f));
+                    px[y * w + x] = new Color(c, c, c, a);
+                }
+            }
+            _ribbonTex = new Texture2D(gd, w, h);
+            _ribbonTex.SetData(px);
+        }
+        return _ribbonTex;
+    }
+
+    public static void Dispose()
+    {
+        _effect?.Dispose();
+        _effect = null;
+        _white?.Dispose();
+        _white = null;
+        _ribbonTex?.Dispose();
+        _ribbonTex = null;
+        _multiplyState?.Dispose();
+        _multiplyState = null;
+    }
+
+    // ---- Hooks ----
+
+    public static void InstallHooks()
+    {
+        if (_installed) return;
+        _installed = true;
+
+        _drawProjInner = typeof(Main).GetMethod("DrawProj_Inner", Any);
+        if (_drawProjInner != null)
+            _drawProjInnerFn = (Action<Main, Projectile>)Delegate.CreateDelegate(typeof(Action<Main, Projectile>), _drawProjInner);
+
+        // SpriteBatch Begin/End (only root 7-arg Begin is called by all other overloads)
+        var beginMethod = typeof(SpriteBatch).GetMethod("Begin", new[]
+        {
+            typeof(SpriteSortMode), typeof(BlendState), typeof(SamplerState),
+            typeof(DepthStencilState), typeof(RasterizerState), typeof(Effect), typeof(Matrix)
+        });
+        if (beginMethod != null)
+            _hooks.Add(new Hook(beginMethod, (Action<Action<SpriteBatch, SpriteSortMode, BlendState, SamplerState, DepthStencilState, RasterizerState, Effect, Matrix>, SpriteBatch, SpriteSortMode, BlendState, SamplerState, DepthStencilState, RasterizerState, Effect, Matrix>)
+                ((orig, self, mode, blend, sampler, depth, raster, effect, matrix) =>
+                {
+                    if (_capturing)
+                    {
+                        _captureBlend = ClassifyBlend(blend);
+                        return;
+                    }
+                    orig(self, mode, blend, sampler, depth, raster, effect, matrix);
+                })));
+
+        var endMethod = typeof(SpriteBatch).GetMethod("End", Type.EmptyTypes);
+        if (endMethod != null)
+            _hooks.Add(new Hook(endMethod, (Action<Action<SpriteBatch>, SpriteBatch>)
+                ((orig, self) =>
+                {
+                    if (_capturing) return;
+                    orig(self);
+                })));
+
+        // SpriteBatch.Draw — all 7 overloads
+        HookSpriteBatchDraw();
+
+        // Main.EntitySpriteDraw — all 3 overloads
+        var esdFloat = typeof(Main).GetMethod("EntitySpriteDraw", new[]
+        {
+            typeof(Texture2D), typeof(Vector2), typeof(Rectangle?), typeof(Color),
+            typeof(float), typeof(Vector2), typeof(float), typeof(SpriteEffects), typeof(float)
+        });
+        if (esdFloat != null)
+            _hooks.Add(new Hook(esdFloat, (Action<Action<Texture2D, Vector2, Rectangle?, Color, float, Vector2, float, SpriteEffects, float>, Texture2D, Vector2, Rectangle?, Color, float, Vector2, float, SpriteEffects, float>)
+                ((orig, tex, pos, src, col, rot, origin, scale, fx, layer) =>
+                {
+                    if (_capturing)
+                    {
+                        AddSprite(tex, pos, src, default, col, rot, origin, new Vector2(scale), fx, layer);
+                        return;
+                    }
+                    orig(tex, pos, src, col, rot, origin, scale, fx, layer);
+                })));
+
+        var esdVec = typeof(Main).GetMethod("EntitySpriteDraw", new[]
+        {
+            typeof(Texture2D), typeof(Vector2), typeof(Rectangle?), typeof(Color),
+            typeof(float), typeof(Vector2), typeof(Vector2), typeof(SpriteEffects), typeof(float)
+        });
+        if (esdVec != null)
+            _hooks.Add(new Hook(esdVec, (Action<Action<Texture2D, Vector2, Rectangle?, Color, float, Vector2, Vector2, SpriteEffects, float>, Texture2D, Vector2, Rectangle?, Color, float, Vector2, Vector2, SpriteEffects, float>)
+                ((orig, tex, pos, src, col, rot, origin, scale, fx, layer) =>
+                {
+                    if (_capturing)
+                    {
+                        AddSprite(tex, pos, src, default, col, rot, origin, scale, fx, layer);
+                        return;
+                    }
+                    orig(tex, pos, src, col, rot, origin, scale, fx, layer);
+                })));
+
+        var esdData = typeof(Main).GetMethod("EntitySpriteDraw", new[] { typeof(DrawData) });
+        if (esdData != null)
+            _hooks.Add(new Hook(esdData, (Action<Action<DrawData>, DrawData>)
+                ((orig, data) =>
+                {
+                    if (_capturing)
+                    {
+                        Vector2 destSize = data.useDestinationRectangle
+                            ? new Vector2(data.destinationRectangle.Width, data.destinationRectangle.Height) : default;
+                        Vector2 pos = data.useDestinationRectangle
+                            ? new Vector2(data.destinationRectangle.X, data.destinationRectangle.Y) : data.position;
+                        AddSprite(data.texture, pos, data.sourceRect, destSize, data.color, data.rotation, data.origin, data.scale, data.effect, 0f);
+                        return;
+                    }
+                    orig(data);
+                })));
+
+        // VertexStrip
+        var vsPrep = typeof(VertexStrip).GetMethod("PrepareStrip", Any);
+        if (vsPrep != null)
+            _hooks.Add(new Hook(vsPrep, new PrepareStripHook(OnPrepareStrip)));
+
+        var vsPad = typeof(VertexStrip).GetMethod("PrepareStripWithProceduralPadding", Any);
+        if (vsPad != null)
+            _hooks.Add(new Hook(vsPad, new PrepareStripPadHook(OnPrepareStripPad)));
+
+        var vsDraw = typeof(VertexStrip).GetMethod("DrawTrail", Any);
+        if (vsDraw != null)
+            _hooks.Add(new Hook(vsDraw, (Action<Action<VertexStrip>, VertexStrip>)
+                ((orig, self) =>
+                {
+                    if (_capturing) return;
+                    orig(self);
+                })));
+
+        // FinalFractalHelper.Draw fallback when GameShaders.Misc["FinalFractal"] or pixelShader is missing (headless/off-screen)
+        var ffDraw = typeof(FinalFractalHelper).GetMethod("Draw", new[] { typeof(Projectile) });
+        if (ffDraw != null)
+            _hooks.Add(new Hook(ffDraw, new FinalFractalDrawHook(OnFinalFractalDraw)));
+
+        // Prevent vanilla shader Apply() from touching GraphicsDevice during capture
+        var miscApply = typeof(MiscShaderData).GetMethod("Apply", new[] { typeof(DrawData?) });
+        if (miscApply != null)
+            _hooks.Add(new Hook(miscApply, (Action<Action<MiscShaderData, DrawData?>, MiscShaderData, DrawData?>)
+                ((orig, self, dd) => { if (_capturing) return; orig(self, dd); })));
+
+        var armorApply = typeof(ArmorShaderData).GetMethod("Apply", new[] { typeof(Entity), typeof(DrawData?) });
+        if (armorApply != null)
+            _hooks.Add(new Hook(armorApply, (Action<Action<ArmorShaderData, Entity, DrawData?>, ArmorShaderData, Entity, DrawData?>)
+                ((orig, self, e, dd) => { if (_capturing) return; orig(self, e, dd); })));
+
+        var passApply = typeof(EffectPass).GetMethod("Apply", Type.EmptyTypes);
+        if (passApply != null)
+            _hooks.Add(new Hook(passApply, (Action<Action<EffectPass>, EffectPass>)
+                ((orig, self) => { if (_capturing) return; orig(self); })));
+
+        // Return 3D voxel light while capturing
+        var lg2 = typeof(Lighting).GetMethod("GetColor", new[] { typeof(int), typeof(int) });
+        if (lg2 != null)
+            _hooks.Add(new Hook(lg2, (Func<Func<int, int, Color>, int, int, Color>)
+                ((orig, x, y) => _capturing ? _captureLight : orig(x, y))));
+
+        var lg3 = typeof(Lighting).GetMethod("GetColor", new[] { typeof(int), typeof(int), typeof(Color) });
+        if (lg3 != null)
+            _hooks.Add(new Hook(lg3, (Func<Func<int, int, Color, Color>, int, int, Color, Color>)
+                ((orig, x, y, originalColor) => _capturing ? MultiplyColor(_captureLight, originalColor) : orig(x, y, originalColor))));
+
+        var lgPt = typeof(Lighting).GetMethod("GetColor", new[] { typeof(Point) });
+        if (lgPt != null)
+            _hooks.Add(new Hook(lgPt, (Func<Func<Point, Color>, Point, Color>)
+                ((orig, pt) => _capturing ? _captureLight : orig(pt))));
+
+        // Skip LoadProjectile/LoadItem when running with our headless Main placeholder
+        var loadProj = typeof(Main).GetMethod("LoadProjectile", new[] { typeof(int) });
+        if (loadProj != null)
+            _hooks.Add(new Hook(loadProj, (Action<Action<Main, int>, Main, int>)
+                ((orig, self, id) => { if (_capturing && _headlessActive) return; orig(self, id); })));
+
+        var loadItem = typeof(Main).GetMethod("LoadItem", new[] { typeof(int) });
+        if (loadItem != null)
+            _hooks.Add(new Hook(loadItem, (Action<Action<Main, int>, Main, int>)
+                ((orig, self, id) => { if (_capturing && _headlessActive) return; orig(self, id); })));
+    }
+
+    private delegate void PrepareStripOrig(VertexStrip self, Vector2[] positions, float[] rotations,
+        VertexStrip.StripColorFunction colorFunction, VertexStrip.StripHalfWidthFunction widthFunction,
+        Vector2 offsetForAllPositions, int? expectedVertexPairsAmount, bool includeBacksides);
+    private delegate void PrepareStripHook(PrepareStripOrig orig, VertexStrip self, Vector2[] positions, float[] rotations,
+        VertexStrip.StripColorFunction colorFunction, VertexStrip.StripHalfWidthFunction widthFunction,
+        Vector2 offsetForAllPositions, int? expectedVertexPairsAmount, bool includeBacksides);
+
+    private delegate void PrepareStripPadOrig(VertexStrip self, Vector2[] positions, float[] rotations,
+        VertexStrip.StripColorFunction colorFunction, VertexStrip.StripHalfWidthFunction widthFunction,
+        Vector2 offsetForAllPositions, bool includeBacksides, bool tryStoppingOddBug);
+    private delegate void PrepareStripPadHook(PrepareStripPadOrig orig, VertexStrip self, Vector2[] positions, float[] rotations,
+        VertexStrip.StripColorFunction colorFunction, VertexStrip.StripHalfWidthFunction widthFunction,
+        Vector2 offsetForAllPositions, bool includeBacksides, bool tryStoppingOddBug);
+
+    private delegate void FinalFractalDrawOrig(ref FinalFractalHelper self, Projectile proj);
+    private delegate void FinalFractalDrawHook(FinalFractalDrawOrig orig, ref FinalFractalHelper self, Projectile proj);
+
+    private static void HookSpriteBatchDraw()
+    {
+        var sb = typeof(SpriteBatch);
+        var d1 = sb.GetMethod("Draw", new[] { typeof(Texture2D), typeof(Vector2), typeof(Color) });
+        if (d1 != null) _hooks.Add(new Hook(d1, (Action<Action<SpriteBatch, Texture2D, Vector2, Color>, SpriteBatch, Texture2D, Vector2, Color>)
+            ((orig, self, tex, pos, col) =>
+            {
+                if (_capturing) { AddSprite(tex, pos, null, default, col, 0f, Vector2.Zero, Vector2.One, SpriteEffects.None, 0f); return; }
+                orig(self, tex, pos, col);
+            })));
+
+        var d2 = sb.GetMethod("Draw", new[] { typeof(Texture2D), typeof(Vector2), typeof(Rectangle?), typeof(Color) });
+        if (d2 != null) _hooks.Add(new Hook(d2, (Action<Action<SpriteBatch, Texture2D, Vector2, Rectangle?, Color>, SpriteBatch, Texture2D, Vector2, Rectangle?, Color>)
+            ((orig, self, tex, pos, src, col) =>
+            {
+                if (_capturing) { AddSprite(tex, pos, src, default, col, 0f, Vector2.Zero, Vector2.One, SpriteEffects.None, 0f); return; }
+                orig(self, tex, pos, src, col);
+            })));
+
+        var d3 = sb.GetMethod("Draw", new[] { typeof(Texture2D), typeof(Vector2), typeof(Rectangle?), typeof(Color), typeof(float), typeof(Vector2), typeof(float), typeof(SpriteEffects), typeof(float) });
+        if (d3 != null) _hooks.Add(new Hook(d3, (Action<Action<SpriteBatch, Texture2D, Vector2, Rectangle?, Color, float, Vector2, float, SpriteEffects, float>, SpriteBatch, Texture2D, Vector2, Rectangle?, Color, float, Vector2, float, SpriteEffects, float>)
+            ((orig, self, tex, pos, src, col, rot, origin, scale, fx, layer) =>
+            {
+                if (_capturing) { AddSprite(tex, pos, src, default, col, rot, origin, new Vector2(scale), fx, layer); return; }
+                orig(self, tex, pos, src, col, rot, origin, scale, fx, layer);
+            })));
+
+        var d4 = sb.GetMethod("Draw", new[] { typeof(Texture2D), typeof(Vector2), typeof(Rectangle?), typeof(Color), typeof(float), typeof(Vector2), typeof(Vector2), typeof(SpriteEffects), typeof(float) });
+        if (d4 != null) _hooks.Add(new Hook(d4, (Action<Action<SpriteBatch, Texture2D, Vector2, Rectangle?, Color, float, Vector2, Vector2, SpriteEffects, float>, SpriteBatch, Texture2D, Vector2, Rectangle?, Color, float, Vector2, Vector2, SpriteEffects, float>)
+            ((orig, self, tex, pos, src, col, rot, origin, scale, fx, layer) =>
+            {
+                if (_capturing) { AddSprite(tex, pos, src, default, col, rot, origin, scale, fx, layer); return; }
+                orig(self, tex, pos, src, col, rot, origin, scale, fx, layer);
+            })));
+
+        var d5 = sb.GetMethod("Draw", new[] { typeof(Texture2D), typeof(Rectangle), typeof(Color) });
+        if (d5 != null) _hooks.Add(new Hook(d5, (Action<Action<SpriteBatch, Texture2D, Rectangle, Color>, SpriteBatch, Texture2D, Rectangle, Color>)
+            ((orig, self, tex, dst, col) =>
+            {
+                if (_capturing) { AddSprite(tex, new Vector2(dst.X, dst.Y), null, new Vector2(dst.Width, dst.Height), col, 0f, Vector2.Zero, Vector2.One, SpriteEffects.None, 0f); return; }
+                orig(self, tex, dst, col);
+            })));
+
+        var d6 = sb.GetMethod("Draw", new[] { typeof(Texture2D), typeof(Rectangle), typeof(Rectangle?), typeof(Color) });
+        if (d6 != null) _hooks.Add(new Hook(d6, (Action<Action<SpriteBatch, Texture2D, Rectangle, Rectangle?, Color>, SpriteBatch, Texture2D, Rectangle, Rectangle?, Color>)
+            ((orig, self, tex, dst, src, col) =>
+            {
+                if (_capturing) { AddSprite(tex, new Vector2(dst.X, dst.Y), src, new Vector2(dst.Width, dst.Height), col, 0f, Vector2.Zero, Vector2.One, SpriteEffects.None, 0f); return; }
+                orig(self, tex, dst, src, col);
+            })));
+
+        var d7 = sb.GetMethod("Draw", new[] { typeof(Texture2D), typeof(Rectangle), typeof(Rectangle?), typeof(Color), typeof(float), typeof(Vector2), typeof(SpriteEffects), typeof(float) });
+        if (d7 != null) _hooks.Add(new Hook(d7, (Action<Action<SpriteBatch, Texture2D, Rectangle, Rectangle?, Color, float, Vector2, SpriteEffects, float>, SpriteBatch, Texture2D, Rectangle, Rectangle?, Color, float, Vector2, SpriteEffects, float>)
+            ((orig, self, tex, dst, src, col, rot, origin, fx, layer) =>
+            {
+                if (_capturing) { AddSprite(tex, new Vector2(dst.X, dst.Y), src, new Vector2(dst.Width, dst.Height), col, rot, origin, Vector2.One, fx, layer); return; }
+                orig(self, tex, dst, src, col, rot, origin, fx, layer);
+            })));
+    }
+
+    private static BlendKind ClassifyBlend(BlendState blend)
+    {
+        if (blend == null) return BlendKind.Alpha;
+        if (blend == BlendState.Additive) return BlendKind.Additive;
+        if (blend.ColorSourceBlend == Blend.DestinationColor && blend.ColorDestinationBlend == Blend.Zero)
+            return BlendKind.Multiply;
+        return BlendKind.Alpha;
+    }
+
+    private static Color MultiplyColor(Color a, Color b)
+        => new(a.R * b.R / 255, a.G * b.G / 255, a.B * b.B / 255, a.A * b.A / 255);
+
+    private static void AddSprite(Texture2D tex, Vector2 pos, Rectangle? src, Vector2 destSize,
+        Color color, float rot, Vector2 origin, Vector2 scale, SpriteEffects fx, float layer)
+    {
+        if (tex == null || tex.IsDisposed) return;
+        if (color.PackedValue == 0) return;
+        _sprites.Add(new CapturedSprite
+        {
+            Texture = tex,
+            Position = pos,
+            Source = src ?? default,
+            HasSource = src.HasValue,
+            DestSize = destSize,
+            Color = color,
+            Rotation = rot,
+            Origin = origin,
+            Scale = scale,
+            Effects = fx,
+            LayerDepth = layer,
+            Blend = _captureBlend,
+        });
+    }
+
+    private static void EnsureStripVerts(int needed)
+    {
+        if (_stripVertCount + needed <= _stripVerts.Length) return;
+        int next = _stripVerts.Length * 2;
+        while (next < _stripVertCount + needed) next *= 2;
+        Array.Resize(ref _stripVerts, next);
+    }
+
+    private static void OnPrepareStrip(PrepareStripOrig orig, VertexStrip self, Vector2[] positions, float[] rotations,
+        VertexStrip.StripColorFunction colorFunction, VertexStrip.StripHalfWidthFunction widthFunction,
+        Vector2 offsetForAllPositions, int? expectedVertexPairsAmount, bool includeBacksides)
+    {
+        if (!_capturing)
+        {
+            orig(self, positions, rotations, colorFunction, widthFunction, offsetForAllPositions, expectedVertexPairsAmount, includeBacksides);
+            return;
+        }
+        int len = positions?.Length ?? 0;
+        if (len < 2 || colorFunction == null || widthFunction == null) return;
+        int count = 0;
+        for (int i = 0; i < len; i++)
+        {
+            if (positions[i] == Vector2.Zero) break;
+            count++;
+        }
+        if (count < 2) return;
+        int denom = Math.Max(1, (expectedVertexPairsAmount ?? count) - 1);
+        int start = _stripVertCount;
+        EnsureStripVerts(count);
+        for (int i = 0; i < count; i++)
+        {
+            float prog = (float)i / denom;
+            _stripVerts[_stripVertCount++] = new StripVert
+            {
+                Position = positions[i] + offsetForAllPositions,
+                Rotation = MathHelper.WrapAngle(rotations[i]),
+                Color = colorFunction(prog),
+                HalfWidth = widthFunction(prog),
+                Progress = prog,
+                OldPosIndex = ReferenceEquals(positions, _captureProj?.oldPos) ? i : -1,
+            };
+        }
+        _strips.Add(new CapturedStrip
+        {
+            Offset = start,
+            Count = count,
+            Blend = _captureBlend,
+            IsFinalFractal = _captureProj?.type == ProjectileID.FinalFractal,
+            ProjType = _captureProj?.type ?? 0,
+        });
+    }
+
+    private static void OnPrepareStripPad(PrepareStripPadOrig orig, VertexStrip self, Vector2[] positions, float[] rotations,
+        VertexStrip.StripColorFunction colorFunction, VertexStrip.StripHalfWidthFunction widthFunction,
+        Vector2 offsetForAllPositions, bool includeBacksides, bool tryStoppingOddBug)
+    {
+        if (!_capturing)
+        {
+            orig(self, positions, rotations, colorFunction, widthFunction, offsetForAllPositions, includeBacksides, tryStoppingOddBug);
+            return;
+        }
+        int len = positions?.Length ?? 0;
+        if (len < 2 || colorFunction == null || widthFunction == null) return;
+        _padPos.Clear();
+        _padRot.Clear();
+        bool isOldPos = ReferenceEquals(positions, _captureProj?.oldPos);
+        for (int i = 0; i < len && positions[i] != Vector2.Zero; i++)
+        {
+            Vector2 p0 = positions[i];
+            float r0 = MathHelper.WrapAngle(rotations[i]);
+            _padPos.Add(p0);
+            _padRot.Add(r0);
+            if (i + 1 >= len || positions[i + 1] == Vector2.Zero) continue;
+            Vector2 p1 = positions[i + 1];
+            float r1 = MathHelper.WrapAngle(rotations[i + 1]);
+            int steps = (int)(Math.Abs(MathHelper.WrapAngle(r1 - r0)) / (MathF.PI / 12f));
+            if (steps == 0) continue;
+            float dist = Vector2.Distance(p0, p1);
+            Vector2 c0 = p0 + r0.ToRotationVector2() * dist;
+            Vector2 c1 = p1 - r1.ToRotationVector2() * dist;
+            int total = steps + 2;
+            Vector2 prev = p0;
+            for (int k = 1; k < total; k++)
+            {
+                Vector2 mid = Vector2.CatmullRom(c0, p0, p1, c1, k / (float)total);
+                float rm = MathHelper.WrapAngle((prev - mid).ToRotation());
+                _padPos.Add(mid);
+                _padRot.Add(rm);
+                prev = mid;
+            }
+        }
+        int count = _padPos.Count;
+        if (count < 2) return;
+        int start = _stripVertCount;
+        EnsureStripVerts(count);
+        for (int i = 0; i < count; i++)
+        {
+            float prog = (float)i / (count - 1);
+            _stripVerts[_stripVertCount++] = new StripVert
+            {
+                Position = _padPos[i] + offsetForAllPositions,
+                Rotation = _padRot[i],
+                Color = colorFunction(prog),
+                HalfWidth = widthFunction(prog),
+                Progress = prog,
+                OldPosIndex = isOldPos ? -1 : -1, // resolved by position match below
+            };
+        }
+        _strips.Add(new CapturedStrip
+        {
+            Offset = start,
+            Count = count,
+            Blend = _captureBlend,
+            IsFinalFractal = _captureProj?.type == ProjectileID.FinalFractal,
+            ProjType = _captureProj?.type ?? 0,
+        });
+    }
+
+    private static readonly VertexStrip _fallbackStrip = new();
+
+    private static void OnFinalFractalDraw(FinalFractalDrawOrig orig, ref FinalFractalHelper self, Projectile proj)
+    {
+        if (!_capturing || (Main.pixelShader != null && GameShaders.Misc != null && GameShaders.Misc.ContainsKey("FinalFractal")))
+        {
+            orig(ref self, proj);
+            return;
+        }
+        // Headless / off-screen path: vanilla's Misc["FinalFractal"] shader isn't loaded,
+        // so still capture the exact VertexStrip geometry using vanilla's profile.
+        var profile = FinalFractalHelper.GetFinalFractalProfile((int)proj.ai[1]);
+        _fallbackStrip.PrepareStrip(proj.oldPos, proj.oldRot, profile.colorMethod, profile.widthMethod,
+            -Main.screenPosition + proj.Size / 2f, proj.oldPos.Length, includeBacksides: true);
+        _fallbackStrip.DrawTrail();
+    }
+
+    // ---- Capture ----
+
+    public static bool Capture(Projectile proj, Color light)
+        => CaptureWith(proj, light, RunVanillaDrawProj);
+
+    public static bool CaptureWith(Projectile proj, Color light, Action<Projectile> draw)
+    {
+        if (proj == null || !proj.active || draw == null) return false;
+        if (!_installed) InstallHooks();
+
+        _sprites.Clear();
+        _strips.Clear();
+        _stripVertCount = 0;
+
+        bool prevCapturing = _capturing;
+        Projectile prevProj = _captureProj;
+        Color prevLight = _captureLight;
+        BlendKind prevBlend = _captureBlend;
+        Vector2 savedScreen = Main.screenPosition;
+        bool savedMenu = Main.gameMenu;
+        Entity savedEntity = Main.CurrentDrawnEntity;
+        int savedShader = Main.CurrentDrawnEntityShader;
+
+        _capturing = true;
+        _captureProj = proj;
+        _captureLight = light;
+        _captureBlend = BlendKind.Alpha;
+        Main.screenPosition = Vector2.Zero;
+        Main.CurrentDrawnEntity = proj;
+        Main.CurrentDrawnEntityShader = 0;
+
+        try
+        {
+            draw(proj);
+        }
+        finally
+        {
+            Main.screenPosition = savedScreen;
+            Main.gameMenu = savedMenu;
+            Main.CurrentDrawnEntity = savedEntity;
+            Main.CurrentDrawnEntityShader = savedShader;
+            _capturing = prevCapturing;
+            _captureProj = prevProj;
+            _captureLight = prevLight;
+            _captureBlend = prevBlend;
+        }
+
+        return _sprites.Count > 0 || _strips.Count > 0;
+    }
+
+    private static void RunVanillaDrawProj(Projectile proj)
+    {
+        if (_drawProjInnerFn == null) return;
+        if (proj.owner < 0 || proj.owner >= Main.player.Length || Main.player[proj.owner] == null) return;
+        Main savedMain = Main.instance;
+        bool prevHeadless = _headlessActive;
+        if (savedMain == null)
+        {
+            _headlessActive = true;
+            Main.instance = _headlessMain ??= (Main)RuntimeHelpers.GetUninitializedObject(typeof(Main));
+        }
+        try
+        {
+            _drawProjInnerFn(Main.instance, proj);
+        }
+        finally
+        {
+            if (savedMain == null)
+            {
+                Main.instance = null;
+                _headlessActive = prevHeadless;
+            }
+        }
+    }
+
+    // ---- 3D Replay ----
+
+    private static Vector3 ResolveWorldPos(Projectile proj, Vector2 worldPx, int oldPosIdx, out float z)
+    {
+        float pz = Projectile3D.GetZ(proj);
+        Vector2 pc = proj.Center;
+        if (oldPosIdx >= 0 && Projectile3D.TryGetOldDepth(proj, oldPosIdx, out float oz))
+        {
+            z = oz;
+            return new Vector3(worldPx.X / 16f, -worldPx.Y / 16f, z);
+        }
+
+        // Exact match to projectile center
+        if (Vector2.DistanceSquared(worldPx, pc) <= 1.5f)
+        {
+            z = pz;
+            return new Vector3(worldPx.X / 16f, -worldPx.Y / 16f, z);
+        }
+
+        // Match against proj.oldPos (handles Zenith ghosts, Betsy trail, Razorblade, Star Wrath, etc.)
+        if (proj.oldPos != null && proj.oldPos.Length > 0)
+        {
+            Vector2 halfSize = proj.Size * 0.5f;
+            int bestIdx = -1;
+            float bestDistSq = 9f; // within 3 px
+            for (int i = 0; i < proj.oldPos.Length; i++)
+            {
+                Vector2 op = proj.oldPos[i];
+                if (op == Vector2.Zero) continue;
+                float dSq = Vector2.DistanceSquared(op + halfSize, worldPx);
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx >= 0 && Projectile3D.TryGetOldDepth(proj, bestIdx, out oz))
+            {
+                z = oz;
+                return new Vector3(worldPx.X / 16f, -worldPx.Y / 16f, z);
+            }
+
+            // Interpolate along oldPos polyline for Meowmere / GolfBall / procedural-padded strips
+            float nearestSegSq = 36f; // within 6 px of segment
+            float interpZ = pz;
+            bool foundSeg = false;
+            for (int i = 0; i + 1 < proj.oldPos.Length; i++)
+            {
+                Vector2 a = proj.oldPos[i];
+                Vector2 b = proj.oldPos[i + 1];
+                if (a == Vector2.Zero || b == Vector2.Zero) continue;
+                a += halfSize;
+                b += halfSize;
+                Vector2 ab = b - a;
+                float abSq = ab.LengthSquared();
+                if (abSq < 0.01f) continue;
+                float t = Math.Clamp(Vector2.Dot(worldPx - a, ab) / abSq, 0f, 1f);
+                float dSq = Vector2.DistanceSquared(worldPx, a + ab * t);
+                if (dSq < nearestSegSq)
+                {
+                    nearestSegSq = dSq;
+                    Projectile3D.TryGetOldDepth(proj, i, out float za);
+                    Projectile3D.TryGetOldDepth(proj, i + 1, out float zb);
+                    interpZ = MathHelper.Lerp(za, zb, t);
+                    foundSeg = true;
+                }
+            }
+            if (foundSeg)
+            {
+                z = interpZ;
+                return new Vector3(worldPx.X / 16f, -worldPx.Y / 16f, z);
+            }
+        }
+
+        // Player-anchored attachments (yoyo strings, flail chains, whips)
+        if (proj.owner >= 0 && proj.owner < Main.player.Length && Main.player[proj.owner] is { } owner
+            && (proj.aiStyle is ProjAIStyleID.Yoyo or ProjAIStyleID.Flail or ProjAIStyleID.Whip || ProjectileID.Sets.IsAWhip[proj.type]))
+        {
+            Vector2 mc = owner.MountedCenter;
+            Vector2 span = pc - mc;
+            float spanSq = span.LengthSquared();
+            if (spanSq > 1f)
+            {
+                float t = Math.Clamp(Vector2.Dot(worldPx - mc, span) / spanSq, 0f, 1.5f);
+                float playerZ = TerrariumSystem.Player.Position.Z;
+                z = MathHelper.Lerp(playerZ, pz, Math.Clamp(t, 0f, 1f));
+                return new Vector3(worldPx.X / 16f, -worldPx.Y / 16f, z);
+            }
+        }
+
+        // Velocity-aligned afterimages (Nightglow 932, Terraprisma 946) offset behind the projectile along -heading
+        float vz = Projectile3D.GetVz(proj);
+        if (MathF.Abs(vz) > 0.05f)
+        {
+            Vector2 off = worldPx - pc;
+            Vector2 vel2 = proj.velocity;
+            float speed2 = vel2.Length();
+            if (speed2 > 0.1f && off.LengthSquared() > 4f)
+            {
+                float along = Vector2.Dot(off, vel2 / speed2);
+                float speed3 = MathF.Sqrt(speed2 * speed2 + vz * vz);
+                if (MathF.Abs(along) > 1f && speed3 > 0.1f)
+                {
+                    float scale = MathF.Abs(along) / speed3;
+                    float sign = MathF.Sign(along);
+                    Vector3 v3 = new(vel2.X, -vel2.Y, vz);
+                    Vector3 p3 = new Vector3(pc.X / 16f, -pc.Y / 16f, pz) + v3 * (sign * scale / 16f);
+                    z = p3.Z;
+                    return p3;
+                }
+            }
+        }
+
+        z = pz;
+        return new Vector3(worldPx.X / 16f, -worldPx.Y / 16f, z);
+    }
+
+    private static void EnsureVerts(int needed)
+    {
+        if (needed <= _verts.Length) return;
+        int next = _verts.Length * 2;
+        while (next < needed) next *= 2;
+        Array.Resize(ref _verts, next);
+    }
+
+    private static bool NearEyeFade(Vector3 eye, Vector3 pos, out float fade)
+    {
+        float distSq = Vector3.DistanceSquared(eye, pos);
+        if (distSq < 0.7f * 0.7f) { fade = 0f; return false; }
+        if (distSq < 2.4f * 2.4f)
+        {
+            float d = MathF.Sqrt(distSq);
+            fade = MathHelper.SmoothStep(0f, 1f, (d - 0.7f) / 1.7f);
+            return true;
+        }
+        fade = 1f;
+        return true;
+    }
+
+    private static Color ScaleColor(Color c, float factor)
+    {
+        if (factor >= 0.999f) return c;
+        return new Color((byte)(c.R * factor), (byte)(c.G * factor), (byte)(c.B * factor), (byte)(c.A * factor));
+    }
+
+    private static void SetBlend(GraphicsDevice gd, BlendKind kind)
+    {
+        gd.BlendState = kind switch
+        {
+            BlendKind.Additive => BlendState.Additive,
+            BlendKind.Multiply => MultiplyState,
+            _ => BlendState.AlphaBlend,
+        };
+    }
+
+    private static void FlushBatch(GraphicsDevice gd, Texture2D tex, BlendKind blend, int vertCount)
+    {
+        if (vertCount == 0) return;
+        SetBlend(gd, blend);
+        _effect.Texture = tex;
+        var passes = _effect.CurrentTechnique.Passes;
+        for (int i = 0; i < passes.Count; i++)
+        {
+            passes[i].Apply();
+            gd.DrawUserPrimitives(PrimitiveType.TriangleList, _verts, 0, vertCount / 3);
+        }
+    }
+
+    public static bool DrawProjectile(GraphicsDevice gd, Matrix view, Matrix projection, Projectile proj,
+        Vector3 eye, Vector3 camRight, Vector3 camUp, Color light,
+        bool fogEnabled, float fogStart, float fogEnd, Vector3 fogColor)
+    {
+        if (!Capture(proj, light)) return false;
+
+        var prevBlend = gd.BlendState;
+        var prevDepth = gd.DepthStencilState;
+        var prevRaster = gd.RasterizerState;
+        var prevSampler = gd.SamplerStates[0];
+        var prevTex = gd.Textures[0];
+
+        try
+        {
+            if (_effect == null || _effect.IsDisposed || _effect.GraphicsDevice != gd)
+            {
+                _effect?.Dispose();
+                _effect = new BasicEffect(gd) { VertexColorEnabled = true, TextureEnabled = true, World = Matrix.Identity };
+            }
+            _effect.View = view;
+            _effect.Projection = projection;
+            _effect.FogEnabled = fogEnabled;
+            _effect.FogStart = fogStart;
+            _effect.FogEnd = fogEnd;
+            _effect.FogColor = fogColor;
+
+            gd.DepthStencilState = DepthStencilState.DepthRead;
+            gd.RasterizerState = RasterizerState.CullNone;
+
+            // Draw captured VertexStrip ribbons first (under blades/orbs)
+            DrawStrips(gd, proj, eye, camRight);
+
+            // Draw captured sprites in exact vanilla order
+            gd.SamplerStates[0] = SamplerState.PointClamp;
+            DrawSprites(gd, proj, eye, camRight, camUp);
+        }
+        finally
+        {
+            gd.BlendState = prevBlend;
+            gd.DepthStencilState = prevDepth;
+            gd.RasterizerState = prevRaster;
+            gd.SamplerStates[0] = prevSampler;
+            gd.Textures[0] = prevTex;
+        }
+        return true;
+    }
+
+    private static void DrawStrips(GraphicsDevice gd, Projectile proj, Vector3 eye, Vector3 camRight)
+    {
+        if (_strips.Count == 0) return;
+        gd.SamplerStates[0] = SamplerState.LinearClamp;
+        for (int s = 0; s < _strips.Count; s++)
+        {
+            var strip = _strips[s];
+            if (strip.Count < 2) continue;
+            Texture2D tex = strip.IsFinalFractal ? GetRibbonTex(gd) : GetWhite(gd);
+            EnsureVerts((strip.Count - 1) * 6);
+
+            Vector3 prevP = default, prevSide = default;
+            Color prevCol = default;
+            float prevU = 0f;
+            bool hasPrev = false;
+            int vc = 0;
+
+            for (int i = 0; i < strip.Count; i++)
+            {
+                ref readonly StripVert v = ref _stripVerts[strip.Offset + i];
+                Vector3 p = ResolveWorldPos(proj, v.Position, v.OldPosIndex, out _);
+
+                Vector3 tangent;
+                if (i + 1 < strip.Count)
+                {
+                    ref readonly StripVert nextV = ref _stripVerts[strip.Offset + i + 1];
+                    tangent = ResolveWorldPos(proj, nextV.Position, nextV.OldPosIndex, out _) - p;
+                }
+                else if (hasPrev)
+                {
+                    tangent = p - prevP;
+                }
+                else
+                {
+                    tangent = camRight;
+                }
+
+                // Billboard width toward camera so ribbons never vanish edge-on from first-person eye
+                Vector3 toEye = eye - p;
+                Vector3 sideDir = Vector3.Cross(tangent, toEye);
+                if (sideDir.LengthSquared() < 1e-6f) sideDir = camRight;
+                else sideDir = Vector3.Normalize(sideDir);
+                if (hasPrev && Vector3.Dot(sideDir, prevSide) < 0f)
+                    sideDir = -sideDir;
+
+                float hw = v.HalfWidth / 16f;
+                Vector3 side = sideDir * hw;
+                Color col = v.Color;
+                if (NearEyeFade(eye, p, out float fade))
+                    col = ScaleColor(col, fade);
+                else
+                    col = Color.Transparent;
+
+                if (hasPrev && Vector3.DistanceSquared(p, prevP) > 1e-5f)
+                {
+                    var v0 = new VertexPositionColorTexture(prevP - prevSide, prevCol, new Vector2(prevU, 0f));
+                    var v1 = new VertexPositionColorTexture(prevP + prevSide, prevCol, new Vector2(prevU, 1f));
+                    var v2 = new VertexPositionColorTexture(p + side, col, new Vector2(v.Progress, 1f));
+                    var v3 = new VertexPositionColorTexture(p - side, col, new Vector2(v.Progress, 0f));
+                    _verts[vc++] = v0;
+                    _verts[vc++] = v1;
+                    _verts[vc++] = v2;
+                    _verts[vc++] = v0;
+                    _verts[vc++] = v2;
+                    _verts[vc++] = v3;
+                }
+                prevP = p;
+                prevSide = side;
+                prevCol = col;
+                prevU = v.Progress;
+                hasPrev = true;
+            }
+            FlushBatch(gd, tex, strip.Blend, vc);
+        }
+    }
+
+    private static void DrawSprites(GraphicsDevice gd, Projectile proj, Vector3 eye, Vector3 camRight, Vector3 camUp)
+    {
+        if (_sprites.Count == 0) return;
+
+        // Compute camera-plane rotation delta once for free-flying projectiles moving in depth
+        float angleDelta = 0f;
+        bool flipTravel = false;
+        Vector2 vel = proj.velocity;
+        float vz = Projectile3D.GetVz(proj);
+        bool isZenith = proj.type == ProjectileID.FinalFractal;
+        bool isMinionLike = proj.minion || Main.projPet[proj.type];
+        if (!isZenith && !isMinionLike && (MathF.Abs(vz) > 0.05f) && (vel != Vector2.Zero || vz != 0f))
+        {
+            float across = vel.X * camRight.X + vz * camRight.Z;
+            if (across * across + vel.Y * vel.Y >= 0.04f * (vel.LengthSquared() + vz * vz))
+            {
+                angleDelta = MathF.Atan2(vel.Y, across) - MathF.Atan2(vel.Y, vel.X);
+            }
+        }
+        else if (isMinionLike && MathF.Abs(vz) > 0.05f)
+        {
+            float across = vel.X * camRight.X + vz * camRight.Z;
+            flipTravel = across * vel.X < 0f;
+        }
+
+        // Batch consecutive sprites sharing the same Texture + BlendKind
+        Texture2D batchTex = null;
+        BlendKind batchBlend = BlendKind.Alpha;
+        int vc = 0;
+
+        for (int i = 0; i < _sprites.Count; i++)
+        {
+            CapturedSprite sp = _sprites[i];
+            if (sp.Texture == null || sp.Texture.IsDisposed) continue;
+
+            if (vc > 0 && (sp.Texture != batchTex || sp.Blend != batchBlend))
+            {
+                FlushBatch(gd, batchTex, batchBlend, vc);
+                vc = 0;
+            }
+            batchTex = sp.Texture;
+            batchBlend = sp.Blend;
+
+            Vector3 anchor = ResolveWorldPos(proj, sp.Position, -1, out _);
+            if (!NearEyeFade(eye, anchor, out float fade)) continue;
+
+            int tw = sp.Texture.Width, th = sp.Texture.Height;
+            Rectangle src = sp.HasSource ? sp.Source : new Rectangle(0, 0, tw, th);
+            if (src.Width <= 0 || src.Height <= 0) continue;
+
+            float drawW = sp.DestSize.X > 0f ? sp.DestSize.X : src.Width * sp.Scale.X;
+            float drawH = sp.DestSize.Y > 0f ? sp.DestSize.Y : src.Height * sp.Scale.Y;
+            if (MathF.Abs(drawW) < 0.01f || MathF.Abs(drawH) < 0.01f) continue;
+
+            float u0 = src.Left / (float)tw;
+            float u1 = src.Right / (float)tw;
+            float v0 = src.Top / (float)th;
+            float v1 = src.Bottom / (float)th;
+
+            SpriteEffects fx = sp.Effects;
+            if (flipTravel) fx ^= SpriteEffects.FlipHorizontally;
+            bool flipH = (fx & SpriteEffects.FlipHorizontally) != 0;
+            bool flipV = (fx & SpriteEffects.FlipVertically) != 0;
+            if (flipH) (u0, u1) = (u1, u0);
+            if (flipV) (v0, v1) = (v1, v0);
+
+            // Origin in local quad px relative to top-left corner
+            float ox = sp.Origin.X * (drawW / src.Width);
+            float oy = sp.Origin.Y * (drawH / src.Height);
+            if (flipH) ox = drawW - ox;
+            if (flipV) oy = drawH - oy;
+
+            float xMin = -ox / 16f;
+            float xMax = (drawW - ox) / 16f;
+            float yTop = oy / 16f;         // +camUp in 3D corresponds to -Y in 2D
+            float yBot = (oy - drawH) / 16f;
+
+            // Clockwise 2D rotation around anchor: (+x right, +y down) -> (+camRight, -camUp)
+            float angle = sp.Rotation + (isZenith ? 0f : angleDelta);
+            (float sin, float cos) = MathF.SinCos(angle);
+            Vector3 ax = camRight * cos - camUp * sin;
+            Vector3 ay = camRight * sin + camUp * cos;
+
+            Vector3 tl = anchor + ax * xMin + ay * yTop;
+            Vector3 tr = anchor + ax * xMax + ay * yTop;
+            Vector3 br = anchor + ax * xMax + ay * yBot;
+            Vector3 bl = anchor + ax * xMin + ay * yBot;
+
+            Color c = ScaleColor(sp.Color, fade);
+            EnsureVerts(vc + 6);
+            var q0 = new VertexPositionColorTexture(tl, c, new Vector2(u0, v0));
+            var q1 = new VertexPositionColorTexture(tr, c, new Vector2(u1, v0));
+            var q2 = new VertexPositionColorTexture(br, c, new Vector2(u1, v1));
+            var q3 = new VertexPositionColorTexture(bl, c, new Vector2(u0, v1));
+            _verts[vc++] = q0;
+            _verts[vc++] = q1;
+            _verts[vc++] = q2;
+            _verts[vc++] = q0;
+            _verts[vc++] = q2;
+            _verts[vc++] = q3;
+        }
+
+        if (vc > 0)
+            FlushBatch(gd, batchTex, batchBlend, vc);
+    }
+}
+
+public class VanillaDraw3DSystem : ModSystem
+{
+    public override void Load() => VanillaDraw3D.InstallHooks();
+    public override void Unload() => VanillaDraw3D.Dispose();
+}

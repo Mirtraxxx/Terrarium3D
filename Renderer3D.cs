@@ -694,8 +694,11 @@ namespace Terrarium3D
                 // Live dropped items as bobbing 3D billboards.
                 DrawItems(gd, player, forward);
 
-                // Live projectiles as 3D cutout billboards.
+                // Live projectiles (captured from vanilla DrawProj + fallbacks).
                 DrawProjectiles(gd, player, forward);
+                Dust3D.Draw(gd, _effect.View, _effect.Projection, player,
+                    (tx, ty, tz) => SpriteLight(tx, ty, tz, PropFloor),
+                    ViewRadiusX, _effect.FogEnabled, _effect.FogStart, _effect.FogEnd, _effect.FogColor);
 
                 // The sprite or first-person overlay owns the held weapon. Keep world effects.
                 Melee3D.DrawWorldEffects(gd, _effect.View, _effect.Projection, Main.LocalPlayer, player, drawCharacterWeapon: false);
@@ -4647,7 +4650,15 @@ namespace Terrarium3D
 
             float px = player.Position.X;
             float py = player.Position.Y;
+            float pzPlayer = player.Position.Z;
+            Matrix cam = Matrix.Invert(_effect.View);
+            Vector3 eye = cam.Translation;
+            Vector3 camRight = cam.Right;
+            Vector3 camUp = cam.Up;
             Vector3 right = BillboardRight(forward);
+
+            // Also ensure hooks are active if called off-screen (e.g. vfx-tool)
+            VanillaDraw3D.InstallHooks();
 
             for (int i = 0; i < Main.maxProjectiles; i++)
             {
@@ -4659,15 +4670,21 @@ namespace Terrarium3D
 
                 float ix = proj.Center.X / 16f;
                 float iy = -proj.Center.Y / 16f;
+                float pz = Projectile3D.GetZ(proj);
 
                 float dx = ix - px;
                 float dy = iy - py;
-                if (dx * dx + dy * dy > (float)ViewRadiusX * ViewRadiusX)
+                float dz = pz - pzPlayer;
+                if (dx * dx + dy * dy + dz * dz > (float)ViewRadiusX * ViewRadiusX)
                     continue;
 
-                float pz = Projectile3D.GetZ(proj);
                 if (Enemy3D.DrawDeerclopsShot(gd, _propEffect, proj, right, SpriteLight((int)ix, (int)-iy, pz, PropFloor))
                     || Enemy3D.DrawBossShot(gd, _propEffect, proj, right, SpriteLight((int)ix, (int)-iy, pz, MathF.Max(PropFloor, 0.6f))))
+                    continue;
+
+                Color shade = SpriteLight((int)ix, (int)-iy, pz, PropFloor);
+                if (VanillaDraw3D.DrawProjectile(gd, _effect.View, _effect.Projection, proj, eye, camRight, camUp, shade,
+                    _effect.FogEnabled, _effect.FogStart, _effect.FogEnd, _effect.FogColor))
                     continue;
 
                 if (proj.alpha >= 255 && proj.GetAlpha(Color.White).PackedValue == 0)
@@ -4685,7 +4702,7 @@ namespace Terrarium3D
                 int count = proj.type < Main.projFrames.Length ? Main.projFrames[proj.type] : 1;
                 Rectangle frame = StripFrame(tex, count, proj.frame);
                 float scale = 1.2f / Math.Max(frame.Width, frame.Height);
-                Color shade = SpriteLight((int)ix, (int)-iy, pz, PropFloor);
+                Color shadeFallback = shade;
                 Projectile3D.GetSpritePose(proj, right, out float angle, out bool flip);
                 (float sin, float cos) = MathF.SinCos(angle);
                 Vector3 across = (right * cos - Vector3.Up * sin) * (frame.Width * scale * 0.5f);
@@ -4693,10 +4710,10 @@ namespace Terrarium3D
                 Vector3 center = new(ix, iy, pz);
                 UVRect uv = FrameUv(tex, frame);
                 float left = flip ? uv.U1 : uv.U0, rightU = flip ? uv.U0 : uv.U1;
-                _sprite[0] = _sprite[3] = new(center - across - up, shade, new Vector2(left, uv.V1));
-                _sprite[1] = new(center + across - up, shade, new Vector2(rightU, uv.V1));
-                _sprite[2] = _sprite[4] = new(center + across + up, shade, new Vector2(rightU, uv.V0));
-                _sprite[5] = new(center - across + up, shade, new Vector2(left, uv.V0));
+                _sprite[0] = _sprite[3] = new(center - across - up, shadeFallback, new Vector2(left, uv.V1));
+                _sprite[1] = new(center + across - up, shadeFallback, new Vector2(rightU, uv.V1));
+                _sprite[2] = _sprite[4] = new(center + across + up, shadeFallback, new Vector2(rightU, uv.V0));
+                _sprite[5] = new(center - across + up, shadeFallback, new Vector2(left, uv.V0));
                 _propEffect.Texture = tex;
                 foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
                 {

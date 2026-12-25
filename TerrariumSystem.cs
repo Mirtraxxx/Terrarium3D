@@ -180,6 +180,8 @@ namespace Terrarium3D
                 try { RangedMagic3D.Dispose(); } catch { }
                 try { Liquid3D.Dispose(); } catch { }
                 try { WeaponVfx3D.Dispose(); } catch { }
+                try { VanillaDraw3D.Dispose(); } catch { }
+                try { Dust3D.Dispose(); } catch { }
                 try { MobilityVfx3D.Dispose(); } catch { }
             });
         }

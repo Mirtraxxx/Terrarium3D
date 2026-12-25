@@ -141,11 +141,11 @@ public static class Liquid3D
     // The liquid in one open voxel, whichever source it comes from.
     internal static bool TryGetFill(int x, int y, int z, out int liquidType, out float fill)
     {
-        if (z != World3D.HomeZ && LiquidFlow3D.ColumnHasAnyOverride(x, y))
+        if (LiquidFlow3D.ColumnHasAnyOverride(x, y) && z != World3D.Home(x, y))
             return LiquidFlow3D.TryGet(x, y, z, out liquidType, out fill) && !World3D.IsSolid(x, y, z);
         if (SkyIsland3D.IsInsideIsland(x, y))
             return SkyIsland3D.TryGetWater(x, y, z, out liquidType, out fill) && !World3D.IsSolid(x, y, z);
-        if (TryGetLiquidAt(x, y, out liquidType, out fill) && !World3D.IsSolid(x, y, z))
+        if (TryGetLiquidAt(x, y, out liquidType, out fill) && !World3D.IsSolid(x, y, z) && !Relief3D.Dry(x, y, z, World3D.Depth))
             return true;
         liquidType = LiquidID.Water;
         return TryGetOceanDipWater(x, y, z, out fill);
@@ -495,11 +495,12 @@ public static class Liquid3D
         {
             ref Column c = ref Slot(x, y);
             ulong lo = 0, hi = 0;
+            bool wet = Main.tile[x, y].LiquidAmount > 0;
             for (int z = 0; z < depth; z++)
             {
                 int type = _voxels[i++] - 1;
                 if (type >= 0 && type < Main.tileSolid.Length && type < Main.tileSolidTop.Length
-                    && Main.tileSolid[type] && !Main.tileSolidTop[type])
+                    && Main.tileSolid[type] && !Main.tileSolidTop[type] || wet && Relief3D.Dry(x, y, z, depth))
                     continue;
                 if (z < 64) lo |= 1UL << z;
                 else hi |= 1UL << (z - 64);

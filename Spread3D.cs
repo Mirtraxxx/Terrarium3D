@@ -231,8 +231,9 @@ public static class Spread3D
             List<int> arrived = null;
             foreach (var (cell, front) in fronts)
             {
-                Touch(bucket, cell / _height, cell % _height);
-                if (Layers(bucket, front.Start) >= World3D.HomeZ + Ragged)
+                int x = cell / _height, y = cell % _height;
+                Touch(bucket, x, y);
+                if (Layers(bucket, front.Start) >= Math.Max(World3D.Home(x, y), World3D.Depth - World3D.Home(x, y)) + Ragged)
                     (arrived ??= new()).Add(cell);
             }
             if (arrived != null)
@@ -286,7 +287,7 @@ public static class Spread3D
     }
 
     // The conversion layer z of an in-world column shows, as a mark.
-    private static byte Shown(int x, int y, int z, int homeZ)
+    private static byte Shown(int x, int y, int z)
     {
         if (_mark == null)
             return 0;
@@ -298,22 +299,21 @@ public static class Spread3D
         if (!Growing.TryGetValue(bucket, out var fronts) || !fronts.TryGetValue(cell, out Front front))
             return mark;
         int lag = (int)(World3D.SmoothNoise(x * 0.17f, y * 0.17f, z * 0.21f) * Ragged);
-        return Math.Abs(z - homeZ) + lag <= Layers(bucket, front.Start) ? mark : front.From;
+        return Math.Abs(z - World3D.Home(x, y)) + lag <= Layers(bucket, front.Start) ? mark : front.From;
     }
 
     // What a generated voxel of `type` is made of after the column's conversion.
-    internal static ushort Apply(int x, int y, int z, int homeZ, ushort type)
+    internal static ushort Apply(int x, int y, int z, ushort type)
     {
-        if (z == homeZ)
-            return type; // the middle is Main.tile's
-        byte mark = Shown(x, y, z, homeZ);
-        return mark == 0 ? type : Convert(type, mark - 1);
+        byte mark = Shown(x, y, z);
+        return mark == 0 || z == World3D.Home(x, y) ? type : // the middle is Main.tile's
+            Convert(type, mark - 1);
     }
 
     // False while the front has not brought layer z what the middle has.
-    internal static bool Arrived(int x, int y, int z, int homeZ)
+    internal static bool Arrived(int x, int y, int z)
         => Growing.Count == 0 || y < 0 || y >= Main.maxTilesY
-            || Shown(x, y, z, homeZ) == _mark[x * _height + y];
+            || Shown(x, y, z) == _mark[x * _height + y];
 
     private static bool Convertible(ushort type)
         => Main.tileMoss[type] || TileID.Sets.Conversion.Stone[type] || TileID.Sets.Conversion.Grass[type]
@@ -404,7 +404,7 @@ public static class Spread3D
             NaturalTile n = Natural3D.At(x, y);
             Tile now = Main.tile[x, y];
             if (n.HasTile && now.HasTile && now.TileType != n.TileType
-                && !World3D.TryGetOverride(x, y, World3D.HomeZ, out _))
+                && !World3D.TryGetOverride(x, y, World3D.Home(x, y), out _))
                 foreach (int conversion in new[] { BiomeConversionID.Corruption, BiomeConversionID.Crimson,
                     BiomeConversionID.Hallow, BiomeConversionID.Purity })
                     if (Convert(n.TileType, conversion) == now.TileType)

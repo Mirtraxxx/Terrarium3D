@@ -105,7 +105,7 @@ internal static class DebugCapture
                     1 or 2 => treeView,
                     _ => cave
                 };
-                camera.Position = new Vector3(view.X + 0.5f, -view.Y, World3D.HomeZ + 0.5f);
+                camera.Position = new Vector3(view.X + 0.5f, -view.Y, World3D.Home(view.X, view.Y - 1) + 0.5f);
                 camera.Velocity = Vector3.Zero;
                 camera.Yaw = -MathHelper.PiOver2;
                 camera.FacingYaw = camera.Yaw;

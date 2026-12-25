@@ -593,7 +593,7 @@ public static partial class Mount3D
             kind = Voxel.Block;
         else if (World3D.TryGetPlatformType(tx, ty, z, out type))
             kind = Voxel.Platform;
-        else if (z != World3D.HomeZ && World3D.TryGetOverride(tx, ty, z, out type))
+        else if (z != World3D.HomeOf(tx, ty) && World3D.TryGetOverride(tx, ty, z, out type))
             kind = Voxel.PlacedProp;
         else if (tile.HasTile && !Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]
             && (int)MathF.Floor(World3D.GetPropZ(tx, ty, tile.TileType)) == z)
@@ -604,7 +604,7 @@ public static partial class Mount3D
         else
             return Voxel.None;
         // Only voxels backed by the real tile can hold up a chest or be actuated.
-        bool real = tile.HasTile && (z == World3D.HomeZ || kind == Voxel.TileProp);
+        bool real = tile.HasTile && (z == World3D.Home(tx, ty) || kind == Voxel.TileProp);
         return real && (tile.IsActuated || !WorldGen.CanKillTile(tx, ty)) ? Voxel.None : kind;
     }
 

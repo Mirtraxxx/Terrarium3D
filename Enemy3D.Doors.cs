@@ -36,22 +36,65 @@ public static partial class Enemy3D
             or (>= 200 and <= 203) or 223 or (>= 319 and <= 324) or 331 or 332 or 430
             or (>= 449 and <= 452) or 481 or 590 or 635;
 
-    private static bool OnDoorway(in MobState s, float halfW)
-        => s.Pos.Z + halfW > World3D.HomeZ - 1 && s.Pos.Z - halfW < World3D.HomeZ + 2;
+    private static bool OnDoorway(in MobState s, float halfW, int home)
+        => s.Pos.Z + halfW > home - 1 && s.Pos.Z - halfW < home + 2;
+
+    internal static bool AnyMobInBox(float minX, float maxX, float minY, float maxY, float minZ, float maxZ)
+    {
+        for (int i = 0; i < States.Length; i++)
+        {
+            ref MobState s = ref States[i];
+            if (!s.Active)
+                continue;
+            NPC npc = Main.npc[i];
+            if (npc == null || !npc.active)
+                continue;
+            float halfW = WalkerHalfWidth(npc);
+            float height = Math.Max(1f, npc.height / 16f);
+            if (s.Pos.X + halfW > minX && s.Pos.X - halfW < maxX
+                && s.Pos.Y + height > minY && s.Pos.Y < maxY
+                && s.Pos.Z + halfW > minZ && s.Pos.Z - halfW < maxZ)
+                return true;
+        }
+        return false;
+    }
 
     // A closed door or tall gate within `reach` px ahead of a mob that uses them.
     private static bool DoorAhead(in MobState s, NPC npc, float reach, out int x, out int y)
+        => DoorAhead(s, npc, reach, out x, out y, out _);
+
+    private static bool DoorAhead(in MobState s, NPC npc, float reach, out int x, out int y, out int z)
     {
-        x = y = 0;
+        x = y = z = 0;
         float headX = -MathF.Sin(s.Yaw);
-        if (MathF.Abs(headX) <= 0.1f || !OnDoorway(s, WalkerHalfWidth(npc)) || !UsesDoors(npc))
+        if (MathF.Abs(headX) <= 0.1f || !UsesDoors(npc))
             return false;
         x = (int)MathF.Floor(s.Pos.X + MathF.Sign(headX) * reach / 16f);
         y = (int)MathF.Floor(-s.Pos.Y - 15f / 16f) - 1; // vanilla's row: the door's middle
         if (!WorldGen.InWorld(x, y, 5))
             return false;
+
+        float halfW = WalkerHalfWidth(npc);
+        int z0 = Math.Max(0, (int)MathF.Floor(s.Pos.Z - halfW));
+        int z1 = Math.Min(World3D.Depth - 1, (int)MathF.Floor(s.Pos.Z + halfW));
+        for (int cz = z0; cz <= z1; cz++)
+        {
+            if (Door3D.TryFindAt(x, y, cz, out var d) && !d.IsOpen)
+            {
+                z = cz;
+                return true;
+            }
+        }
+
+        if (!OnDoorway(s, halfW, World3D.HomeOf(x, y)))
+            return false;
         Tile tile = Main.tile[x, y];
-        return tile.HasUnactuatedTile && (TileLoader.IsClosedDoor(tile) || tile.TileType == TileID.TallGateClosed);
+        if (tile.HasUnactuatedTile && (TileLoader.IsClosedDoor(tile) || tile.TileType == TileID.TallGateClosed))
+        {
+            z = World3D.HomeOf(x, y);
+            return true;
+        }
+        return false;
     }
 
     private static void UseDoors(ref MobState s, NPC npc)
@@ -61,21 +104,62 @@ public static partial class Enemy3D
         if (!s.OnGround)
             return;
         // Vanilla reaches 15 px from the centre; a wide body stops short of that.
-        if (!DoorAhead(s, npc, MathF.Max(15f, WalkerHalfWidth(npc) * 16f + 2f), out int x, out int y))
+        if (!DoorAhead(s, npc, MathF.Max(15f, WalkerHalfWidth(npc) * 16f + 2f), out int x, out int y, out int z))
         {
             s.DoorTimer = s.DoorHits = 0;
             return;
         }
+        StepDoorInteraction(ref s, npc, x, y, z);
+    }
+
+    // Ranged walkers running vanilla AI cannot see off-HomeZ doors in Main.tile,
+    // so run the same door interaction rules for off-HomeZ doors here.
+    private static void UseDoorsOffHome(ref MobState s, NPC npc)
+    {
+        if (npc.noGravity || !s.OnGround || !UsesDoors(npc))
+            return;
+        if (!DoorAhead(s, npc, MathF.Max(15f, WalkerHalfWidth(npc) * 16f + 2f), out int x, out int y, out int z)
+            || z == World3D.HomeOf(x, y))
+        {
+            s.DoorTimer = s.DoorHits = 0;
+            return;
+        }
+        StepDoorInteraction(ref s, npc, x, y, z);
+    }
+
+    private static void StepDoorInteraction(ref MobState s, NPC npc, int x, int y, int z)
+    {
         int direction = MathF.Sign(-MathF.Sin(s.Yaw));
-        bool gate = Main.tile[x, y].TileType == TileID.TallGateClosed;
+        bool offHome = z != World3D.HomeOf(x, y);
+        bool gate = offHome
+            ? Door3D.TryFindAt(x, y, z, out var d3) && d3.ClosedType == TileID.TallGateClosed
+            : Main.tile[x, y].TileType == TileID.TallGateClosed;
         if (UsesDoorsAsTownsfolk(npc))
         {
             bool hurried = Main.raining || !Main.dayTime || Main.eclipse || Main.slimeRain;
-            if ((hurried || Main.rand.NextBool(10))
-                && (gate ? Gate(x, y, closing: false) : OpenDoorAt(x, y, direction) || OpenDoorAt(x, y, -direction)))
+            bool opened = false;
+            if (offHome)
+            {
+                if (hurried || Main.rand.NextBool(10))
+                {
+                    // Open the door ahead and any adjacent leaf forming a double door when the mob is wider than 1 tile.
+                    opened = Door3D.Open(x, y, z, direction);
+                    if (opened && WalkerHalfWidth(npc) > 0.48f)
+                    {
+                        int side = s.Pos.Z - (z + 0.5f) >= 0f ? 1 : -1;
+                        if (!Door3D.Open(x, y, z + side, direction))
+                            Door3D.Open(x, y, z - side, direction);
+                    }
+                }
+            }
+            else if (hurried || Main.rand.NextBool(10))
+            {
+                opened = gate ? Gate(x, y, closing: false) : OpenDoorAt(x, y, direction) || OpenDoorAt(x, y, -direction);
+            }
+            if (opened)
             {
                 s.ShutDoor = true;
-                (s.DoorX, s.DoorY) = (x, y);
+                (s.DoorX, s.DoorY, s.DoorZ) = (x, y, z);
             }
             return;
         }
@@ -87,16 +171,51 @@ public static partial class Enemy3D
         if ((!Main.bloodMoon || Main.getGoodWorld) && !graveyard && OnlyKnocks(type))
             s.DoorHits = 0;
         s.DoorHits += (gate ? 2 : 5) + (type == NPCID.GoblinThief ? 1 : type is 31 or 294 or 295 or 296 ? 6 : 0);
-        WorldGen.KillTile(x, y, fail: true); // the knock
+        if (offHome)
+            try { Terraria.Audio.SoundEngine.PlaySound(SoundID.Dig); } catch { }
+        else
+            WorldGen.KillTile(x, y, fail: true); // the knock
         if (s.DoorHits < 10 && type != NPCID.Butcher)
             return;
         s.DoorHits = 10;
-        if (type == NPCID.GoblinPeon)
+        if (offHome)
+        {
+            float halfW = WalkerHalfWidth(npc);
+            int z0 = Math.Max(0, (int)MathF.Floor(s.Pos.Z - halfW));
+            int z1 = Math.Min(World3D.Depth - 1, (int)MathF.Floor(s.Pos.Z + halfW));
+            for (int cz = z0; cz <= z1; cz++)
+            {
+                if (type == NPCID.GoblinPeon)
+                    Door3D.BreakAt(x, y, cz);
+                else
+                    Door3D.Open(x, y, cz, direction);
+            }
+        }
+        else if (type == NPCID.GoblinPeon)
             BreakDoor(x, y);
         else if (gate)
             Gate(x, y, closing: false);
         else
             OpenDoorAt(x, y, direction);
+    }
+
+    // Steer a townsperson cleanly through the center of an off-HomeZ doorway they just opened.
+    private static bool TrySteerThroughDoor(in MobState s, out float yaw)
+    {
+        yaw = s.Yaw;
+        if (s.DoorZ == World3D.HomeOf(s.DoorX, s.DoorY) || MathF.Abs(s.Pos.X - s.DoorX) > 2.5f)
+            return false;
+        int zMin = s.DoorZ, zMax = s.DoorZ;
+        if (Door3D.TryFindAt(s.DoorX, s.DoorY, s.DoorZ - 1, out var left) && left.IsOpen)
+            zMin = s.DoorZ - 1;
+        if (Door3D.TryFindAt(s.DoorX, s.DoorY, s.DoorZ + 1, out var right) && right.IsOpen)
+            zMax = s.DoorZ + 1;
+        float centerZ = (zMin + zMax + 1) * 0.5f;
+        float aimX = s.HomeX - s.Pos.X;
+        if (MathF.Abs(aimX) < 0.2f)
+            aimX = s.DoorX + 0.5f - s.Pos.X;
+        yaw = YawFromVector(MathF.Sign(aimX) * 2.5f, (centerZ - s.Pos.Z) * 2.5f);
+        return true;
     }
 
     // AI_007: a townsperson shuts what it opened once past it.
@@ -105,6 +224,22 @@ public static partial class Enemy3D
         float x = s.Pos.X, y = -s.Pos.Y - npc.height / 32f;
         if (MathF.Abs(x - s.DoorX) <= 2f)
             return;
+        if (s.DoorZ != World3D.HomeOf(s.DoorX, s.DoorY))
+        {
+            bool anyOpen = false;
+            bool closed = false;
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                int cz = s.DoorZ + dz;
+                if (!Door3D.TryFindAt(s.DoorX, s.DoorY, cz, out var d) || !d.IsOpen)
+                    continue;
+                anyOpen = true;
+                closed |= Door3D.Close(d, forced: false);
+            }
+            if (!anyOpen || closed || MathF.Abs(x - s.DoorX) > 4f || MathF.Abs(y - s.DoorY) > 4f)
+                s.ShutDoor = false;
+            return;
+        }
         Tile tile = Main.tile[s.DoorX, s.DoorY];
         bool gate = tile.TileType == TileID.TallGateOpen;
         if (!gate && TileLoader.CloseDoorID(tile) < 0)

@@ -235,6 +235,11 @@ internal sealed class DungeonEntrance3D
         return (roof, deck, depth / 2 - (along > 0 ? 9 : tower ? 4 : 5), tower ? 6 : 1, (ushort)(d.brick - 1));
     }
 
+    // Whether the entrance and the land it levels reach this column.
+    internal static bool Owns(int x)
+        => Math.Abs(x - Main.dungeonX) <= Radius && At(x, 0, World3D.Depth) is var _
+            && current is { } d && x >= d.left - Apron - 2 && x <= d.right + Apron + 2;
+
     internal static Column At(int x, int y, int depth)
     {
         if (depth < 60 || y >= (int)Main.worldSurface || Math.Abs(x - Main.dungeonX) > Radius) return default;

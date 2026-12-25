@@ -28,6 +28,7 @@ public static class FallingBlocks3D
     private static readonly Queue<(int Tx, int Ty, int Z)> _checkQueue = new();
     private static readonly HashSet<long> _inQueue = new();
     private static readonly List<Block> _active = new();
+    private static readonly List<(NPC Npc, float Z, Rectangle Rect)> _npcTargets = new();
 
     public static int ActiveCount => _active.Count;
     public static int PendingCount => _checkQueue.Count;
@@ -124,6 +125,17 @@ public static class FallingBlocks3D
         }
 
         // Advance active falling blocks with vanilla AI_010 gravity, entity contact damage, and stacking.
+        _npcTargets.Clear();
+        if (_active.Count > 0 && Main.npc != null)
+        {
+            for (int n = 0; n < Main.maxNPCs; n++)
+            {
+                NPC npc = Main.npc[n];
+                if (npc == null || !npc.active || npc.friendly || npc.dontTakeDamage || npc.life <= 0)
+                    continue;
+                _npcTargets.Add((npc, Enemy3D.GetZ(npc), npc.getRect()));
+            }
+        }
         for (int i = _active.Count - 1; i >= 0; i--)
         {
             Block b = _active[i];
@@ -182,19 +194,18 @@ public static class FallingBlocks3D
             }
         }
 
-        if (b.NpcHitCooldown == 0 && Main.npc != null)
+        if (b.NpcHitCooldown == 0 && _npcTargets.Count > 0)
         {
             Rectangle box = new(b.Tx * 16, (int)(b.Y - 7f), 16, 14);
-            for (int n = 0; n < Main.maxNPCs; n++)
+            float bz = b.Z + 0.5f;
+            for (int n = 0; n < _npcTargets.Count; n++)
             {
-                NPC npc = Main.npc[n];
-                if (npc == null || !npc.active || npc.friendly || npc.dontTakeDamage || npc.life <= 0)
+                var target = _npcTargets[n];
+                if (!target.Npc.active || target.Npc.life <= 0 || MathF.Abs(target.Z - bz) > 0.85f)
                     continue;
-                if (MathF.Abs(Enemy3D.GetZ(npc) - (b.Z + 0.5f)) > 0.85f)
+                if (!box.Intersects(target.Rect))
                     continue;
-                if (!box.Intersects(npc.getRect()))
-                    continue;
-                npc.SimpleStrikeNPC(b.Damage, 0);
+                target.Npc.SimpleStrikeNPC(b.Damage, 0);
                 b.NpcHitCooldown = 10;
                 break;
             }

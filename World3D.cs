@@ -678,7 +678,7 @@ public static class World3D
     // Inclusive rectangle of the tiles one edit changed (any z layer). Voxels
     // around it can change too: widen it by the Influence constants above.
     // Background: only materials changed, so it can wait for the frame budget.
-    public readonly record struct EditRegion(int MinTx, int MinTy, int MaxTx, int MaxTy, bool Background = false);
+    public readonly record struct EditRegion(int MinTx, int MinTy, int MaxTx, int MaxTy, bool Background = false, bool OverrideOnly = false, int OverrideZ = -1, ushort OverrideValue = 0);
 
     // Version without the background edits.
     public static int UrgentVersion { get; private set; }
@@ -713,9 +713,10 @@ public static class World3D
 
     private static void RecordRegion(EditRegion region)
     {
-        lastSkyTx = int.MinValue;
+        if (!region.OverrideOnly)
+            lastSkyTx = int.MinValue;
         Version++;
-        if (!region.Background)
+        if (!region.Background && !region.OverrideOnly)
             UrgentVersion++;
         if (EditLog.Count >= MaxEditLog)
         {
@@ -743,6 +744,13 @@ public static class World3D
         LastEditTy = ty;
         LastEditSingleTile = true;
         RecordRegion(new EditRegion(tx, ty, tx, ty));
+    }
+
+    // Off-HomeZ override change: only that single voxel changed (Main.tile,
+    // props, sky spans, and 2D light are untouched).
+    private static void RecordOverrideEdit(int tx, int ty, int z, ushort value)
+    {
+        RecordRegion(new EditRegion(tx, ty, tx, ty, OverrideOnly: true, OverrideZ: z, OverrideValue: value));
     }
 
     // Fills cells[((ty - minTy) * width + (tx - minTx)) * Depth + z] with
@@ -2879,15 +2887,16 @@ public static class World3D
         long key = Key(tx, ty, z);
         ActuatedVoxels.Remove(key);
         SetOverride(key, 0);
-        RecordSingleEdit(tx, ty);
+        RecordOverrideEdit(tx, ty, z, 0);
         LiquidFlow3D.NotifyEdit(tx, ty, z);
     }
 
     // Lands an off-Home falling voxel as a solid block.
     internal static void LandFallingVoxel(int tx, int ty, int z, ushort tileType)
     {
-        SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));
-        RecordSingleEdit(tx, ty);
+        ushort stored = (ushort)(tileType + 1);
+        SetOverride(Key(tx, ty, z), stored);
+        RecordOverrideEdit(tx, ty, z, OverrideVoxel(stored));
         LiquidFlow3D.NotifyEdit(tx, ty, z);
     }
 

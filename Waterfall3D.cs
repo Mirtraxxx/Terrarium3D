@@ -448,7 +448,16 @@ public static class Waterfall3D
         _edits.Clear();
         bool known = World3D.TryGetEditsSince(_version, _edits);
         _version = World3D.Version;
-        ReadPlaced();
+        bool needPlaced = !known;
+        if (!needPlaced)
+            foreach (World3D.EditRegion region in _edits)
+                if (!region.Background && !region.OverrideOnly)
+                {
+                    needPlaced = true;
+                    break;
+                }
+        if (needPlaced)
+            ReadPlaced();
         if (!known)
         {
             foreach (Strip strip in _strips.Values)

@@ -97,6 +97,29 @@ namespace Terrarium3D
 
         // Rebuilds the 1-bit-per-voxel solidity table for chunk.Core from chunk.Grid (copy-on-write
         // so background light workers reading an older snapshot never race with ReadVoxels).
+        private void UpdateSolidBit(Chunk chunk, int tx, int ty, int z, ushort cell)
+        {
+            if (chunk.SolidBits == null || z < 0 || z >= 128 || !chunk.Core.Contains(tx, ty))
+                return;
+            if (!chunk.SolidBitsCloned)
+            {
+                chunk.SolidBits = (ulong[])chunk.SolidBits.Clone();
+                chunk.SolidBitsCloned = true;
+                _clonedSolids.Add(chunk);
+            }
+            int lx = tx - chunk.Core.X, ly = ty - chunk.Core.Y;
+            int word = (((ly << 4) | lx) << 1) + (z >> 6);
+            ulong mask = 1UL << (z & 63);
+            if (BlocksLight(cell))
+                chunk.SolidBits[word] |= mask;
+            else
+                chunk.SolidBits[word] &= ~mask;
+            if (_heldSolidBounds.IsEmpty || chunk.Core.Intersects(_heldSolidBounds))
+                _heldSolidVersion++;
+            if (_placedSolidBounds.IsEmpty || chunk.Core.Intersects(_placedSolidBounds))
+                _placedSolidVersion++;
+        }
+
         private void RebuildSolidBits(Chunk chunk)
         {
             int depth = World3D.Depth;

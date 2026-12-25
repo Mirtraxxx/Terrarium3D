@@ -1095,4 +1095,141 @@ public static class RendererChecks
         Console.WriteLine($"  {name,-16} ms per frame: median {ms[ms.Count / 2],6:F2}, "
             + $"95% {ms[(int)((ms.Count - 1) * 0.95)],6:F2}, 99% {ms[(int)((ms.Count - 1) * 0.99)],6:F2}, worst {ms[^1],6:F2} ({ms.Count} frames{tail})");
     }
+
+    // A crater blasted in deep beach sand beside the ocean must not stall ticks while sand falls.
+    // Every tick runs falling sand, chunk updates, liquid prepare, and waterfall updates until settled.
+    public static void SandBlast()
+    {
+        Fresh();
+        for (int x = 1; x <= 130; x++)
+        {
+            for (int y = 40; y < 165; y++)
+                SyntheticWorld.Clear(x, y);
+            SyntheticWorld.Fill(x, 165, x, 175, TileID.Stone);
+            if (x < 60)
+            {
+                SyntheticWorld.Pool(x, 104, x, 145, LiquidID.Water);
+                SyntheticWorld.Fill(x, 146, x, 164, TileID.Sand);
+            }
+            else
+            {
+                SyntheticWorld.Fill(x, 100, x, 164, TileID.Sand);
+            }
+        }
+        World3D.Reset();
+        Liquid3D.Reset();
+        LiquidFlow3D.Reset();
+        FallingBlocks3D.Reset();
+        Waterfall3D.Reset();
+
+        int cx = 76, cy = 118, cz = World3D.HomeZ + 12;
+        float radius = 6f;
+        var view = View(74, 108, false);
+        var body = new Player3D { Position = new Vector3(74.5f, -108f, cz + 0.5f) };
+        var tickField = typeof(Main).GetField("_gameUpdateCount", Any);
+
+        var renderer = NewRenderer();
+        Settle(renderer, view);
+        Liquid3D.Prepare(body, false);
+        Waterfall3D.Update(74, 108, false);
+
+        int x0 = cx - 10, x1 = cx + 10, y0 = 96, y1 = 165;
+        int z0 = Math.Max(0, cz - 10), z1 = Math.Min(World3D.Depth - 1, cz + 10);
+        int CountSand()
+        {
+            int count = 0;
+            for (int z = z0; z <= z1; z++)
+                for (int x = x0; x <= x1; x++)
+                    for (int y = y0; y <= y1; y++)
+                        if (World3D.TryGetTileType(x, y, z, out ushort t) && t == TileID.Sand)
+                            count++;
+            return count;
+        }
+
+        int sandBefore = CountSand();
+        int carved = World3D.CarveSphereCrater(cx, cy, cz, radius);
+        Checks.Assert(carved > 0, "sand-blast: nothing carved");
+        int sandAfterCarve = CountSand();
+        Checks.Assert(sandAfterCarve < sandBefore, "sand-blast: no sand carved");
+
+        var tFall = new List<double>();
+        var tChunks = new List<double>();
+        var tLiquid = new List<double>();
+        var tWaterfall = new List<double>();
+        var tTotal = new List<double>();
+        var sw = new Stopwatch();
+
+        int ticks = 0;
+        const int maxTicks = 600;
+        while (ticks < maxTicks)
+        {
+            tickField.SetValue(null, (uint)tickField.GetValue(null) + 1);
+            double total = 0;
+
+            sw.Restart();
+            FallingBlocks3D.Step(null, null);
+            sw.Stop();
+            double d = sw.Elapsed.TotalMilliseconds;
+            tFall.Add(d); total += d;
+
+            sw.Restart();
+            renderer.UpdateChunks(null, view);
+            sw.Stop();
+            d = sw.Elapsed.TotalMilliseconds;
+            tChunks.Add(d); total += d;
+
+            sw.Restart();
+            Liquid3D.Prepare(body, false);
+            sw.Stop();
+            d = sw.Elapsed.TotalMilliseconds;
+            tLiquid.Add(d); total += d;
+
+            sw.Restart();
+            Waterfall3D.Update(74, 108, false);
+            sw.Stop();
+            d = sw.Elapsed.TotalMilliseconds;
+            tWaterfall.Add(d); total += d;
+
+            tTotal.Add(total);
+            ticks++;
+            if (FallingBlocks3D.ActiveCount == 0 && FallingBlocks3D.PendingCount == 0)
+                break;
+        }
+
+        void PrintPart(string label, List<double> ms)
+        {
+            ms.Sort();
+            double med = ms[ms.Count / 2];
+            double p95 = ms[(int)((ms.Count - 1) * 0.95)];
+            double max = ms[^1];
+            Console.WriteLine($"  {label,-12} median {med,6:F2} ms, p95 {p95,6:F2} ms, max {max,6:F2} ms ({ms.Count} ticks)");
+        }
+
+        Console.WriteLine($"  carved {carved}, ticks {ticks}, sand {sandBefore} -> {sandAfterCarve}");
+        PrintPart("falling", tFall);
+        PrintPart("chunks", tChunks);
+        PrintPart("liquid", tLiquid);
+        PrintPart("waterfall", tWaterfall);
+        PrintPart("total", tTotal);
+
+        Checks.Assert(FallingBlocks3D.ActiveCount == 0 && FallingBlocks3D.PendingCount == 0,
+            $"sand-blast: sand did not settle in {maxTicks} ticks (active={FallingBlocks3D.ActiveCount}, pending={FallingBlocks3D.PendingCount})");
+        int sandSettled = CountSand();
+        Checks.Assert(sandSettled == sandAfterCarve,
+            $"sand-blast: sand count changed while falling ({sandAfterCarve} -> {sandSettled})");
+
+        Settle(renderer, view);
+        var scratch = NewRenderer();
+        Settle(scratch, view);
+        var expected = scratch.Chunks.ToDictionary(c => (c.ChunkX, c.YBand));
+        foreach (var chunk in renderer.Chunks)
+            Checks.Assert(chunk.Core.IsEmpty || chunk.CpuVertices.AsSpan().SequenceEqual(
+                expected[(chunk.ChunkX, chunk.YBand)].CpuVertices),
+                $"sand-blast: chunk {chunk.Core} differs from a fresh build");
+
+        var sortedTotal = new List<double>(tTotal);
+        sortedTotal.Sort();
+        double totalMedian = sortedTotal[sortedTotal.Count / 2];
+        Checks.Assert(totalMedian < 5.0, $"sand-blast: median tick {totalMedian:F2} ms >= 5.0 ms");
+    }
 }

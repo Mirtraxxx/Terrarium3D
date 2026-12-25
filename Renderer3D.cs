@@ -145,6 +145,8 @@ namespace Terrarium3D
             public readonly uint[] TileMarks = new uint[GridWidth * GridHeight]; // Main.tile when Grid was read
             public Rectangle Stale;         // part of Grid to read again
             public Rectangle Urgent;
+            public bool UrgentOverride;
+            public bool SolidBitsCloned;
             public bool NeedsMesh = true, HasMesh, Evicted;
             public bool RelightAfterEdit;
             public bool HadHeldLight;
@@ -476,6 +478,7 @@ namespace Terrarium3D
         private readonly Dictionary<(int ChunkX, int YBand), Chunk> _chunks = new();
         internal IReadOnlyCollection<Chunk> Chunks => _chunks.Values;
         private readonly List<Chunk> _work = new();
+        private readonly List<Chunk> _clonedSolids = new();
         private readonly List<ChunkMesh> _jobs = new();
         private readonly Stack<ChunkMesh> _idleMeshes = new();
         private readonly Stack<ushort[]> _idleGrids = new();
@@ -1680,11 +1683,16 @@ namespace Terrarium3D
 
         private void MarkEdited(World3D.EditRegion region, bool urgent)
         {
-            Rectangle near = Inflate(region, World3D.InfluenceX, World3D.InfluenceUp, World3D.InfluenceDown);
-            Rectangle all = Influence(region);
-            Rectangle touching = Inflate(region, 2, 2, 2); // props, doors and tracks look at their neighbours
+            // Off-HomeZ override edits (e.g. falling sand) affect only their own voxel
+            // and its immediate face neighbours; Main.tile, daylight, props, and sky spans are unchanged.
+            bool overrideOnly = region.OverrideOnly;
+            Rectangle near = overrideOnly
+                ? Inflate(region, 1, 1, 1)
+                : Inflate(region, World3D.InfluenceX, World3D.InfluenceUp, World3D.InfluenceDown);
+            Rectangle all = overrideOnly ? near : Influence(region);
+            Rectangle touching = overrideOnly ? near : Inflate(region, 2, 2, 2); // props, doors and tracks look at their neighbours
             // Opening or closing a tile also changes the daylight this far around it.
-            Rectangle sunlit = !_underground && !region.Background && region.MinTy <= Main.worldSurface + 2 * SunReach
+            Rectangle sunlit = !overrideOnly && !_underground && !region.Background && region.MinTy <= Main.worldSurface + 2 * SunReach
                 ? Inflate(region, SunReach, SunReach, SunReach) : Rectangle.Empty;
             // Placing/removing a light prop or editing a wall near one changes occluded 3D light.
             Rectangle placedLit = Rectangle.Empty;
@@ -1695,13 +1703,52 @@ namespace Terrarium3D
                 if (HasPlacedLightNear(editRect, r))
                     placedLit = Inflate(region, r, r, r);
             }
+            if (overrideOnly && region.OverrideZ >= 0)
+            {
+                int tx = region.MinTx, ty = region.MinTy, z = region.OverrideZ, depth = World3D.Depth;
+                ushort val = region.OverrideValue;
+                if ((uint)z < (uint)depth)
+                {
+                    foreach (var chunk in _chunks.Values)
+                    {
+                        if (chunk.Core.IsEmpty)
+                            continue;
+                        if (!placedLit.IsEmpty && chunk.Core.Intersects(placedLit))
+                            chunk.NeedsMesh = true;
+                        if (!chunk.Padded.Contains(tx, ty))
+                            continue;
+                        if (chunk.Grid != null)
+                        {
+                            int idx = ((ty - chunk.Padded.Y) * GridWidth + (tx - chunk.Padded.X)) * depth + z;
+                            if (chunk.Grid[idx] != val)
+                            {
+                                chunk.Grid[idx] = val;
+                                if (chunk.SolidBits != null && !chunk.SolidsDirty)
+                                    UpdateSolidBit(chunk, tx, ty, z, val);
+                                else
+                                    chunk.SolidsDirty = true;
+                                chunk.NeedsMesh = true;
+                                if (urgent)
+                                    chunk.UrgentOverride = true;
+                            }
+                        }
+                        else
+                        {
+                            chunk.Stale = Join(chunk.Stale, Rectangle.Intersect(chunk.Padded, all));
+                            if (urgent)
+                                chunk.Urgent = Join(chunk.Urgent, Rectangle.Intersect(chunk.Padded, near));
+                        }
+                    }
+                    return;
+                }
+            }
             // Sky islands answer to edits much farther away.
             Rectangle footing = region.MinTy < Math.Max(40, Main.spawnTileY - 55) ? all : near;
             foreach (var chunk in _chunks.Values)
             {
                 if (chunk.Core.IsEmpty)
                     continue;
-                if (!chunk.NeedsMesh && PropMoved(chunk, footing))
+                if (!overrideOnly && !chunk.NeedsMesh && PropMoved(chunk, footing))
                     chunk.NeedsMesh = chunk.RelightAfterEdit = true;
                 if (!placedLit.IsEmpty && chunk.Core.Intersects(placedLit))
                     chunk.NeedsMesh = true;
@@ -1711,7 +1758,11 @@ namespace Terrarium3D
                 if (urgent)
                     chunk.Urgent = Join(chunk.Urgent, Rectangle.Intersect(chunk.Padded, near));
                 if (chunk.Core.Intersects(touching))
-                    chunk.NeedsMesh = chunk.RelightAfterEdit = true;
+                {
+                    chunk.NeedsMesh = true;
+                    if (!overrideOnly)
+                        chunk.RelightAfterEdit = true;
+                }
                 else if (chunk.Core.Intersects(sunlit))
                 {
                     // Only its light changed: the relight a few ticks from now does it.
@@ -1760,17 +1811,25 @@ namespace Terrarium3D
             foreach (var chunk in _chunks.Values)
             {
                 Rectangle urgent = chunk.Urgent;
+                bool urgentOverride = chunk.UrgentOverride;
                 chunk.Urgent = Rectangle.Empty;
-                if (urgent.IsEmpty || !chunk.HasMesh || TilesBetween(chunk.Core, px, py) > UrgentRange)
+                chunk.UrgentOverride = false;
+                if ((urgent.IsEmpty && !urgentOverride) || !chunk.HasMesh || TilesBetween(chunk.Core, px, py) > UrgentRange)
                     continue;
-                ReadVoxels(chunk, urgent);
-                if (urgent.Contains(chunk.Stale))
-                    chunk.Stale = Rectangle.Empty;
+                if (!urgent.IsEmpty)
+                {
+                    ReadVoxels(chunk, urgent);
+                    if (urgent.Contains(chunk.Stale))
+                        chunk.Stale = Rectangle.Empty;
+                }
                 if (chunk.SolidsDirty || chunk.SolidBits == null)
                     RebuildSolidBits(chunk);
                 if (chunk.NeedsMesh)
                     _work.Add(chunk);
             }
+            for (int i = 0; i < _clonedSolids.Count; i++)
+                _clonedSolids[i].SolidBitsCloned = false;
+            _clonedSolids.Clear();
             if (_work.Count == 0)
                 return;
             var meshes = new ChunkMesh[_work.Count];
@@ -1953,9 +2012,11 @@ namespace Terrarium3D
                 {
                     if (!mesh.IsDistant)
                     {
-                        var dyn = new DynamicVertexBuffer(gd, typeof(VertexPositionColorTexture), mesh.VertexCount, BufferUsage.WriteOnly);
-                        dyn.SetData(mesh.Vertices, 0, mesh.VertexCount, SetDataOptions.Discard);
-                        buffer = dyn;
+                        if (chunk.Buffer is DynamicVertexBuffer prev && !prev.IsDisposed && prev.VertexCount >= mesh.VertexCount)
+                            buffer = prev;
+                        else
+                            buffer = new DynamicVertexBuffer(gd, typeof(VertexPositionColorTexture), mesh.VertexCount, BufferUsage.WriteOnly);
+                        ((DynamicVertexBuffer)buffer).SetData(mesh.Vertices, 0, mesh.VertexCount, SetDataOptions.Discard);
                     }
                     else
                     {
@@ -1963,7 +2024,8 @@ namespace Terrarium3D
                         buffer.SetData(mesh.Vertices, 0, mesh.VertexCount);
                     }
                 }
-                chunk.Buffer?.Dispose();
+                if (chunk.Buffer != buffer)
+                    chunk.Buffer?.Dispose();
                 chunk.Buffer = buffer;
                 chunk.HasMesh = true;
                 chunk.MeshSerial = mesh.Serial;
@@ -2168,14 +2230,17 @@ namespace Terrarium3D
 
         // Full daylight on open air and the first block, fading to the fourth, and
         // dimmed by the water above.
-        private static Color SurfaceLight(Color local, Color daylight, int steps, int water)
+        private static Color SurfaceLight(Color local, Color daylight, int steps, int water, Vector3 weatherTint)
         {
             if (steps > SunReach) return local;
             float exposure = 1f - Math.Max(0, steps - 1) / (float)SunReach;
             // Weather tints the tile's own light too, or its grey floor would hide a red moon.
-            Vector3 tinted = local.ToVector3() * Vector3.Lerp(Vector3.One, Weather3D.LightTint(), exposure);
+            Vector3 tinted = local.ToVector3() * Vector3.Lerp(Vector3.One, weatherTint, exposure);
             return new Color(Vector3.Max(tinted, daylight.ToVector3() * exposure * WaterDim[water]));
         }
+
+        private static Color SurfaceLight(Color local, Color daylight, int steps, int water)
+            => SurfaceLight(local, daylight, steps, water, Weather3D.LightTint());
 
         // local plus the daylight its tile gets in this mesh. A wall, and the blocks of
         // a walled tile, also take the light that only travels along walls.
@@ -2817,6 +2882,7 @@ namespace Terrarium3D
                     mesh.ApplyFieldToBuckets(placedField);
             }
 
+            Vector3 weatherTint = Weather3D.LightTint();
             var grassTops = mesh.BucketInfo(Layer.GrassTop);
             ChunkMesh.BucketData bucket = null;
             ushort bucketCell = 0;
@@ -2851,7 +2917,7 @@ namespace Terrarium3D
                         int sky = mesh.SkyRow[(tx - mesh.Core.Left) * depth + z];
                         if (sky >= 0 && ty - sky < SunReach)
                             own = new Color(Vector3.Max(tileLight.ToVector3(),
-                                SurfaceLight(tileLight, mesh.Daylight, ty - sky + 1, 0).ToVector3()));
+                                SurfaceLight(tileLight, mesh.Daylight, ty - sky + 1, 0, weatherTint).ToVector3()));
                         ushort type = (ushort)(cell - 1);
                         float lightScale = 1f;
                         if (mesh.Trees != null)
@@ -4044,11 +4110,16 @@ namespace Terrarium3D
             float ao0 = 1f, float ao1 = 1f, float ao2 = 1f, float ao3 = 1f)
         {
             EmitQuad(bucket.Faces, p0, p1, p2, p3, uv0, uv1, uv2, uv3, shade, rect, contact, ao0, ao1, ao2, ao3);
+            if (!contact && ao0 == 1f && ao1 == 1f && ao2 == 1f && ao3 == 1f)
+            {
+                bucket.AddQuadMeta(scale, scale, scale, scale, cell);
+                return;
+            }
             Vector3 sv = scale.ToVector3();
             Color s0 = new Color(sv * ((contact ? 0.82f : 1f) * ao0));
-            Color s1 = contact && p1.Y == p0.Y ? s0 : new Color(sv * ao1);
-            Color s2 = new Color(sv * ao2);
-            Color s3 = contact && p3.Y == p0.Y ? s0 : new Color(sv * ao3);
+            Color s1 = contact && p1.Y == p0.Y ? s0 : ao1 == 1f ? scale : new Color(sv * ao1);
+            Color s2 = ao2 == 1f ? scale : new Color(sv * ao2);
+            Color s3 = contact && p3.Y == p0.Y ? s0 : ao3 == 1f ? scale : new Color(sv * ao3);
             bucket.AddQuadMeta(s0, s1, s2, s3, cell);
         }
 
@@ -4059,10 +4130,19 @@ namespace Terrarium3D
             Color shade, UVRect rect, bool contact = false,
             float ao0 = 1f, float ao1 = 1f, float ao2 = 1f, float ao3 = 1f)
         {
-            Color lower = new Color(shade.ToVector3() * (contact ? 0.82f : 1f) * ao0);
-            Color second = contact && p1.Y == p0.Y ? lower : new Color(shade.ToVector3() * ao1);
-            Color third = new Color(shade.ToVector3() * ao2);
-            Color fourth = contact && p3.Y == p0.Y ? lower : new Color(shade.ToVector3() * ao3);
+            Color lower, second, third, fourth;
+            if (!contact && ao0 == 1f && ao1 == 1f && ao2 == 1f && ao3 == 1f)
+            {
+                lower = second = third = fourth = shade;
+            }
+            else
+            {
+                Vector3 sv = shade.ToVector3();
+                lower = !contact && ao0 == 1f ? shade : new Color(sv * (contact ? 0.82f : 1f) * ao0);
+                second = contact && p1.Y == p0.Y ? lower : ao1 == 1f ? shade : new Color(sv * ao1);
+                third = ao2 == 1f ? shade : new Color(sv * ao2);
+                fourth = contact && p3.Y == p0.Y ? lower : ao3 == 1f ? shade : new Color(sv * ao3);
+            }
             bucket.Add(new VertexPositionColorTexture(p0, lower, MapUv(uv0, rect)));
             bucket.Add(new VertexPositionColorTexture(p1, second, MapUv(uv1, rect)));
             bucket.Add(new VertexPositionColorTexture(p2, third, MapUv(uv2, rect)));
@@ -5102,18 +5182,29 @@ namespace Terrarium3D
             gd.BlendState = blend;
         }
 
-        private readonly VertexPositionColorTexture[] _fallingVerts = new VertexPositionColorTexture[36];
+        private VertexPositionColorTexture[] _fallingVerts = new VertexPositionColorTexture[36 * 64];
 
         private void DrawFallingBlocks(GraphicsDevice gd)
         {
             if (FallingBlocks3D.ActiveCount == 0)
                 return;
             var blocks = FallingBlocks3D.Active;
+            Texture2D batchTex = null;
+            int n = 0;
             for (int i = 0; i < blocks.Count; i++)
             {
                 FallingBlocks3D.Block b = blocks[i];
                 if (!TryGetTileTextureCached(b.TileType, out Texture2D tex))
                     continue;
+                if (tex != batchTex && n > 0)
+                {
+                    _effect.Texture = batchTex;
+                    DrawBoxes(gd, _fallingVerts, n);
+                    n = 0;
+                }
+                batchTex = tex;
+                if (n + 36 > _fallingVerts.Length)
+                    Array.Resize(ref _fallingVerts, _fallingVerts.Length * 2);
                 UVRect rect = ComputeTileRect(tex);
                 float x0 = b.Tx, x1 = b.Tx + 1f;
                 float cy = -b.Y / 16f, yBot = cy - 0.5f, yTop = cy + 0.5f;
@@ -5122,7 +5213,6 @@ namespace Terrarium3D
                 Color xSide = light * 0.85f, zSide = light * 0.66f, bottom = light * 0.57f;
                 Vector3 a = new(x0, yBot, z0), c0 = new(x1, yBot, z0), c1 = new(x1, yBot, z1), d = new(x0, yBot, z1);
                 Vector3 e = new(x0, yTop, z0), f = new(x1, yTop, z0), g = new(x1, yTop, z1), h = new(x0, yTop, z1);
-                int n = 0;
                 void Quad(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Color shade)
                 {
                     _fallingVerts[n++] = new(p0, shade, MapUv(Vector2.Zero, rect));
@@ -5138,7 +5228,10 @@ namespace Terrarium3D
                 Quad(d, h, g, c1, zSide);
                 Quad(a, e, h, d, xSide);
                 Quad(c0, c1, g, f, xSide);
-                _effect.Texture = tex;
+            }
+            if (n > 0)
+            {
+                _effect.Texture = batchTex;
                 DrawBoxes(gd, _fallingVerts, n);
             }
         }

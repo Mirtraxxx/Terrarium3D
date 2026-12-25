@@ -273,6 +273,8 @@ public static partial class Enemy3D
                 MoveRanged(ref s, npc, dt, halfW, height, wasOnGround);
                 UseDoorsOffHome(ref s, npc);
             }
+            else if (IsSwimmer(npc))
+                UpdateSwimmer(ref s, npc, player, dt, halfW, height, wasOnGround, prevY);
             else if (IsFlyer(npc))
             {
                 SteerFlyer(ref s, npc, player, dt);
@@ -362,6 +364,10 @@ public static partial class Enemy3D
                 if (World3D.IsSolid((int)MathF.Floor(s.Pos.X), (int)MathF.Floor(-s.Pos.Y) - 1, (int)MathF.Floor(s.Pos.Z)))
                     s.Pos.Z = homeZ;
             }
+            // Keep water mobs in water if the vanilla slice holds their pond and the player's band is dry.
+            if (IsSwimmer(npc) && !HasLiquidAt(s.Pos + Vector3.Up * 0.5f)
+                && HasLiquidAt(new Vector3(s.Pos.X, s.Pos.Y + 0.5f, homeZ)))
+                s.Pos.Z = homeZ;
         }
         s.Vel = Vector3.Zero;
         float yaw = (Hash01(i, 360) - 0.5f) * MathHelper.TwoPi;
@@ -455,9 +461,120 @@ public static partial class Enemy3D
         }
     }
 
+    private static bool IsSwimmer(NPC npc)
+        => npc.aiStyle is 16 or 18; // Piranha/fish and Jellyfish: noGravity, swim only in water
+
     private static bool IsFlyer(NPC npc)
-        => npc.noGravity || npc.aiStyle == NPCAIStyleID.DemonEye || npc.aiStyle == NPCAIStyleID.Flying
-            || npc.aiStyle == NPCAIStyleID.Bat || npc.aiStyle == NPCAIStyleID.FlyingFish;
+        => !IsSwimmer(npc) && (npc.noGravity || npc.aiStyle == NPCAIStyleID.DemonEye || npc.aiStyle == NPCAIStyleID.Flying
+            || npc.aiStyle == NPCAIStyleID.Bat || npc.aiStyle == NPCAIStyleID.FlyingFish);
+
+    private static bool HasLiquidAt(Vector3 pos)
+    {
+        int x = (int)MathF.Floor(pos.X);
+        int y = (int)MathF.Floor(-pos.Y);
+        int z = (int)MathF.Floor(pos.Z);
+        return Liquid3D.TryGetFill(x, y, z, out _, out float fill) && pos.Y <= -y - 1f + fill;
+    }
+
+    // Swimming fish (aiStyle 16) and jellyfish (aiStyle 18) swim only where there is liquid
+    // on their own depth layer, and fall/flop like vanilla out of water.
+    private static void UpdateSwimmer(ref MobState s, NPC npc, Player3D player, float dt,
+        float halfW, float height, bool wasOnGround, float prevY)
+    {
+        Vector3 center = s.Pos + Vector3.Up * (height * 0.5f);
+        bool wet = HasLiquidAt(center) || HasLiquidAt(s.Pos + Vector3.Up * (height * 0.25f));
+        npc.wet = wet;
+
+        if (!wet)
+        {
+            if (wasOnGround)
+            {
+                if (npc.type == NPCID.Shark || npc.aiStyle == 18)
+                {
+                    s.Vel.X *= 0.94f;
+                    s.Vel.Z *= 0.94f;
+                    if (MathF.Abs(s.Vel.X) < 0.2f * PxTick) s.Vel.X = 0f;
+                    if (MathF.Abs(s.Vel.Z) < 0.2f * PxTick) s.Vel.Z = 0f;
+                }
+                else
+                {
+                    // Vanilla out-of-water fish flop.
+                    s.Vel.Y = Main.rand.Next(20, 50) * 0.1f * PxTick;
+                    s.Vel.X = Main.rand.Next(-20, 20) * 0.1f * PxTick;
+                    s.Vel.Z = Main.rand.Next(-20, 20) * 0.1f * PxTick;
+                    s.OnGround = false;
+                }
+            }
+            s.Vel.Y = MathF.Max(s.Vel.Y - 0.3f * PxTick, -10f * PxTick);
+            MoveAxis(ref s, ref s.Vel.X, dt, axis: 0, halfW, height, wasOnGround, allowStep: false);
+            MoveAxis(ref s, ref s.Vel.Z, dt, axis: 2, halfW, height, wasOnGround, allowStep: false);
+            MoveAxis(ref s, ref s.Vel.Y, dt, axis: 1, halfW, height, wasOnGround, allowStep: false);
+            if (s.Vel.Y <= 0f)
+                TryLandOnPlatform(ref s, prevY, halfW);
+            return;
+        }
+
+        // Swimming in liquid on this depth layer.
+        Vector3 playerCenter = player.Position + Vector3.Up * (Player3D.Height * 0.5f);
+        bool peaceful = IsNoAggro(npc) || npc.type is NPCID.Goldfish or NPCID.Pupfish or NPCID.Dolphin or NPCID.GoldGoldfish;
+        bool playerWet = HasLiquidAt(playerCenter) || HasLiquidAt(player.Position + Vector3.Up * 0.3f);
+        bool chase = !peaceful && playerWet && Main.LocalPlayer?.dead != true && InSight(center, playerCenter);
+
+        (float maxH, float maxV, float accel) = npc.type switch
+        {
+            NPCID.Arapaima => (7f * PxTick, 4f * PxTick, 0.25f * PxTick),
+            NPCID.Shark or NPCID.AnglerFish => (5f * PxTick, 3f * PxTick, 0.15f * PxTick),
+            _ => (3f * PxTick, 2f * PxTick, 0.1f * PxTick),
+        };
+
+        if (chase)
+        {
+            Vector3 dir = playerCenter - center;
+            float dist = dir.Length();
+            if (dist > 0.05f)
+            {
+                dir /= dist;
+                s.Vel.X = Math.Clamp(s.Vel.X + dir.X * accel, -maxH, maxH);
+                s.Vel.Z = Math.Clamp(s.Vel.Z + dir.Z * accel, -maxH, maxH);
+                s.Vel.Y = Math.Clamp(s.Vel.Y + dir.Y * accel, -maxV, maxV);
+            }
+        }
+        else
+        {
+            s.ActionTimer -= dt;
+            if (s.ActionTimer <= 0f)
+            {
+                s.WanderYaw += (Main.rand.NextBool() ? -1f : 1f) * (0.4f + Main.rand.NextFloat() * 0.6f);
+                s.ActionTimer = 2f + Main.rand.NextFloat() * 3f;
+            }
+            float patrolSpeed = MathF.Min(maxH, (npc.type == NPCID.Dolphin ? 3f : 1f) * PxTick);
+            Vector3 forward = new(-MathF.Sin(s.WanderYaw), 0f, -MathF.Cos(s.WanderYaw));
+            Vector3 probe = center + forward * (halfW + 0.8f);
+            if (!HasLiquidAt(probe) || World3D.IsSolid((int)MathF.Floor(probe.X), -(int)MathF.Floor(probe.Y) - 1, (int)MathF.Floor(probe.Z)))
+                s.WanderYaw += MathF.PI * 0.75f;
+            forward = new(-MathF.Sin(s.WanderYaw), 0f, -MathF.Cos(s.WanderYaw));
+            s.Vel.X = MathHelper.Lerp(s.Vel.X, forward.X * patrolSpeed, MathF.Min(1f, 3f * dt));
+            s.Vel.Z = MathHelper.Lerp(s.Vel.Z, forward.Z * patrolSpeed, MathF.Min(1f, 3f * dt));
+            float bob = MathF.Sin(_wanderTime * 1.5f + npc.whoAmI * 1.1f) * 0.35f * PxTick;
+            s.Vel.Y = MathHelper.Lerp(s.Vel.Y, bob, MathF.Min(1f, 2f * dt));
+        }
+
+        // Never swim out through the water surface into dry air.
+        if (s.Vel.Y > 0f && !HasLiquidAt(s.Pos + Vector3.Up * (height + 0.25f)))
+            s.Vel.Y = MathF.Min(s.Vel.Y, -0.15f * PxTick);
+
+        Vector3 before = s.Vel;
+        MoveAxis(ref s, ref s.Vel.X, dt, axis: 0, halfW, height, wasOnGround: false, allowStep: false);
+        MoveAxis(ref s, ref s.Vel.Z, dt, axis: 2, halfW, height, wasOnGround: false, allowStep: false);
+        MoveAxis(ref s, ref s.Vel.Y, dt, axis: 1, halfW, height, wasOnGround: false, allowStep: false);
+        if (s.Vel.X == 0f && MathF.Abs(before.X) > 0.01f) { s.Vel.X = -before.X; s.WanderYaw = MathF.PI - s.WanderYaw; }
+        if (s.Vel.Z == 0f && MathF.Abs(before.Z) > 0.01f) { s.Vel.Z = -before.Z; s.WanderYaw = -s.WanderYaw; }
+        if (s.Vel.Y == 0f && MathF.Abs(before.Y) > 0.01f) s.Vel.Y = -before.Y;
+        s.OnGround = false;
+
+        if (MathF.Abs(s.Vel.X) > 0.2f || MathF.Abs(s.Vel.Z) > 0.2f)
+            TurnToward(ref s.Yaw, YawFromVector(s.Vel.X, s.Vel.Z), 6f, dt);
+    }
 
     // Wild critters have friendly == false (hittable / Bug Net-able) but
     // damage == 0 / catchItem > 0 / CountsAsCritter; friendly alone misses them.

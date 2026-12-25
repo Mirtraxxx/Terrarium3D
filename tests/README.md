@@ -97,6 +97,7 @@ install: `-p:tML=<folder>\`.
 | ranged-mobs | real `NPC.UpdateNPC`: a Skeleton Archer, Necromancer, Hornet and Spiked Slime off HomeZ fire vanilla's projectile and hurt the player at vanilla damage (the archer at vanilla arrow speed, standing still), none hurts through a wall across the depth, a Goblin Sorcerer casts and teleports, a Zombie keeps 3D steering and 2D is vanilla |
 | special-npcs | Martian Probe scans, flees and triggers Martian Madness (not from 30 layers away), plus Bound NPC rescue, Lost Girl, Truffle Worm, Medusa petrification, Lunar/Mothron transforms and Martian Officer's Force Bubble |
 | worms-3d | Wyvern, Giant Worm, Digger, Bone Serpent and Crawltipede hunt the player in depth with segments following in 3D, vanilla spacing and depth-gated contact damage |
+| fish-3d | Piranha, Shark, Goldfish and Blue Jellyfish fall and flop in dry air (including off HomeZ over a HomeZ-only pool) and swim only inside water on their own depth layer |
 | shot-homing | at a player 20 layers deeper, the shots of a Nebula Soldier, Brain and Beast, a Stardust Jellyfish and a Ragged Caster home or launch into depth and hurt |
 | shot-following | a Desert Djinn's curse and a dandelion seed drift after a player 6 layers deeper as they do after one 6 tiles to the side |
 | depth-rules | against today's rules on three rocks: HomeZ ±1 identical, ore never above today and under 16x the 2D tiles, nothing opened next to liquid or through the glass, no more floating blocks, grass on every open jungle mud face, single queries equal to filled regions |

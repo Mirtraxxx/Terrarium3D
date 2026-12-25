@@ -579,4 +579,77 @@ public static class RangedChecks
                 Check(!global.CanHitPlayer(head, player, ref cd), $"{name}: hit player 15 layers away in depth");
             }
         });
+
+    // Swimming fish and jellyfish (aiStyle 16 and 18) must only swim where there is
+    // water on their own depth layer, and fall/flop like vanilla out of water.
+    public static void Fish3D()
+        => AtDepth(failures =>
+        {
+            void Check(bool ok, string what) { if (!ok) failures.Add(what); }
+            foreach (var (name, type) in new[]
+            {
+                ("Piranha", (int)NPCID.Piranha),
+                ("Shark", (int)NPCID.Shark),
+                ("Goldfish", (int)NPCID.Goldfish),
+                ("Blue Jellyfish", (int)NPCID.BlueJellyfish),
+            })
+            {
+                // 1. Over dry jungle land: fish must fall to the ground and never fly up toward the player.
+                Setup();
+                Stand(Px + 10, Home);
+                TerrariumSystem.Player.Position = new Vector3(Px + 10.5f, -(FloorY - 10), Home);
+                NPC dryFish = Spawn(type, Px, Home);
+                SetProbeY(dryFish, -(FloorY - 8));
+                float maxRise = float.MinValue;
+                bool touchedFloor = false;
+                for (int t = 0; t < 180; t++)
+                {
+                    Tick();
+                    float y = Enemy3D.GetWorldBottom(dryFish).Y;
+                    maxRise = MathF.Max(maxRise, y);
+                    if (y <= -FloorY + 0.25f)
+                        touchedFloor = true;
+                }
+                Check(touchedFloor, $"{name}: floated in dry air instead of falling to the ground (endY={Enemy3D.GetWorldBottom(dryFish).Y:0.##}, floor={-FloorY})");
+                Check(maxRise < -(FloorY - 8) + 2.5f, $"{name}: flew upward in dry air (maxY={maxRise:0.##}, start={-(FloorY - 8)})");
+
+                // 2. Water only on HomeZ, dry air off HomeZ via LiquidFlow3D: must fall and not swim in ghost water.
+                Setup();
+                LiquidFlow3D.Reset();
+                SyntheticWorld.Pool(Px - 6, FloorY - 10, Px + 6, FloorY - 1, LiquidID.Water);
+                float offZ = Home + 12f;
+                for (int x = Px - 6; x <= Px + 6; x++)
+                    for (int y = FloorY - 10; y < FloorY; y++)
+                        LiquidFlow3D.SetCell(x, y, (int)offZ, (byte)LiquidID.Water, 0);
+                Checks.Assert(!Liquid3D.TryGetFill(Px, FloorY - 6, (int)offZ, out _, out _), "fixture: offZ should be dry");
+                Stand(Px + 6, offZ);
+                NPC ghostFish = Spawn(type, Px, offZ);
+                SetProbeY(ghostFish, -(FloorY - 6));
+                bool fellOffHome = false;
+                for (int t = 0; t < 120; t++)
+                {
+                    Tick();
+                    if (Enemy3D.GetWorldBottom(ghostFish).Y <= -FloorY + 0.25f)
+                        fellOffHome = true;
+                }
+                LiquidFlow3D.Reset();
+                Check(fellOffHome, $"{name}: swam in air off HomeZ over a HomeZ-only pool");
+
+                // 3. Inside actual water on its own layer: must stay inside the water (never fly above surface).
+                Setup();
+                SyntheticWorld.Pool(Px - 8, FloorY - 10, Px + 8, FloorY - 1, LiquidID.Water);
+                World3D.Reset();
+                Stand(Px + 2, Home);
+                TerrariumSystem.Player.Position = new Vector3(Px + 2.5f, -(FloorY - 18), Home); // dry player above pool
+                NPC wetFish = Spawn(type, Px, Home);
+                SetProbeY(wetFish, -(FloorY - 5));
+                float maxWetY = float.MinValue;
+                for (int t = 0; t < 240; t++)
+                {
+                    Tick();
+                    maxWetY = MathF.Max(maxWetY, Enemy3D.GetWorldBottom(wetFish).Y);
+                }
+                Check(maxWetY <= -(FloorY - 10) + 1.0f, $"{name}: swam out of the water into air (maxY={maxWetY:0.##}, surface={-(FloorY - 10)})");
+            }
+        });
 }

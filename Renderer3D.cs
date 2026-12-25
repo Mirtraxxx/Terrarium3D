@@ -478,6 +478,7 @@ namespace Terrarium3D
         private int _meshSerial;
         private CellInfo[] _cells = Array.Empty<CellInfo>();
         private readonly BoundingFrustum _frustum = new(Matrix.Identity);
+        internal Matrix LastViewProjection => _frustum.Matrix;
         private readonly Dictionary<ushort, Texture2D> _tileTextures = new Dictionary<ushort, Texture2D>();
 
         private bool _holdingLight;

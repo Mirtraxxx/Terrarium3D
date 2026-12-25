@@ -165,6 +165,7 @@ public static class Checks
         ("floating-hud", FloatingHudChecks.Run),
         ("first-person", FirstPersonChecks.Run),
         ("grapple", GrappleChecks.Run),
+        ("grapple-aim", GrappleChecks.AimCheck),
         ("tool-pickaxe", ToolChecks.Pickaxe),
         ("tool-every-object", ToolChecks.EveryObject),
         ("tool-axe-hammer", ToolChecks.AxeAndHammer),

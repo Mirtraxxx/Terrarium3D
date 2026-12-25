@@ -1252,6 +1252,9 @@ namespace Terrarium3D
                 FloatingHud3D.Draw(spriteBatch);
 
                 DrawCrosshairAndStatus(spriteBatch, _renderer?.SampleHandLight(Player) ?? Color.White);
+                if (!Main.gameMenu && !IsUiOpen(Main.LocalPlayer))
+                    Grapple3D.DrawAimMarker(spriteBatch, _backgroundPixel, Main.LocalPlayer, Player,
+                        _renderer?.LastViewProjection ?? Matrix.Identity, Main.screenWidth, Main.screenHeight, !DioramaMode);
                 Danger3D.DrawHud(spriteBatch);
                 DebugCapture.SceneDrawn();
             }

@@ -2730,6 +2730,16 @@ public static class World3D
             && Main.tileSolid[type] && !Main.tileSolidTop[type];
     }
 
+    internal static bool ColumnEdited(int tx, int ty) => OverrideColumns.Contains(Key(tx, ty, 0) >> 8);
+
+    // A block somebody put where the world had none.
+    internal static bool IsPlaced(int tx, int ty, int z)
+        => (z == Home(tx, ty) || Overrides.TryGetValue(Key(tx, ty, z), out ushort stored) && stored != 0) && !IsSolidPlane(tx, ty);
+
+    // A torch or the like stored off the middle layer.
+    internal static bool HasPlacedProp(int tx, int ty, int z)
+        => Overrides.TryGetValue(Key(tx, ty, z), out ushort stored) && stored != 0 && OverrideVoxel(stored) == 0;
+
     // Raw tile reader: override-aware, no solid/solidTop filtering.
     private static bool TryGetTileTypeRaw(int tx, int ty, int z, out ushort tileType)
     {

@@ -21,6 +21,14 @@ public enum WeaponVfxStyle
     AstraCreative3D = 1
 }
 
+// What the open edges of natural ground do. Buildings are square in all three.
+public enum GroundShape : byte
+{
+    Cubes = 0,
+    Soft = 1,  // half a block down
+    Ramps = 2  // a whole block down, 45 degrees
+}
+
 // Tuft: the game's own web picture. Round: webs spun like real ones.
 public enum WebStyle : byte
 {

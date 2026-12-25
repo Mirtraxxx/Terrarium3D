@@ -441,7 +441,8 @@ public sealed class Hazards3D : ModSystem
             {
                 if (maxX - SuffocateInset < vx0 || minX + SuffocateInset > vx1
                     || maxY - SuffocateInset < vy0 || minY + SuffocateInset > vy1
-                    || maxZ - SuffocateInset < vz0 || minZ + SuffocateInset > vz1)
+                    || maxZ - SuffocateInset < vz0 || minZ + SuffocateInset > vz1
+                    || Ramps3D.StandsOver(p, ix, ty, iz))
                     continue;
             }
             else

@@ -1284,8 +1284,11 @@ public partial class Player3D
     // Scans the player AABB for solid voxels.
     // AABB: x [X-HalfWidth, X+HalfWidth], y [Y, Y+Height] (feet at Y), z [Z-HalfWidth, Z+HalfWidth].
     // Returns colliding voxel index ranges (ix, iy, iz) if any solid voxel overlaps.
-    private bool AabbHitsSolid(out int minIx, out int maxIx, out int minIy, out int maxIy, out int minIz, out int maxIz)
+    private bool AabbHitsSolid(out int minIx, out int maxIx, out int minIy, out int maxIy, out int minIz, out int maxIz,
+        Vector3 from = default, int axis = -1)
     {
+        if (Ramps3D.On)
+            return Ramps3D.Hits(from, Position, HalfWidth, Height, axis, out minIx, out maxIx, out minIy, out maxIy, out minIz, out maxIz);
         minIx = int.MaxValue; maxIx = int.MinValue;
         minIy = int.MaxValue; maxIy = int.MinValue;
         minIz = int.MaxValue; maxIz = int.MinValue;
@@ -1355,6 +1358,7 @@ public partial class Player3D
             return;
 
         float prevY = Position.Y;
+        Vector3 from = Position;
         switch (axis)
         {
             case 0: Position.X += velocity * dt; break;
@@ -1362,7 +1366,14 @@ public partial class Player3D
             case 1: Position.Y += velocity * dt; break;
         }
 
-        if (!AabbHitsSolid(out int minIx, out int maxIx, out int minIy, out int maxIy, out int minIz, out int maxIz))
+        if (axis != 1 && Ramps3D.On)
+        {
+            Ramps3D.Follow(ref Position, HalfWidth, MathF.Abs(velocity * dt), onGround && Velocity.Y <= 0f);
+            if (Position.Y != prevY && AabbHitsSolid(out _, out _, out _, out _, out _, out _, from, axis))
+                Position.Y = prevY; // no room up there
+        }
+
+        if (!AabbHitsSolid(out int minIx, out int maxIx, out int minIy, out int maxIy, out int minIz, out int maxIz, from, axis))
         {
             if (axis == 1)
                 OnGround = false;
@@ -1417,7 +1428,7 @@ public partial class Player3D
                 }
                 else if (velocity < 0f)
                 {
-                    float landingY = maxIy + 1f;
+                    float landingY = Ramps3D.On ? Ramps3D.LandTop : maxIy + 1f;
                     if (landingY > prevY + 0.5f)
                     {
                         // Still horizontally overlapping a side voxel (e.g. a

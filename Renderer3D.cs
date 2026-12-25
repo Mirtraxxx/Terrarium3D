@@ -199,6 +199,10 @@ namespace Terrarium3D
             public readonly HashSet<long> ActuatedOffHome = new();
             public Color Daylight;
             public GrassStyle GrassLook;
+            public float RampDrop;            // 0: square ground
+            public byte[] Ramps = Array.Empty<byte>(); // Ramps3D states, laid out like Occluders
+            public readonly byte[] Air = new byte[GridWidth * GridHeight]; // the state of a tile's empty cells
+            public readonly List<(int At, byte State)> RampMarks = new(); // what the voxels alone do not tell
             // Painted grass of a core column: its paint, top swatch and painted sheet.
             public readonly (byte Color, int Slot, Texture2D Sheet)[] Paint = new (byte, int, Texture2D)[GridWidth * GridHeight];
             public bool HoldingLight;
@@ -494,6 +498,8 @@ namespace Terrarium3D
         private UndergroundBackgroundStyle _lastUndergroundBg = UndergroundBackgroundStyle.ReliefRock;
         internal Func<WebStyle> WantedWebs = () => TerrariumConfig.Instance?.WebStyle ?? WebStyle.Tuft;
         private WebStyle _webStyle;
+        internal Func<GroundShape> WantedGround = () => Ramps3D.Wanted();
+        private GroundShape _groundShape;
         private Texture2D _webTexture;
         private readonly HashSet<(Chunk Chunk, ushort Type, byte Paint)> _awaitingPaint = new();
         private Texture2D _biomeBg;
@@ -1429,6 +1435,11 @@ namespace Terrarium3D
                 ClearChunks();
                 _webStyle = WantedWebs();
             }
+            if (_groundShape != WantedGround())
+            {
+                ClearChunks();
+                _groundShape = WantedGround();
+            }
             int px = view.Px, py = view.Py;
             UndergroundBackgroundStyle ugBg = WantedUndergroundBackground();
             bool ugBgChanged = ugBg != _lastUndergroundBg;
@@ -2286,6 +2297,9 @@ namespace Terrarium3D
                         mesh.HomeShape[pt] = 0;
                     }
                 }
+            mesh.RampDrop = Ramps3D.DropOf(_groundShape);
+            if (mesh.RampDrop > 0f)
+                ReadRamps(mesh);
             if (World3D.HasActuatedOffHome)
                 World3D.CopyActuatedOffHome(chunk.Core.Left, chunk.Core.Top, chunk.Core.Right - 1, chunk.Core.Bottom - 1, mesh.ActuatedOffHome);
             else
@@ -2295,6 +2309,41 @@ namespace Terrarium3D
                 for (int tx = chunk.Core.Left; tx < chunk.Core.Right; tx++)
                     EmitColumn(mesh, tx, ty, distant, underground, biomeBg);
             return mesh;
+        }
+
+        // Where natural ground must stay square: under props, by water and where blocks were placed.
+        private static void ReadRamps(ChunkMesh mesh)
+        {
+            int depth = mesh.Depth, stepX = depth + 2;
+            mesh.RampMarks.Clear();
+            Array.Clear(mesh.Air);
+            bool actuated = World3D.HasActuatedOffHome;
+            for (int tile = 0; tile < GridWidth * GridHeight; tile++)
+            {
+                int tx = mesh.Padded.X + tile % GridWidth, ty = mesh.Padded.Y + tile / GridWidth, row = tile * stepX + 1;
+                if ((uint)tx >= Main.maxTilesX || (uint)ty >= Main.maxTilesY)
+                    continue;
+                int home = mesh.HomeLayer[tile];
+                ushort cell = mesh.Grid[tile * depth + home];
+                if (cell != 0 && (mesh.HomeShape[tile] & 0x80 | (World3D.IsPlaced(tx, ty, home) ? 1 : 0)) != 0)
+                    mesh.RampMarks.Add((row + home, Ramps3D.Rigid));
+                else if (cell != 0 && Ramps3D.StateOf((ushort)(cell - 1)) == Ramps3D.Ground)
+                    mesh.HomeShape[tile] = 0; // the 2D slope gives way to the 3D one
+                mesh.Air[tile] = Ramps3D.WetColumn(tx, ty) ? Ramps3D.Wet : Ramps3D.Open;
+                int prop = Ramps3D.PropLayer(tx, ty);
+                if (prop >= 0 && prop < depth)
+                    mesh.RampMarks.Add((row + prop, Ramps3D.Prop));
+                bool edited = World3D.ColumnEdited(tx, ty), island = SkyIsland3D.IsInsideIsland(tx, ty);
+                if (!edited && !island && !actuated)
+                    continue;
+                for (int z = 0; z < depth; z++)
+                    if (edited && World3D.HasPlacedProp(tx, ty, z))
+                        mesh.RampMarks.Add((row + z, Ramps3D.Prop));
+                    else if (island && SkyIsland3D.TryGetWater(tx, ty, z, out _, out _))
+                        mesh.RampMarks.Add((row + z, Ramps3D.Wet));
+                    else if (edited && z != home && World3D.IsPlaced(tx, ty, z) || actuated && World3D.IsActuated(tx, ty, z))
+                        mesh.RampMarks.Add((row + z, Ramps3D.Rigid));
+            }
         }
 
         // Everything in one tile column except its voxels.
@@ -2662,6 +2711,26 @@ namespace Terrarium3D
                 if (tileHome < depth && (mesh.HomeShape[tile] & 0x7F) != 0)
                     occ[tile * stepX + 1 + tileHome] = 0;
             }
+            byte[] ramps = null;
+            if (mesh.RampDrop > 0f)
+            {
+                if (mesh.Ramps.Length != occ.Length)
+                    mesh.Ramps = new byte[occ.Length];
+                ramps = mesh.Ramps;
+                for (int tile = 0; tile < GridWidth * GridHeight; tile++)
+                {
+                    byte air = mesh.Air[tile];
+                    for (int z = 0, from = tile * depth, to = tile * stepX + 1; z < depth; z++)
+                    {
+                        ushort cell = grid[from + z];
+                        byte state = cell == 0 ? Ramps3D.Open : Ramps3D.StateOf((ushort)(cell - 1));
+                        ramps[to + z] = state == Ramps3D.Open ? air : state;
+                    }
+                }
+                foreach (var (at, state) in mesh.RampMarks)
+                    if (state == Ramps3D.Rigid ? ramps[at] == Ramps3D.Ground : ramps[at] == Ramps3D.Open)
+                        ramps[at] = state;
+            }
 
             if (mesh.UndergroundBg == UndergroundBackgroundStyle.ReliefRock && mesh.BiomeSlice != null)
                 BiomeBackground3D.EmitReliefChunk(mesh, mesh.BiomeSlice, mesh.SurfaceY);
@@ -2765,8 +2834,9 @@ namespace Terrarium3D
                         if (shape != 0)
                             EmitShapedVoxelFaces(bucket, tx, ty, z, shape, info, own,
                                 isSealed && z == 0, isSealed && z == depth - 1, placedField, mesh.Core, lightScale);
-                        else if (RampDrop > 0f && EmitRamp(bucket, grassTops, tx, ty, z, info, own,
-                            paint == 0 ? info.TopSlot : mesh.Paint[tile].Slot, mesh.GrassLook, occ, i, stepX, stepY, depth, placedField, mesh.Core, lightScale, isSealed && z == 0, isSealed && z == depth - 1))
+                        else if (ramps != null && ramps[i] == Ramps3D.Ground && EmitRamp(bucket, grassTops, tx, ty, z, info, own,
+                            paint == 0 ? info.TopSlot : mesh.Paint[tile].Slot, mesh.GrassLook, occ, ramps, mesh.RampDrop, i, stepX, stepY,
+                            placedField, mesh.Core, lightScale, isSealed && z == 0, isSealed && z == depth - 1))
                             continue;
                         else
                             EmitVoxelFaces(bucket.Faces, tx, ty, z, info, own, grassTops.Faces,
@@ -3526,43 +3596,29 @@ namespace Terrarium3D
             }
         }
 
-        // PROTOTYPE for pictures: how far an edge that meets open air drops (0 = cubes, 1 = 45 degree ramps).
-        internal static float RampDrop;
-
-        // Corners shared by an open cell drop, the same for the four cells round them, so blocks stay joined.
+        // Natural ground with an edge in the open. False when all its corners stay square.
         private static bool EmitRamp(ChunkMesh.BucketData bucket, ChunkMesh.BucketData grassTops, int tx, int ty, int z,
-            in CellInfo info, Color light, int slot, GrassStyle look, byte[] occ, int i, int stepX, int stepY, int depth,
+            in CellInfo info, Color light, int slot, GrassStyle look, byte[] occ, byte[] ramps, float drop, int i, int stepX, int stepY,
             VoxelLight3D.LightField field, Rectangle core, float lightScale, bool hideFront, bool hideBack)
         {
-            bool Solid(int at, int zz) => zz < 0 || zz >= depth || occ[at] != 0;
-            // sx, sz: which corner; dy: the side looked at (-stepY above, stepY below).
-            bool Drops(int sx, int sz, int dy)
-            {
-                int x = sx * stepX;
-                bool open = !Solid(i + x, z) || !Solid(i + sz, z + sz) || !Solid(i + x + sz, z + sz);
-                int o = i + dy;
-                return open && occ[o] == 0 && occ[o + x] == 0 && (z + sz < 0 || z + sz >= depth || occ[o + sz] == 0 && occ[o + x + sz] == 0);
-            }
-            Span<bool> up = stackalloc bool[4], down = stackalloc bool[4];
-            Span<int> xs = stackalloc int[] { -1, 1, 1, -1 }, zs = stackalloc int[] { -1, -1, 1, 1 };
-            int ups = 0, downs = 0;
-            for (int k = 0; k < 4; k++)
-            {
-                if (up[k] = Drops(xs[k], zs[k], -stepY)) ups++;
-                if (down[k] = Drops(xs[k], zs[k], stepY)) downs++;
-            }
-            if (ups + downs == 0)
+            Span<byte> around = stackalloc byte[27];
+            for (int k = 0; k < 27; k++)
+                around[k] = ramps[i + (k / 9 - 1) * stepY + (k / 3 % 3 - 1) * stepX + k % 3 - 1];
+            Ramps3D.Shape shape = Ramps3D.Build(around, drop);
+            if (shape.Flat)
                 return false;
-            Span<Vector3> top = stackalloc Vector3[5], bot = stackalloc Vector3[5];
-            for (int k = 0; k < 4; k++)
+            Span<int> xs = stackalloc int[] { -1, 1, 1, -1 }, zs = stackalloc int[] { -1, -1, 1, 1 };
+            float yt = -ty, yb = -ty - 1;
+            Span<Vector3> top = stackalloc Vector3[]
             {
-                float lim = up[k] && down[k] ? Math.Min(RampDrop, 0.5f) : RampDrop;
-                float x = tx + (xs[k] + 1) / 2, zz = z + (zs[k] + 1) / 2;
-                top[k] = new(x, -ty - (up[k] ? lim : 0f), zz);
-                bot[k] = new(x, -ty - 1 + (down[k] ? lim : 0f), zz);
-            }
-            top[4] = new(tx + 0.5f, -ty - RampDrop * 0.45f, z + 0.5f);
-            bot[4] = new(tx + 0.5f, -ty - 1 + RampDrop * 0.45f, z + 0.5f);
+                new(tx, yt - shape.T0, z), new(tx + 1, yt - shape.T1, z), new(tx + 1, yt - shape.T2, z + 1), new(tx, yt - shape.T3, z + 1),
+                new(tx + 0.5f, yt - shape.T4, z + 0.5f)
+            };
+            Span<Vector3> bot = stackalloc Vector3[]
+            {
+                new(tx, yb + shape.B0, z), new(tx + 1, yb + shape.B1, z), new(tx + 1, yb + shape.B2, z + 1), new(tx, yb + shape.B3, z + 1),
+                new(tx + 0.5f, yb + shape.B4, z + 0.5f)
+            };
 
             bool grass = (info.Flags & CellFlags.Grass) != 0, wild = grass && look == GrassStyle.Wild, joined = grass && look != GrassStyle.Stripes;
             Vector3 tint = wild ? GrassTop3D.Tint(Color.White, tx, ty, z).ToVector3() : Vector3.One;
@@ -3594,33 +3650,33 @@ namespace Terrarium3D
             {
                 UVRect uv = wild ? GrassTop3D.WildTop(slot, tx, ty, z, mowed) : grass && look != GrassStyle.Skin ? GrassTop3D.Uv(slot, tx, ty, z) : Face(-stepY, stepX, 1, rect);
                 Span<float> ao = stackalloc float[4];
-                for (int k = 0; k < 4; k++) ao[k] = up[k] ? 1f : CornerAo(occ, i - stepY, xs[k] * stepX, zs[k]);
-                if (ups == 4)
+                for (int k = 0; k < 4; k++) ao[k] = (shape.Ups >> k & 1) != 0 ? 1f : CornerAo(occ, i - stepY, xs[k] * stepX, zs[k]);
+                if (shape.Ups == 15)
                     for (int k = 0; k < 4; k++)
                         Tri(tops, top[k], top[(k + 1) % 4], top[4], P(top[k]), P(top[(k + 1) % 4]), P(top[4]), uv, tint, 0, -1, 0);
                 else
                 {
-                    int s = up[0] == up[2] ? 0 : 1; // the seam that keeps the odd corner on its own triangle
+                    int s = Ramps3D.Shape.Seam02(shape.Ups) ? 0 : 1;
                     for (int k = s; k < s + 4; k += 2)
                     {
                         int p = k % 4, q = (k + 1) % 4, r = (k + 2) % 4;
                         Tri(tops, top[p], top[q], top[r], P(top[p]), P(top[q]), P(top[r]), uv, tint, 0, -1, 0, ao[p], ao[q], ao[r]);
                     }
                 }
-                if (wild && !mowed && ups == 0)
+                if (wild && !mowed)
                     EmitBlades(grassTops.Faces, tx, ty, z, slot, new Color(light.ToVector3() * tint), grassTops, tint * lightScale,
-                        VoxelLight3D.PackCell(tx - core.Left, ty - 1 - core.Top, z));
+                        VoxelLight3D.PackCell(tx - core.Left, ty - 1 - core.Top, z), shape);
             }
             if (occ[i + stepY] == 0)
             {
                 UVRect uv = Face(stepY, stepX, -1, rect);
                 Vector2 Q(Vector3 v) => new(v.X - tx, 1f - (v.Z - z));
-                if (downs == 4)
+                if (shape.Downs == 15)
                     for (int k = 0; k < 4; k++)
                         Tri(sides, bot[(k + 1) % 4], bot[k], bot[4], Q(bot[(k + 1) % 4]), Q(bot[k]), Q(bot[4]), uv, Vector3.One, 0, 1, 0);
                 else
                 {
-                    int s = down[0] == down[2] ? 0 : 1;
+                    int s = Ramps3D.Shape.Seam02(shape.Downs) ? 0 : 1;
                     for (int k = s; k < s + 4; k += 2)
                     {
                         int p = k % 4, q = (k + 1) % 4, r = (k + 2) % 4;
@@ -3629,12 +3685,17 @@ namespace Terrarium3D
                 }
             }
             // What is left of the upright faces, between the two edges.
+            UVRect lawn = wild ? GrassTop3D.WildTop(slot, tx, ty, z, true) : grass && look != GrassStyle.Skin ? GrassTop3D.Uv(slot, tx, ty, z) : rect;
             void Side(int k0, int k1, int nx, int nz, UVRect uv, Span<Vector3> tp, Span<Vector3> bt)
             {
+                // The sliver beside a slope belongs to the slope.
+                Vector3 tone = Vector3.One;
+                if (grass && tp[k0].Y != tp[k1].Y)
+                    (uv, tone) = (lawn, tint);
                 Vector3 b0 = bt[k0], b1 = bt[k1], t0 = tp[k0], t1 = tp[k1];
                 Vector2 U(Vector3 v, float u) => new(u, -ty - v.Y);
-                Tri(sides, b0, b1, t1, U(b0, 1), U(b1, 0), U(t1, 0), uv, Vector3.One, nx, 0, nz);
-                Tri(sides, b0, t1, t0, U(b0, 1), U(t1, 0), U(t0, 1), uv, Vector3.One, nx, 0, nz);
+                Tri(sides, b0, b1, t1, U(b0, 1), U(b1, 0), U(t1, 0), uv, tone, nx, 0, nz);
+                Tri(sides, b0, t1, t0, U(b0, 1), U(t1, 0), U(t0, 1), uv, tone, nx, 0, nz);
             }
             if (!hideFront && occ[i - 1] == 0) Side(0, 1, 0, -1, Face(-1, -stepX, stepY, sideRect), top, bot);
             if (!hideBack && occ[i + 1] == 0) Side(2, 3, 0, 1, Face(1, stepX, stepY, sideRect), top, bot);
@@ -3733,7 +3794,7 @@ namespace Terrarium3D
 
         // Blades of wild grass on top of a block: a triangle each, seen from both sides.
         private static void EmitBlades(List<VertexPositionColorTexture> verts, int tx, int ty, int z, int slot, Color light,
-            ChunkMesh.BucketData meta = null, Vector3 baseScale = default, uint cell = VoxelLight3D.NoCell)
+            ChunkMesh.BucketData meta = null, Vector3 baseScale = default, uint cell = VoxelLight3D.NoCell, Ramps3D.Shape ground = default)
         {
             int count = GrassTop3D.Blades(tx, z);
             if (count == 0) return;
@@ -3744,6 +3805,7 @@ namespace Terrarium3D
                 float tall = 0.16f + (h >> 16 & 63) / 63f * 0.3f, bright = 0.92f + (h >> 12 & 15) * 0.02f;
                 var (sin, cos) = MathF.SinCos((h >> 22) * 0.0123f);
                 Vector3 foot = new(tx + (h & 255) / 255f, -ty - 0.02f, z + (h >> 8 & 255) / 255f);
+                foot.Y -= 1f - ground.Top(foot.X - tx, foot.Z - z);
                 Vector3 wide = new Vector3(cos, 0, sin) * 0.075f;
                 Color low = new(light.ToVector3() * bright * 0.75f), high = new(light.ToVector3() * bright * 1.2f);
                 VertexPositionColorTexture a = new(foot - wide, low, MapUv(Vector2.Zero, lawn)),
@@ -4566,6 +4628,8 @@ namespace Terrarium3D
                 Rectangle frame = ItemFrame(item.type, tex);
                 float scale = 0.85f / Math.Max(frame.Width, frame.Height);
                 float iz = Item3D.GetZ(item);
+                if (item.velocity.Y == 0f)
+                    iy += Ramps3D.Sink(ix, -item.Bottom.Y / 16f, iz);
                 Color shade = SpriteLight((int)ix, (int)-iy, iz, PropFloor);
                 DrawSprite(gd, tex, frame, right, ix, iy, scale, shade, zPos: iz);
             }

@@ -60,6 +60,9 @@ public class TerrariumConfig : ModConfig
     [DefaultValue(GrassStyle.Skin)]
     public GrassStyle GrassStyle { get; set; } = GrassStyle.Skin;
 
+    [DefaultValue(GroundShape.Cubes)]
+    public GroundShape GroundShape { get; set; } = GroundShape.Cubes;
+
     [DefaultValue(WebStyle.Tuft)]
     public WebStyle WebStyle { get; set; } = WebStyle.Tuft;
 

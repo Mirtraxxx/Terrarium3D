@@ -1380,8 +1380,10 @@ public static partial class Enemy3D
     }
 
     private static bool AabbHitsSolid(ref MobState s, float halfW, float height,
-        out int minIx, out int maxIx, out int minIy, out int maxIy, out int minIz, out int maxIz)
+        out int minIx, out int maxIx, out int minIy, out int maxIy, out int minIz, out int maxIz, Vector3 from = default, int axis = -1)
     {
+        if (Ramps3D.On)
+            return Ramps3D.Hits(from, s.Pos, halfW, height, axis, out minIx, out maxIx, out minIy, out maxIy, out minIz, out maxIz);
         minIx = int.MaxValue; maxIx = int.MinValue;
         minIy = int.MaxValue; maxIy = int.MinValue;
         minIz = int.MaxValue; maxIz = int.MinValue;
@@ -1415,13 +1417,20 @@ public static partial class Enemy3D
         if (velocity == 0f && axis != 1)
             return;
         float prevY = s.Pos.Y;
+        Vector3 from = s.Pos;
         switch (axis)
         {
             case 0: s.Pos.X += velocity * dt; break;
             case 2: s.Pos.Z += velocity * dt; break;
             case 1: s.Pos.Y += velocity * dt; break;
         }
-        if (!AabbHitsSolid(ref s, halfW, height, out int minIx, out int maxIx, out int minIy, out int maxIy, out int minIz, out int maxIz))
+        if (axis != 1 && Ramps3D.On)
+        {
+            Ramps3D.Follow(ref s.Pos, halfW, MathF.Abs(velocity * dt), wasOnGround && s.Vel.Y <= 0f);
+            if (s.Pos.Y != prevY && AabbHitsSolid(ref s, halfW, height, out _, out _, out _, out _, out _, out _, from, axis))
+                s.Pos.Y = prevY;
+        }
+        if (!AabbHitsSolid(ref s, halfW, height, out int minIx, out int maxIx, out int minIy, out int maxIy, out int minIz, out int maxIz, from, axis))
         {
             if (axis == 1)
                 s.OnGround = false;
@@ -1457,7 +1466,7 @@ public static partial class Enemy3D
                 }
                 else if (velocity < 0f)
                 {
-                    float landingY = maxIy + 1f;
+                    float landingY = Ramps3D.On ? Ramps3D.LandTop : maxIy + 1f;
                     if (landingY > prevY + 0.5f)
                     {
                         // Side voxel still overlapping (same wall-climb

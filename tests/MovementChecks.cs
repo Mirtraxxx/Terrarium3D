@@ -43,7 +43,7 @@ public static class MovementChecks
     // floor, and every number is read off their displacement per tick (px, vanilla signs: +y down).
     private const int FloorY = 150;
 
-    private static Player NewPlayer(params int[] accessories)
+    internal static Player NewPlayer(params int[] accessories)
     {
         var p = new Player { whoAmI = 0, active = true };
         for (int i = 0; i < accessories.Length; i++)
@@ -51,7 +51,7 @@ public static class MovementChecks
         return p;
     }
 
-    private static void Tick(Player p, bool jump, bool right)
+    internal static void Tick(Player p, bool jump, bool right)
     {
         Main.player[0] = p;
         double surface = Main.worldSurface;
@@ -144,7 +144,7 @@ public static class MovementChecks
         }
     }
 
-    private static void Flat()
+    internal static void Flat()
     {
         SyntheticWorld.Build();
         InitVanillaPlayer();

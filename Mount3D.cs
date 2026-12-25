@@ -896,6 +896,8 @@ public partial class Player3D
     // Room for a standing body of this height at the current feet position.
     public bool HasRoom(float height)
     {
+        if (Ramps3D.On)
+            return !Ramps3D.Hits(Position, Position, HalfWidth, height, -1, out _, out _, out _, out _, out _, out _);
         int y1 = (int)MathF.Floor(Position.Y + height - 0.01f);
         for (int x = (int)MathF.Floor(Position.X - HalfWidth); x <= (int)MathF.Floor(Position.X + HalfWidth - Eps); x++)
         for (int y = (int)MathF.Floor(Position.Y + 0.05f); y <= y1; y++)

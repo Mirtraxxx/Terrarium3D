@@ -203,6 +203,11 @@ Configs: {
 			Tooltip: How grass blocks look in 3D. Changes right away, no reload.
 		}
 
+		GroundShape: {
+			Label: Ground Shape
+			Tooltip: How hills and caves are shaped in 3D. Ramps can be walked up without jumping. Bricks, wood and blocks you place stay square. Changes right away, no reload.
+		}
+
 		WebStyle: {
 			Label: Cobwebs
 			Tooltip: How cobwebs look in 3D. Changes right away, no reload.
@@ -343,6 +348,25 @@ Configs: {
 
 		Wild: {
 			Label: C: wild grass over dirt
+			Tooltip: ""
+		}
+	}
+
+	GroundShape: {
+		Tooltip: ""
+
+		Cubes: {
+			Label: A: cubes
+			Tooltip: ""
+		}
+
+		Soft: {
+			Label: B: soft edges
+			Tooltip: ""
+		}
+
+		Ramps: {
+			Label: C: full ramps
 			Tooltip: ""
 		}
 	}

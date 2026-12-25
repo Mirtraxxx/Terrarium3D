@@ -202,6 +202,8 @@ public static class World3D
     }
 
     // One-slot per-thread (tx, ty) cache for the sky-island horizontal span.
+    // `lastSkyTx` stays as an invalidation sentinel (tests reflect on it).
+    private static int lastSkyTx = int.MinValue;
     private static int _skySpanEpoch = 1;
     [ThreadStatic] private static (int Epoch, int Tx, int Ty, float MidX, float HalfW, bool SmallCloud, bool HasFeature) _skySpan;
 
@@ -240,6 +242,11 @@ public static class World3D
     private static void ComputeSkySpan(int tx, int ty,
         out float midX, out float halfW, out bool isSmallCloud, out bool hasFeature)
     {
+        if (Volatile.Read(ref lastSkyTx) == int.MinValue)
+        {
+            Interlocked.Increment(ref _skySpanEpoch);
+            Volatile.Write(ref lastSkyTx, 0);
+        }
         int epoch = Volatile.Read(ref _skySpanEpoch);
         if (_skySpan.Epoch == epoch && _skySpan.Tx == tx && _skySpan.Ty == ty)
         {
@@ -751,10 +758,7 @@ public static class World3D
 
     private static readonly int EnvFillThreads = int.TryParse(
         Environment.GetEnvironmentVariable("TERRARIUM3D_FILL_THREADS"), out int n) && n > 0 ? n : 0;
-    private static readonly ParallelOptions FillParallelOptions = new()
-    {
-        MaxDegreeOfParallelism = EnvFillThreads > 0 ? EnvFillThreads : Math.Clamp(Environment.ProcessorCount, 1, 9),
-    };
+    private static readonly ParallelOptions FillParallelOptions = new() { MaxDegreeOfParallelism = EnvFillThreads > 0 ? EnvFillThreads : Math.Clamp(Environment.ProcessorCount, 1, 9) };
 
     private readonly record struct BoxContext(
         bool HasRimRaise, bool HasSkyIsland, bool HasHive, bool HasCrimson,
@@ -847,6 +851,7 @@ public static class World3D
             _skyMemoW = 0;
         // A span cached before this call may predate an unreported tile change.
         Interlocked.Increment(ref _skySpanEpoch);
+        Volatile.Write(ref lastSkyTx, 0);
         try
         {
             int workers = FillParallelOptions.MaxDegreeOfParallelism;

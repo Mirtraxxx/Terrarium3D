@@ -48,3 +48,13 @@ public enum GrassStyle : byte
     Stripes = 2,
     Wild = 3
 }
+
+// How platforms look. Wood and Calm clear up where they are in the way, see PlatformClearing3D.
+// Wood: thick, with the 2D sprite round its edge. Calm: a thin floor, nearly clear from below.
+// Slats: two narrow boards a block with gaps, the first look.
+public enum PlatformStyle : byte
+{
+    Wood = 0,
+    Calm = 1,
+    Slats = 2
+}

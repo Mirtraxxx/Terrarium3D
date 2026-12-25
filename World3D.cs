@@ -894,6 +894,7 @@ public static class World3D
         DungeonEntrance3D.Reset();
         SkyIsland3D.Reset();
         Beehive3D.Reset();
+        CrimsonVeins3D.Reset();
         ClearOverrides();
         ActuatedVoxels.Clear();
         Natural3D.Reset();
@@ -2040,7 +2041,8 @@ public static class World3D
 
 
         private CaveDepth3D.Profile _depth;
-        private bool _round; // Relief3D decided the last voxel
+        private bool _round;   // Relief3D decided the last voxel
+        private bool _crimson; // CrimsonVeins3D decided the last voxel
 
         public bool Solid(in Env world, int z, out ushort tileType)
         {
@@ -2054,9 +2056,14 @@ public static class World3D
             // A cave open to the sky counts its mouth and the air over it; the round land shaped those.
             if (_round && ty < e.Surface - Relief3D.Widen)
                 return solid || e.Depth >= 60 && z != e.HomeZ && LivingTree(z, ref tileType);
-            return CaveDepth3D.Apply(ref _depth, tx, ty, Math.Clamp(z - e.HomeZ + e.Depth / 2, 0, e.Depth - 1),
-                e.Depth, e.Surface, e.Underworld, e.Organic, solid, ref tileType)
-                || e.Depth >= 60 && z != e.HomeZ && LivingTree(z, ref tileType);
+            if (_crimson)
+                return solid || e.Depth >= 60 && z != e.HomeZ && LivingTree(z, ref tileType);
+            bool result = CaveDepth3D.Apply(ref _depth, tx, ty, Math.Clamp(z - e.HomeZ + e.Depth / 2, 0, e.Depth - 1),
+                e.Depth, e.Surface, e.Underworld, e.Organic, solid, ref tileType);
+            if (result && tileType == TileID.Crimstone && e.Organic && e.Depth >= 60
+                && CrimsonVeins3D.TryOuterRock(tx, ty, z, e.Depth, e.Surface, e.HomeZ, out ushort outer))
+                tileType = outer;
+            return result || e.Depth >= 60 && z != e.HomeZ && LivingTree(z, ref tileType);
         }
 
         // What a mother tree adds to the air off the middle.
@@ -2085,6 +2092,7 @@ public static class World3D
         {
             tileType = 0;
             _round = false;
+            _crimson = false;
             if (e.Depth >= 60 && SkyIsland3D.TryFind(tx, ty, out var island)
                 && !island.IsHouseCell(tx, ty, z))
             {
@@ -2102,6 +2110,16 @@ public static class World3D
             // Organic relief only touches outer layers; HomeZ +/- 1 stays 100%
             // faithful to the vanilla 2D slice so the floor near home never breaks.
             int fromHome = Math.Abs(z - e.HomeZ);
+            if (e.Organic && fromHome >= 1 && e.Depth >= 60 && ty < e.Underworld - 10)
+            {
+                int crimson = CrimsonVeins3D.At(tx, ty, z, e.Depth, e.Surface, e.HomeZ);
+                if (crimson != CrimsonVeins3D.NoClaim)
+                {
+                    _crimson = true;
+                    tileType = (ushort)Math.Max(0, crimson);
+                    return crimson >= 0;
+                }
+            }
             bool organic = e.Organic && fromHome >= 2;
 
             NaturalTile t = Natural3D.At(tx, ty);
@@ -2814,6 +2832,7 @@ public static class World3D
         bool killTile = z == Home(tx, ty) && Main.tile[tx, ty].HasTile;
 
         Placing3D.Drop(tx, ty, z, killTile ? -1 : tileType);
+        Hazards3D.ClearOffHomePropState(tx, ty, z);
         long key = Key(tx, ty, z);
         ActuatedVoxels.Remove(key);
         SetOverride(key, 0);
@@ -3106,6 +3125,7 @@ public static class World3D
         // Crafting3D drops its placed objects itself.
         bool killTile = z == Home(tx, ty) && Main.tile[tx, ty].HasTile;
         Placing3D.Drop(tx, ty, z, killTile || Crafting3D.IsPlacedObject(type) ? -1 : type);
+        Hazards3D.ClearOffHomePropState(tx, ty, z);
         SetOverride(Key(tx, ty, z), 0);
 
         if (killTile)
@@ -3163,6 +3183,9 @@ public static class World3D
             int dx = tx - centerTx;
             int dy = ty - centerTy;
             if (dx * dx + dy * dy > range * range)
+                continue;
+            if (TryGetOverride(tx, ty, z, out ushort lightType) && Hazards3D.IsToggleableBuffProp(lightType)
+                && !Hazards3D.IsOffHomePropLit(tx, ty, z))
                 continue;
             outPositions.Add(new Vector3(tx + 0.5f, -(ty + 0.5f), z + 0.5f));
             if (!addVanillaLight)

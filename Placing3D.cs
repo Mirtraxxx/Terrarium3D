@@ -22,7 +22,31 @@ public static class Placing3D
 {
     private static readonly Dictionary<(int Tx, int Ty, int Z), int> PlacedItems = new();
 
-    public static void Reset() => PlacedItems.Clear();
+    // The sheet row of placed platforms that are not plain wood. Voxels only store the tile type.
+    private static readonly Dictionary<(int Tx, int Ty, int Z), int> PlatformRows = new();
+
+    public static void Reset()
+    {
+        PlacedItems.Clear();
+        PlatformRows.Clear();
+    }
+
+    private static void Remember((int Tx, int Ty, int Z) at, int itemType)
+    {
+        PlacedItems[at] = itemType;
+        if (ContentSamples.ItemsByType.TryGetValue(itemType, out Item item) && item.placeStyle > 0 && SmartTools3D.IsPlatformItem(item))
+            PlatformRows[at] = item.placeStyle * 18;
+        else
+            PlatformRows.Remove(at);
+    }
+
+    internal static void CopyPlatformRows(Rectangle tiles, Dictionary<(int Tx, int Ty, int Z), int> into)
+    {
+        into.Clear();
+        foreach (var (at, row) in PlatformRows)
+            if (tiles.Contains(at.Tx, at.Ty))
+                into[at] = row;
+    }
 
     // The item a player placed at this cell off the vanilla layer, 0 if none.
     internal static int PlacedItem(int tx, int ty, int z) => PlacedItems.GetValueOrDefault((tx, ty, z));
@@ -63,7 +87,7 @@ public static class Placing3D
         Tile tile = Main.tile[tx, ty];
         bool vanillaDrops = z == World3D.Home(tx, ty) && tile.HasTile && tile.TileType == type;
         if (!vanillaDrops && !Crafting3D.IsPlacedObject(type) && !Chest3D.IsChestTile(type) && !Door3D.IsClosedDoorTile(type))
-            PlacedItems[(tx, ty, z)] = paid.type;
+            Remember((tx, ty, z), paid.type);
         if (--paid.stack <= 0)
             paid.TurnToAir();
         return true;
@@ -288,6 +312,7 @@ public static class Placing3D
     // tileType -1: only a placed item counts.
     internal static (int Item, int Stack) Take(int tx, int ty, int z, int tileType)
     {
+        PlatformRows.Remove((tx, ty, z));
         if (PlacedItems.Remove((tx, ty, z), out int placed))
             return (placed, 1);
         if (tileType < 0)
@@ -340,7 +365,7 @@ public static class Placing3D
         int[] cells = tag.GetIntArray("placedCells");
         for (int i = 0; i + 3 < cells.Length; i += 4)
             if (cells[i + 3] < names.Count && ItemID.Search.TryGetId(names[cells[i + 3]], out int type))
-                PlacedItems[(cells[i], cells[i + 1], cells[i + 2])] = type;
+                Remember((cells[i], cells[i + 1], cells[i + 2]), type);
     }
 }
 

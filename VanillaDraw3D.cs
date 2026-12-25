@@ -71,6 +71,7 @@ public static class VanillaDraw3D
     private static Texture2D _white;
     private static Texture2D _ribbonTex;
     private static Texture2D _softCrossTex;
+    private static Vector3[] _whipAnchors = new Vector3[64];
 
     // Capture state
     private static bool _capturing;
@@ -1038,10 +1039,10 @@ public static class VanillaDraw3D
         {
             var strip = _strips[s];
             if (strip.Count < 2) continue;
-        bool isEmpress = strip.ProjType == ProjectileID.EmpressBlade;
-        Texture2D tex = strip.IsFinalFractal ? GetRibbonTex(gd)
-            : isEmpress ? GetSoftCrossTex(gd)
-            : GetWhite(gd);
+            bool isEmpress = strip.ProjType == ProjectileID.EmpressBlade;
+            Texture2D tex = strip.IsFinalFractal ? GetRibbonTex(gd)
+                : isEmpress ? GetSoftCrossTex(gd)
+                : GetWhite(gd);
             EnsureVerts((strip.Count - 1) * 6);
 
             Vector3 prevP = default, prevSide = default;
@@ -1196,7 +1197,8 @@ public static class VanillaDraw3D
         Vector3[] whipAnchors = null;
         if (isAttachProj && isWhip)
         {
-            whipAnchors = new Vector3[_sprites.Count];
+            if (_whipAnchors.Length < _sprites.Count) Array.Resize(ref _whipAnchors, Math.Max(_sprites.Count, _whipAnchors.Length * 2));
+            whipAnchors = _whipAnchors;
             float mcY = Main.player[proj.owner].MountedCenter.Y;
             float maxAlongPx = 1f;
             for (int k = 0; k < _sprites.Count; k++)
@@ -1442,7 +1444,7 @@ public static class VanillaDraw3D
                 if (!isTip && isFpAttach)
                 {
                     float segLen = 0.22f;
-                    for (int n = i + 1; n < whipAnchors.Length; n++)
+                    for (int n = i + 1; n < _sprites.Count; n++)
                     {
                         float dSq = Vector3.DistanceSquared(whipAnchors[n], anchor);
                         if (dSq > 0.002f) { segLen = MathF.Min(0.85f, MathF.Sqrt(dSq)); break; }
@@ -1470,7 +1472,7 @@ public static class VanillaDraw3D
             if (isAttachProj && isWhip && whipAnchors != null)
             {
                 Vector3 segDir = Vector3.Zero;
-                for (int n = i + 1; n < whipAnchors.Length; n++)
+                for (int n = i + 1; n < _sprites.Count; n++)
                     if (Vector3.DistanceSquared(whipAnchors[n], anchor) > 0.002f) { segDir = whipAnchors[n] - anchor; break; }
                 if (segDir.LengthSquared() <= 0.002f)
                     for (int pIdx = i - 1; pIdx >= 0; pIdx--)

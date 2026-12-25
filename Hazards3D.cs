@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Reflection;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.Audio;
 using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
+using Terraria.ModLoader.IO;
 using Terraria.ObjectData;
 using Terraria.WorldBuilding;
 
@@ -17,7 +19,7 @@ public sealed class Hazards3D : ModSystem
 {
     private const float TouchMargin = 0.035f; // ~0.56 px, matches vanilla HurtTiles +/-0.5 px + Skin
     private const float SuffocateInset = 0.125f; // 2 px inset, matches vanilla Suffocate
-    private const float BuffReachZ = 28f; // depth radius for 3D area buffs (covers arenas, blocks 40-layer leaks)
+    internal const float BuffReachZ = 28f; // depth radius for 3D area buffs (covers arenas, blocks 40-layer leaks)
     private const long TyStride = 256L;
     private const long TxStride = 65536L * 256L;
 
@@ -50,11 +52,41 @@ public sealed class Hazards3D : ModSystem
         Reset();
     }
 
-    public override void OnWorldLoad() => Reset();
-
+    public override void ClearWorld() => Reset();
+    public override void OnWorldLoad() => ClearRuntimeState();
     public override void OnWorldUnload() => Reset();
 
-    internal static void Reset()
+    public override void SaveWorldData(TagCompound tag)
+    {
+        if (UnlitOffHomeProps.Count == 0)
+            return;
+        var data = new int[UnlitOffHomeProps.Count * 3];
+        int idx = 0;
+        foreach (var (tx, ty, z) in UnlitOffHomeProps)
+        {
+            if (!World3D.TryGetOverride(tx, ty, z, out ushort type) || !IsToggleableBuffProp(type))
+                continue;
+            data[idx++] = tx;
+            data[idx++] = ty;
+            data[idx++] = z;
+        }
+        if (idx > 0)
+        {
+            if (idx != data.Length)
+                Array.Resize(ref data, idx);
+            tag["unlitBuffProps"] = data;
+        }
+    }
+
+    public override void LoadWorldData(TagCompound tag)
+    {
+        UnlitOffHomeProps.Clear();
+        int[] data = tag.GetIntArray("unlitBuffProps");
+        for (int i = 0; i + 2 < data.Length; i += 3)
+            UnlitOffHomeProps.Add((data[i], data[i + 1], data[i + 2]));
+    }
+
+    private static void ClearRuntimeState()
     {
         _inLocalUpdate = false;
         _localPlayer = null;
@@ -63,6 +95,13 @@ public sealed class Hazards3D : ModSystem
         _breathHandledPlayer = null;
         Sticky = -1;
         _buffVersion = -1;
+        AreaBuffVfx3D.InvalidateCache();
+    }
+
+    internal static void Reset()
+    {
+        ClearRuntimeState();
+        UnlitOffHomeProps.Clear();
     }
 
     internal static bool ConsumeVanillaBreathHandled(Player local, Player3D body)
@@ -713,7 +752,118 @@ public sealed class Hazards3D : ModSystem
     }
 
     private static readonly List<(int Tx, int Ty, int Z, int Type)> _buffProps = new();
+    private static readonly HashSet<(int Tx, int Ty, int Z)> UnlitOffHomeProps = new();
     private static int _buffVersion = -1;
+
+    internal static bool IsBuffPropTile(int type) => GivesAreaBuff(type);
+
+    internal static bool IsToggleableBuffProp(int type) => type is TileID.Campfire or TileID.Fireplace
+        or TileID.WaterCandle or TileID.PeaceCandle or TileID.ShadowCandle;
+
+    internal static bool IsOffHomePropLit(int tx, int ty, int z) => !UnlitOffHomeProps.Contains((tx, ty, z));
+
+    internal static void ClearOffHomePropState(int tx, int ty, int z) => UnlitOffHomeProps.Remove((tx, ty, z));
+
+    internal static IReadOnlyList<(int Tx, int Ty, int Z, int Type)> GetCachedBuffProps()
+    {
+        GatherBuffProps();
+        return _buffProps;
+    }
+
+    internal static bool ToggleOffHomePropLit(int tx, int ty, int z)
+    {
+        if (!World3D.TryGetOverride(tx, ty, z, out ushort type) || !IsToggleableBuffProp(type))
+            return false;
+        var key = (tx, ty, z);
+        if (!UnlitOffHomeProps.Remove(key))
+            UnlitOffHomeProps.Add(key);
+        World3D.NotifyExternalTileEdit(tx, ty);
+        try { SoundEngine.PlaySound(SoundID.Mech, new Vector2(tx * 16f, ty * 16f)); } catch { }
+        return true;
+    }
+
+    internal static bool TryRayHitToggleableOffHome(Vector3 eye, Vector3 dirNorm, float maxDist,
+        out int bestTx, out int bestTy, out int bestZ, out float bestT)
+    {
+        bestTx = bestTy = bestZ = 0;
+        bestT = maxDist;
+        bool found = false;
+        GatherBuffProps();
+        for (int i = 0; i < _buffProps.Count; i++)
+        {
+            var (tx, ty, z, type) = _buffProps[i];
+            if (!IsToggleableBuffProp(type))
+                continue;
+            if (z == World3D.HomeOf(tx, ty) && Main.tile[tx, ty].HasTile && Main.tile[tx, ty].TileType == type)
+                continue;
+            Vector3 min, max;
+            if (type is TileID.Campfire or TileID.Fireplace)
+            {
+                min = new Vector3(tx - 0.5f, -(ty + 1.2f), z - 0.1f);
+                max = new Vector3(tx + 1.5f, -(ty - 0.3f), z + 1.1f);
+            }
+            else
+            {
+                min = new Vector3(tx, -(ty + 1), z);
+                max = new Vector3(tx + 1, -ty, z + 1);
+            }
+            if (!Interact3D.RayIntersectsBox(eye, dirNorm, min, max, out float tEnter) || tEnter > bestT)
+                continue;
+            found = true;
+            bestT = tEnter;
+            bestTx = tx;
+            bestTy = ty;
+            bestZ = z;
+        }
+        return found;
+    }
+
+    // Vanilla SceneMetrics scan rectangle in tile coords centered on a world position (px).
+    internal static Rectangle GetBuffScanRect(Vector2 scanCenterWorld)
+    {
+        Point center = scanCenterWorld.ToTileCoordinates();
+        return WorldUtils.ClampToWorld(new Rectangle(
+            center.X - Main.buffScanAreaWidth / 2,
+            center.Y - Main.buffScanAreaHeight / 2,
+            Main.buffScanAreaWidth,
+            Main.buffScanAreaHeight));
+    }
+
+    // Single source of truth: is `point` (blocks, +Y up) inside the active range of the buff object at (tx, ty, propZ)?
+    // Matches vanilla's SceneMetrics rectangle in x/y and BuffReachZ in depth.
+    internal static bool IsInAreaBuffRange(int tx, int ty, float propZ, Vector3 point)
+    {
+        Rectangle rect = GetBuffScanRect(new Vector2(point.X * 16f, -point.Y * 16f));
+        return tx >= rect.Left && tx < rect.Right && ty >= rect.Top && ty < rect.Bottom
+            && MathF.Abs(propZ - point.Z) <= BuffReachZ;
+    }
+
+    // Exact world-space bounds (blocks, +Y up) where an object at (tx, ty, propZ) grants its buff.
+    // Derived from the same Main.buffScanAreaWidth/Height and BuffReachZ constants as IsInAreaBuffRange.
+    internal static void GetObjectBuffBounds(int tx, int ty, float propZ, out Vector3 min, out Vector3 max)
+    {
+        int halfW = Main.buffScanAreaWidth / 2;
+        int halfH = Main.buffScanAreaHeight / 2;
+        int reachNegX = Main.buffScanAreaWidth - 1 - halfW;
+        int reachPosX = halfW;
+        int reachNegY = Main.buffScanAreaHeight - 1 - halfH;
+        int reachPosY = halfH;
+        min = new Vector3(tx - reachNegX, -(ty + reachPosY + 1), propZ - BuffReachZ);
+        max = new Vector3(tx + reachPosX + 1, -(ty - reachNegY), propZ + BuffReachZ);
+    }
+
+    internal static bool IsHomeTileBuffActive(int tx, int ty, Tile tile) => tile.TileType switch
+    {
+        TileID.Campfire => tile.TileFrameY < 36,
+        TileID.Fireplace => tile.TileFrameX < 54,
+        TileID.WaterCandle or TileID.PeaceCandle or TileID.ShadowCandle => tile.TileFrameX < 18,
+        TileID.CatBast => tile.TileFrameX < 72,
+        TileID.HangingLanterns => (tile.TileFrameY >= 324 && tile.TileFrameY <= 358)
+            || (tile.TileFrameY >= 252 && tile.TileFrameY <= 286),
+        TileID.Banners => tile.TileFrameX >= 396 || tile.TileFrameY >= 54,
+        TileID.Sunflower or TileID.GardenGnome => true,
+        _ => false
+    };
 
     private static bool GivesAreaBuff(int type) => type is TileID.Campfire or TileID.Fireplace or TileID.HangingLanterns
         or TileID.Sunflower or TileID.CatBast or TileID.Banners or TileID.WaterCandle or TileID.PeaceCandle
@@ -738,12 +888,8 @@ public sealed class Hazards3D : ModSystem
     private static void ApplyAreaBuffs3D(SceneMetrics metrics, Vector2 scanCenterWorld)
     {
         float playerZ = TerrariumSystem.Player.Position.Z;
-        Point center = scanCenterWorld.ToTileCoordinates();
-        Rectangle rect = WorldUtils.ClampToWorld(new Rectangle(
-            center.X - Main.buffScanAreaWidth / 2,
-            center.Y - Main.buffScanAreaHeight / 2,
-            Main.buffScanAreaWidth,
-            Main.buffScanAreaHeight));
+        Vector3 scanPoint = new(scanCenterWorld.X / 16f, -scanCenterWorld.Y / 16f, playerZ);
+        Rectangle rect = GetBuffScanRect(scanCenterWorld);
 
         metrics.HasCampfire = false;
         metrics.HasHeartLantern = false;
@@ -771,7 +917,7 @@ public sealed class Hazards3D : ModSystem
                 continue;
 
             float propZ = GetHomeTilePropZ(i, j, tile);
-            if (MathF.Abs(propZ - playerZ) > BuffReachZ)
+            if (!IsInAreaBuffRange(i, j, propZ, scanPoint))
                 continue;
 
             switch (type)
@@ -829,9 +975,7 @@ public sealed class Hazards3D : ModSystem
         {
             foreach ((int tx, int ty, int z, int type) in _buffProps)
             {
-                if (tx < rect.Left || tx >= rect.Right || ty < rect.Top || ty >= rect.Bottom)
-                    continue;
-                if (MathF.Abs((z + 0.5f) - playerZ) > BuffReachZ)
+                if (!IsInAreaBuffRange(tx, ty, z + 0.5f, scanPoint))
                     continue;
                 // Avoid double-counting vanilla-layer tiles already counted in the Main.tile pass.
                 if (z == World3D.HomeOf(tx, ty) && Main.tile[tx, ty].HasTile && Main.tile[tx, ty].TileType == type)
@@ -841,16 +985,20 @@ public sealed class Hazards3D : ModSystem
                 {
                     case TileID.Campfire:
                     case TileID.Fireplace:
-                        metrics.HasCampfire = true;
+                        if (IsOffHomePropLit(tx, ty, z))
+                            metrics.HasCampfire = true;
                         break;
                     case TileID.WaterCandle:
-                        waterCandles++;
+                        if (IsOffHomePropLit(tx, ty, z))
+                            waterCandles++;
                         break;
                     case TileID.PeaceCandle:
-                        peaceCandles++;
+                        if (IsOffHomePropLit(tx, ty, z))
+                            peaceCandles++;
                         break;
                     case TileID.ShadowCandle:
-                        shadowCandles++;
+                        if (IsOffHomePropLit(tx, ty, z))
+                            shadowCandles++;
                         break;
                     case TileID.CatBast:
                         metrics.HasCatBast = true;

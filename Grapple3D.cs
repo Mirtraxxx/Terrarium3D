@@ -22,6 +22,40 @@ public static partial class Grapple3D
     private const float LatchHalf = 5f / 16f;   // AI_007 latches with a 10x10 px box
     private const float TeleportJump = 8f;      // blocks in one tick: no hook or pull moves that fast
     private const float AimReach = 80f;
+    internal const float AimAssistMaxDegrees = 4f;
+
+    internal readonly record struct AimResult(
+        bool HasHook,
+        bool CanCatch,
+        bool AimAssisted,
+        (int X, int Y, int Z) Anchor,
+        Vector3 Spot,
+        Vector3 Direction,
+        float DistancePx,
+        float MaxRangePx,
+        int HookType);
+
+    private static readonly Vector2[] AssistOffsets = BuildAssistOffsets();
+
+    internal static AimResult LastAim { get; private set; }
+
+    private static Vector2[] BuildAssistOffsets()
+    {
+        var list = new List<Vector2>(12);
+        AddRing(list, 1.8f, 4);
+        AddRing(list, 3.6f, 8);
+        return list.ToArray();
+
+        static void AddRing(List<Vector2> dst, float degrees, int count)
+        {
+            float r = MathF.Tan(MathHelper.ToRadians(degrees));
+            for (int i = 0; i < count; i++)
+            {
+                float a = MathHelper.TwoPi * i / count;
+                dst.Add(new Vector2(MathF.Cos(a) * r, MathF.Sin(a) * r));
+            }
+        }
+    }
 
     internal sealed class Hook
     {
@@ -35,7 +69,6 @@ public static partial class Grapple3D
     }
 
     private static readonly List<Hook> Hooks = new();
-    private static readonly HashSet<(int, int, int)> Blacklist = new();
     private static string _warnedKey;
     private static readonly Func<Player, Item, bool> CanUseItem = typeof(Player)
         .GetMethod("ItemCheck_CheckCanUse", BindingFlags.NonPublic | BindingFlags.Instance)
@@ -53,8 +86,8 @@ public static partial class Grapple3D
     internal static void Reset()
     {
         Hooks.Clear();
-        Blacklist.Clear();
         _warnedKey = null;
+        LastAim = default;
     }
 
     private static bool In3D(Player p) => TerrariumSystem.Active3D && !Main.gameMenu
@@ -121,11 +154,10 @@ public static partial class Grapple3D
         int type = item.shoot;
         if (!(ProjectileLoader.CanUseGrapple(type, player) ?? UnderLimit(player, item)))
             return;
-        UpdateBlacklist();
         SoundEngine.PlaySound(item.UseSound, player.position);
         if (ProjectileID.Sets.SingleGrappleHook[type])
-            foreach (Projectile p in Owned(player))
-                if (ProjectileID.Sets.SingleGrappleHook[p.type])
+            for (int i = 0; i < Main.maxProjectiles; i++)
+                if (Main.projectile[i] is { active: true } p && p.owner == player.whoAmI && ProjectileID.Sets.SingleGrappleHook[p.type])
                     p.Kill();
         if (type is 256 or 652 && Count(player, type, type) > 1)
             Oldest(player, type)?.Kill();
@@ -144,7 +176,9 @@ public static partial class Grapple3D
             body.Velocity = velocity;
         }
         Vector3 center = Center(body);
-        Vector3 dir = Aim(body, center, type);
+        AimResult aim = EvaluateAimFor(player, body, item, type, center);
+        LastAim = aim;
+        Vector3 dir = aim.Direction;
         int index = Projectile.NewProjectile(player.GetSource_ItemUse(item), center.X * 16f, -center.Y * 16f,
             dir.X * item.shootSpeed, -dir.Y * item.shootSpeed, type, item.damage, item.knockBack, player.whoAmI);
         Projectile shot = Main.projectile[index];
@@ -167,8 +201,9 @@ public static partial class Grapple3D
     private static int Count(Player player, int from, int to)
     {
         int count = 0;
-        foreach (Projectile p in Owned(player))
-            if (p.type >= from && p.type <= to)
+        int owner = player.whoAmI;
+        for (int i = 0; i < Main.maxProjectiles; i++)
+            if (Main.projectile[i] is { active: true } p && p.owner == owner && p.type >= from && p.type <= to)
                 count++;
         return count;
     }
@@ -176,8 +211,11 @@ public static partial class Grapple3D
     private static Projectile Oldest(Player player, int type)
     {
         Projectile oldest = null;
-        foreach (Projectile p in Owned(player))
-            if ((type < 0 ? p.aiStyle == ProjAIStyleID.Hook : p.type == type) && (oldest == null || p.timeLeft < oldest.timeLeft))
+        int owner = player.whoAmI;
+        for (int i = 0; i < Main.maxProjectiles; i++)
+            if (Main.projectile[i] is { active: true } p && p.owner == owner
+                && (type < 0 ? p.aiStyle == ProjAIStyleID.Hook : p.type == type)
+                && (oldest == null || p.timeLeft < oldest.timeLeft))
                 oldest = p;
         return oldest;
     }
@@ -198,12 +236,19 @@ public static partial class Grapple3D
         {
             int thrown = Count(player, 646, 649);
             bool attached = false;
-            foreach (Projectile p in Owned(player))
-                attached |= p.type is >= 646 and <= 649 && p.ai[0] == 2f;
+            int owner = player.whoAmI;
+            for (int i = 0; i < Main.maxProjectiles; i++)
+                if (Main.projectile[i] is { active: true } p && p.owner == owner
+                    && p.type is >= 646 and <= 649 && p.ai[0] == 2f)
+                {
+                    attached = true;
+                    break;
+                }
             return !(thrown > 4 || !attached && thrown > 3);
         }
-        foreach (Projectile p in Owned(player))
-            if (p.type == type && p.ai[0] != 2f)
+        int me = player.whoAmI;
+        for (int i = 0; i < Main.maxProjectiles; i++)
+            if (Main.projectile[i] is { active: true } p && p.owner == me && p.type == type && p.ai[0] != 2f)
                 return false; // still flying
         return true;
     }
@@ -211,34 +256,155 @@ public static partial class Grapple3D
     private static int NextLunar(Player player)
     {
         int last = -1, time = -1;
-        foreach (Projectile p in Owned(player))
-            if (p.type is >= 646 and <= 649 && (time == -1 || time < p.timeLeft))
+        int owner = player.whoAmI;
+        for (int i = 0; i < Main.maxProjectiles; i++)
+            if (Main.projectile[i] is { active: true } p && p.owner == owner
+                && p.type is >= 646 and <= 649 && (time == -1 || time < p.timeLeft))
                 (last, time) = (p.type, p.timeLeft);
         return last is >= 646 and < 649 ? last + 1 : 646;
     }
 
-    // The open cells around attached hooks: a new shot does not catch the same platform again.
-    private static void UpdateBlacklist()
+    // Open cells around attached hooks: a new shot does not catch the same platform again.
+    private static bool IsBlacklisted(int x, int y, int z)
     {
-        Blacklist.Clear();
-        foreach (Hook h in Hooks)
+        for (int i = 0; i < Hooks.Count; i++)
         {
-            if (!h.Attached)
+            Hook h = Hooks[i];
+            if (!h.Projectile.active || h.Projectile.type != h.Type || !h.Attached)
                 continue;
-            var (x, y, z) = h.Anchor;
-            for (int dx = -1; dx <= 1; dx++)
-            for (int dy = -1; dy <= 1; dy++)
-            for (int dz = -1; dz <= 1; dz++)
-                if (!World3D.IsSolid(x + dx, y + dy, z + dz))
-                    Blacklist.Add((x + dx, y + dy, z + dz));
+            var (ax, ay, az) = h.Anchor;
+            if (Math.Abs(x - ax) <= 1 && Math.Abs(y - ay) <= 1 && Math.Abs(z - az) <= 1)
+                return !World3D.IsSolid(x, y, z);
         }
+        return false;
     }
 
-    // From the player toward whatever is under the crosshair (or the diorama cursor).
-    private static Vector3 Aim(Player3D body, Vector3 center, int type)
+    // Zero-allocation evaluation of what firing the player's equipped hook will do right now.
+    // Shares the same ray, range, catch, blacklist, rail-spacing, and flight-step rules as Fire/Step.
+    internal static AimResult EvaluateAim(Player player, Player3D body)
     {
-        Vector3 eye = body.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
-        Vector3 look = new(-MathF.Sin(body.Yaw) * MathF.Cos(body.Pitch), MathF.Sin(body.Pitch),
+        if (player == null || body == null)
+            return LastAim = default;
+        Item item = player.QuickGrapple_GetItemToUse();
+        if (item == null || item.IsAir || item.shoot <= 0)
+            return LastAim = default;
+        int type = item.shoot;
+        if (type == ProjectileID.DualHookBlue && Count(player, type, type) > 0)
+            type = ProjectileID.DualHookRed;
+        if (item.type == ItemID.LunarHook)
+            type = NextLunar(player);
+        return LastAim = EvaluateAimFor(player, body, item, type, Center(body));
+    }
+
+    private static int KindOf(int type)
+    {
+        if (type < ProjectileID.Count || ModLoader.Mods.Length == 0)
+            return type;
+        return ProjectileLoader.GetProjectile(type) is { AIType: > 0 } modded ? modded.AIType : type;
+    }
+
+    private static AimResult EvaluateAimFor(Player player, Player3D body, Item item, int type, Vector3 center)
+    {
+        GetLookRay(body, center, out Vector3 eye, out Vector3 look);
+        int kind = KindOf(type);
+        float rangePx = Range(kind);
+        float speedBlocks = item.shootSpeed / 16f;
+        Vector3 defaultTarget = TerrariumSystem.DioramaMode && MathF.Abs(look.Z) > 1e-3f
+            ? eye + look * ((center.Z - eye.Z) / look.Z)
+            : eye + look * AimReach;
+        Vector3 defaultDir = defaultTarget - center;
+        defaultDir = defaultDir.LengthSquared() > 1e-4f ? Vector3.Normalize(defaultDir) : look;
+
+        // 1. Direct look ray: never overridden by aim help when it hits something catchable in range.
+        bool directHit = TryCastVoxel(eye, look, AimReach, kind, out var dCell, out Vector3 dPoint, out _, out bool dCatchable, out _);
+        if (directHit && dCatchable)
+        {
+            Vector3 dir = dPoint - center;
+            dir = dir.LengthSquared() > 1e-4f ? Vector3.Normalize(dir) : look;
+            if (SimulateFlight(center, dir, speedBlocks, rangePx, kind, out var latchCell, out Vector3 latchPos))
+            {
+                Vector3 spot = latchCell == dCell ? dPoint : latchPos;
+                float distPx = Vector3.Distance(center, spot) * 16f;
+                return new AimResult(true, true, false, latchCell, spot, dir, distPx, rangePx, type);
+            }
+        }
+
+        // 2. Light aim help (<= 4 degrees): catches near-misses on platform edges and corners in range,
+        // never overriding a valid direct hit, never picking behind a solid wall or out of range.
+        float maxRayDist = MathF.Min(AimReach, rangePx / 16f + Vector3.Distance(eye, center) + 1.5f);
+        if (rangePx > 0f && speedBlocks > 0f)
+        {
+            Vector3 right = Vector3.Cross(look, Vector3.UnitY);
+            if (right.LengthSquared() < 1e-5f)
+                right = Vector3.Cross(look, Vector3.UnitZ);
+            right.Normalize();
+            Vector3 up = Vector3.Normalize(Vector3.Cross(right, look));
+
+            bool found = false;
+            float bestDot = -1f;
+            float bestDistSq = float.MaxValue;
+            (int X, int Y, int Z) bestAnchor = default;
+            Vector3 bestSpot = default;
+            Vector3 bestDir = default;
+
+            for (int i = 0; i < AssistOffsets.Length; i++)
+            {
+                Vector2 off = AssistOffsets[i];
+                Vector3 aLook = Vector3.Normalize(look + right * off.X + up * off.Y);
+                if (!TryCastVoxel(eye, aLook, maxRayDist, kind, out var aCell, out Vector3 aPoint, out _, out bool aCatchable, out _))
+                    continue;
+                if (!aCatchable)
+                    continue;
+
+                // Aim slightly inward toward the voxel center so edge hits latch cleanly.
+                Vector3 mid = Middle(aCell);
+                Vector3 aimPoint = Vector3.Lerp(aPoint, mid, 0.15f);
+                Vector3 toAim = aimPoint - center;
+                if (toAim.LengthSquared() <= 1e-4f)
+                    continue;
+                Vector3 dir = Vector3.Normalize(toAim);
+
+                // Ensure unobstructed sightline from camera and firing origin (never behind a wall).
+                if (!HasClearSightline(eye, aimPoint, aCell) || !HasClearSightline(center, aimPoint, aCell))
+                    continue;
+                if (!SimulateFlight(center, dir, speedBlocks, rangePx, kind, out var latchCell, out _))
+                    continue;
+
+                float dot = Vector3.Dot(look, Vector3.Normalize(aimPoint - eye));
+                float distSq = Vector3.DistanceSquared(center, aimPoint);
+                if (!found || dot > bestDot + 1e-5f || (MathF.Abs(dot - bestDot) <= 1e-5f && distSq < bestDistSq))
+                {
+                    found = true;
+                    bestDot = dot;
+                    bestDistSq = distSq;
+                    bestAnchor = latchCell;
+                    bestSpot = latchCell == aCell ? aPoint : Middle(latchCell);
+                    bestDir = dir;
+                }
+            }
+
+            if (found)
+                return new AimResult(true, true, true, bestAnchor, bestSpot, bestDir,
+                    MathF.Sqrt(bestDistSq) * 16f, rangePx, type);
+        }
+
+        // Direct hit existed but was out of range: still fire along the exact look direction toward it.
+        if (directHit)
+        {
+            Vector3 missDir = dPoint - center;
+            missDir = missDir.LengthSquared() > 1e-4f ? Vector3.Normalize(missDir) : look;
+            return new AimResult(true, false, false, dCell, dPoint, missDir,
+                Vector3.Distance(center, dPoint) * 16f, rangePx, type);
+        }
+        return new AimResult(true, false, false, default, defaultTarget, defaultDir,
+            Vector3.Distance(center, defaultTarget) * 16f, rangePx, type);
+    }
+
+    // From the player's camera toward the crosshair (or the diorama cursor).
+    private static void GetLookRay(Player3D body, Vector3 center, out Vector3 eye, out Vector3 look)
+    {
+        eye = body.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+        look = new Vector3(-MathF.Sin(body.Yaw) * MathF.Cos(body.Pitch), MathF.Sin(body.Pitch),
             -MathF.Cos(body.Yaw) * MathF.Cos(body.Pitch));
         if (TerrariumSystem.DioramaMode)
         {
@@ -254,21 +420,174 @@ public static partial class Grapple3D
             TerrariumSystem.GetChaseCamera(body, out Vector3 camera, out look);
             eye = camera + look * MathF.Max(0f, Vector3.Dot(center - camera, look));
         }
-        Vector3 target = TerrariumSystem.DioramaMode && MathF.Abs(look.Z) > 1e-3f
-            ? eye + look * ((center.Z - eye.Z) / look.Z)
-            : eye + look * AimReach;
-        for (float t = 0f; t < AimReach; t += 0.1f)
+    }
+
+    private static bool IsSolidWall(ushort tile)
+        => tile < Main.tileSolid.Length && Main.tileSolid[tile]
+            && (tile >= Main.tileSolidTop.Length || !Main.tileSolidTop[tile]);
+
+    // Fast zero-allocation 3D DDA traversal (Amanatides & Woo) in world voxel coordinates.
+    private static bool TryCastVoxel(Vector3 origin, Vector3 dir, float maxDist, int kind,
+        out (int X, int Y, int Z) cell, out Vector3 hitPoint, out float hitDist, out bool catchable, out bool solidWall)
+    {
+        cell = default;
+        hitPoint = origin;
+        hitDist = 0f;
+        catchable = false;
+        solidWall = false;
+
+        int wx = (int)MathF.Floor(origin.X);
+        int wy = (int)MathF.Floor(origin.Y);
+        int wz = (int)MathF.Floor(origin.Z);
+
+        int stepX = dir.X > 0f ? 1 : dir.X < 0f ? -1 : 0;
+        int stepY = dir.Y > 0f ? 1 : dir.Y < 0f ? -1 : 0;
+        int stepZ = dir.Z > 0f ? 1 : dir.Z < 0f ? -1 : 0;
+
+        float tDeltaX = stepX != 0 ? MathF.Abs(1f / dir.X) : float.MaxValue;
+        float tDeltaY = stepY != 0 ? MathF.Abs(1f / dir.Y) : float.MaxValue;
+        float tDeltaZ = stepZ != 0 ? MathF.Abs(1f / dir.Z) : float.MaxValue;
+
+        float tMaxX = stepX > 0 ? (wx + 1f - origin.X) * tDeltaX : stepX < 0 ? (origin.X - wx) * tDeltaX : float.MaxValue;
+        float tMaxY = stepY > 0 ? (wy + 1f - origin.Y) * tDeltaY : stepY < 0 ? (origin.Y - wy) * tDeltaY : float.MaxValue;
+        float tMaxZ = stepZ > 0 ? (wz + 1f - origin.Z) * tDeltaZ : stepZ < 0 ? (origin.Z - wz) * tDeltaZ : float.MaxValue;
+
+        float t = 0f;
+        for (int iter = 0; iter < 256 && t <= maxDist; iter++)
         {
-            Vector3 point = eye + look * t;
-            var (x, y, z) = Cell(point);
-            if (TryGetVoxel(x, y, z, out ushort tile) && Holds(tile, type))
+            int tx = wx, ty = -wy - 1, tz = wz;
+            if (TryGetVoxel(tx, ty, tz, out ushort tile))
             {
-                target = point;
-                break;
+                bool holds = Holds(tile, kind);
+                bool solid = IsSolidWall(tile);
+                if (holds || solid)
+                {
+                    cell = (tx, ty, tz);
+                    hitDist = t;
+                    hitPoint = origin + dir * t;
+                    solidWall = solid;
+                    catchable = holds && !IsBlacklisted(tx, ty, tz) && !NextToRailHook(cell);
+                    return true;
+                }
+            }
+
+            if (tMaxX <= tMaxY && tMaxX <= tMaxZ)
+            {
+                t = tMaxX;
+                tMaxX += tDeltaX;
+                wx += stepX;
+            }
+            else if (tMaxY <= tMaxZ)
+            {
+                t = tMaxY;
+                tMaxY += tDeltaY;
+                wy += stepY;
+            }
+            else
+            {
+                t = tMaxZ;
+                tMaxZ += tDeltaZ;
+                wz += stepZ;
             }
         }
-        Vector3 dir = target - center;
-        return dir.LengthSquared() > 1e-4f ? Vector3.Normalize(dir) : look;
+        return false;
+    }
+
+    private static bool HasClearSightline(Vector3 from, Vector3 to, (int X, int Y, int Z) target)
+    {
+        Vector3 delta = to - from;
+        float maxDist = delta.Length();
+        if (maxDist <= 1e-4f)
+            return true;
+        Vector3 dir = delta / maxDist;
+        int wx = (int)MathF.Floor(from.X);
+        int wy = (int)MathF.Floor(from.Y);
+        int wz = (int)MathF.Floor(from.Z);
+        int stepX = dir.X > 0f ? 1 : dir.X < 0f ? -1 : 0;
+        int stepY = dir.Y > 0f ? 1 : dir.Y < 0f ? -1 : 0;
+        int stepZ = dir.Z > 0f ? 1 : dir.Z < 0f ? -1 : 0;
+        float tDeltaX = stepX != 0 ? MathF.Abs(1f / dir.X) : float.MaxValue;
+        float tDeltaY = stepY != 0 ? MathF.Abs(1f / dir.Y) : float.MaxValue;
+        float tDeltaZ = stepZ != 0 ? MathF.Abs(1f / dir.Z) : float.MaxValue;
+        float tMaxX = stepX > 0 ? (wx + 1f - from.X) * tDeltaX : stepX < 0 ? (from.X - wx) * tDeltaX : float.MaxValue;
+        float tMaxY = stepY > 0 ? (wy + 1f - from.Y) * tDeltaY : stepY < 0 ? (from.Y - wy) * tDeltaY : float.MaxValue;
+        float tMaxZ = stepZ > 0 ? (wz + 1f - from.Z) * tDeltaZ : stepZ < 0 ? (from.Z - wz) * tDeltaZ : float.MaxValue;
+
+        float t = 0f;
+        for (int iter = 0; iter < 160 && t < maxDist; iter++)
+        {
+            int tx = wx, ty = -wy - 1, tz = wz;
+            if (tx == target.X && ty == target.Y && tz == target.Z)
+                return true;
+            if (TryGetVoxel(tx, ty, tz, out ushort tile) && IsSolidWall(tile))
+                return false;
+            if (tMaxX <= tMaxY && tMaxX <= tMaxZ)
+            {
+                t = tMaxX;
+                tMaxX += tDeltaX;
+                wx += stepX;
+            }
+            else if (tMaxY <= tMaxZ)
+            {
+                t = tMaxY;
+                tMaxY += tDeltaY;
+                wy += stepY;
+            }
+            else
+            {
+                t = tMaxZ;
+                tMaxZ += tDeltaZ;
+                wz += stepZ;
+            }
+        }
+        return true;
+    }
+
+    // Mirrors Step() + AI() + TryLatch() without allocating or mutating any projectile.
+    private static bool SimulateFlight(Vector3 center, Vector3 dir, float speedBlocksPerUpdate,
+        float rangePx, int kind, out (int X, int Y, int Z) anchor, out Vector3 latchPos)
+    {
+        anchor = default;
+        latchPos = center;
+        if (rangePx <= 0f || speedBlocksPerUpdate <= 0f)
+            return false;
+        Vector3 pos = center;
+        Vector3 vel = dir * speedBlocksPerUpdate;
+        float limit = rangePx + 0.01f;
+        for (int step = 0; step < 300; step++)
+        {
+            float distance = Vector3.Distance(center, pos) * 16f;
+            bool outOfRange = distance > limit;
+            if (TryFindLatchCell(pos, dir, kind, out anchor))
+            {
+                latchPos = Surface(anchor, pos - vel * 2f, Middle(anchor));
+                return true;
+            }
+            if (outOfRange)
+                return false;
+            pos += vel * LiquidScale(pos);
+        }
+        return false;
+    }
+
+    private static bool TryFindLatchCell(Vector3 at, Vector3 along, int kind, out (int X, int Y, int Z) best)
+    {
+        var (x0, y0, z0) = Cell(at - new Vector3(LatchHalf, -LatchHalf, LatchHalf));
+        var (x1, y1, z1) = Cell(at + new Vector3(LatchHalf, -LatchHalf, LatchHalf));
+        best = default;
+        float first = float.MaxValue;
+        for (int x = x0; x <= x1; x++)
+        for (int y = y0; y <= y1; y++)
+        for (int z = z0; z <= z1; z++)
+        {
+            var c = (x, y, z);
+            float order = Vector3.Dot(Middle(c) - at, along);
+            if (order < first && World3D.InBounds(x, y, z)
+                && TryGetVoxel(x, y, z, out ushort tile) && Holds(tile, kind)
+                && !IsBlacklisted(x, y, z) && !NextToRailHook(c))
+                (best, first) = (c, order);
+        }
+        return first < float.MaxValue;
     }
 
     // ------------------------------------------------------------------
@@ -427,7 +746,7 @@ public static partial class Grapple3D
         {
             var c = (x, y, z);
             float order = Vector3.Dot(Middle(c) - at, along); // the face the hook reaches first
-            if (order < first && CanLatch(hook.Projectile, player, kind, c) && !Blacklist.Contains(c) && !NextToRailHook(c))
+            if (order < first && CanLatch(hook.Projectile, player, kind, c) && !IsBlacklisted(x, y, z) && !NextToRailHook(c))
                 (best, first) = (c, order);
         }
         if (first < float.MaxValue)
@@ -598,12 +917,12 @@ public static partial class Grapple3D
 
     private static readonly (string Key, string Use)[] ModKeys =
     {
-        ("W", "andar"), ("A", "andar"), ("S", "andar"), ("D", "andar"), ("Space", "pular"),
-        ("C", "descer"),
-        (TerrariumSystem.CameraKey().ToString(), "camera"), ("F", "tocha rapida"),
-        ("G", "voltar a camada do meio"), ("R", "montaria e carrinho"), ("X", "dash"),
-        ("Up", "olhar"), ("Down", "olhar"), ("Left", "olhar"), ("Right", "olhar"),
-        ("Mouse1", "atacar e minerar"), ("Mouse2", "usar e colocar blocos"),
+        ("W", "move"), ("A", "move"), ("S", "move"), ("D", "move"), ("Space", "jump"),
+        ("C", "drop down"),
+        (TerrariumSystem.CameraKey().ToString(), "camera"), ("F", "quick torch"),
+        ("G", "return to middle layer"), ("R", "mount and minecart"), ("X", "dash"),
+        ("Up", "look"), ("Down", "look"), ("Left", "look"), ("Right", "look"),
+        ("Mouse1", "attack and mine"), ("Mouse2", "use and place blocks"),
     };
 
     // The first bound key that 3D mode also reads, with what it does there; null when none.
@@ -616,7 +935,7 @@ public static partial class Grapple3D
                     return entry;
             foreach (string other in toggle)
                 if (other == key)
-                    return (key, "alternar 2D/3D");
+                    return (key, "toggle 2D/3D");
         }
         return null;
     }
@@ -632,7 +951,102 @@ public static partial class Grapple3D
         if (Clash(bound, toggle) is not { } clash || clash.Key == _warnedKey)
             return;
         _warnedKey = clash.Key;
-        Main.NewText($"Gancho: a tecla {clash.Key} tambem faz \"{clash.Use}\" no modo 3D. As duas acoes acontecem juntas.", 255, 200, 90);
+        Main.NewText($"Hook: key {clash.Key} also does \"{clash.Use}\" in 3D mode. Both actions run together.", 255, 200, 90);
+    }
+
+    // ------------------------------------------------------------------
+    // Aim marker (zero allocation)
+    // ------------------------------------------------------------------
+
+    internal static void DrawAimMarker(SpriteBatch spriteBatch, Texture2D pixel, Player local, Player3D body,
+        Matrix viewProjection, int screenWidth, int screenHeight, bool showAtCrosshair)
+    {
+        if (spriteBatch == null || pixel == null || pixel.IsDisposed || local == null || body == null)
+            return;
+        AimResult aim = EvaluateAim(local, body);
+        if (!aim.HasHook)
+            return;
+
+        Vector2 crosshair = new(screenWidth * 0.5f, screenHeight * 0.5f);
+        if (!showAtCrosshair && TerrariumSystem.DioramaMode)
+            crosshair = new Vector2(PlayerInput.MouseX, PlayerInput.MouseY);
+
+        if (aim.CanCatch)
+        {
+            Vector2 at = crosshair;
+            bool projected = false;
+            if (aim.AimAssisted || TerrariumSystem.DioramaMode)
+            {
+                Vector4 clip = Vector4.Transform(new Vector4(aim.Spot, 1f), viewProjection);
+                if (clip.W > 0.01f)
+                {
+                    float ndcX = clip.X / clip.W;
+                    float ndcY = clip.Y / clip.W;
+                    at = new Vector2((ndcX * 0.5f + 0.5f) * screenWidth, (-ndcY * 0.5f + 0.5f) * screenHeight);
+                    projected = true;
+                }
+            }
+
+            Color color = aim.AimAssisted ? new Color(255, 214, 78, 235) : new Color(78, 236, 152, 235);
+            Color outline = new Color(0, 0, 0, 190);
+            DrawBrackets(spriteBatch, pixel, at, aim.AimAssisted ? 9f : 11f, color, outline, thick: 2);
+
+            if (aim.AimAssisted && projected)
+            {
+                // Tiny faint center dot at crosshair so the player feels the snap.
+                DrawDot(spriteBatch, pixel, crosshair, new Color(255, 214, 78, 120));
+            }
+        }
+        else
+        {
+            // Out of reach or nothing catchable: subtle dim coral corner ticks.
+            Color muted = new Color(235, 110, 100, 130);
+            Color outline = new Color(0, 0, 0, 110);
+            DrawCornerTicks(spriteBatch, pixel, crosshair, 10f, muted, outline);
+        }
+    }
+
+    private static void DrawDot(SpriteBatch sb, Texture2D px, Vector2 c, Color color)
+        => sb.Draw(px, new Rectangle((int)c.X - 1, (int)c.Y - 1, 3, 3), color);
+
+    private static void DrawBrackets(SpriteBatch sb, Texture2D px, Vector2 c, float r, Color color, Color outline, int thick)
+    {
+        int x0 = (int)MathF.Round(c.X - r), x1 = (int)MathF.Round(c.X + r);
+        int y0 = (int)MathF.Round(c.Y - r), y1 = (int)MathF.Round(c.Y + r);
+        int seg = 4;
+        // Draw 4 subtle L-brackets with dark 1px backing.
+        void Bar(int x, int y, int w, int h)
+        {
+            sb.Draw(px, new Rectangle(x - 1, y - 1, w + 2, h + 2), outline);
+            sb.Draw(px, new Rectangle(x, y, w, h), color);
+        }
+        // Top-left
+        Bar(x0, y0, seg, thick);
+        Bar(x0, y0, thick, seg);
+        // Top-right
+        Bar(x1 - seg + thick, y0, seg, thick);
+        Bar(x1, y0, thick, seg);
+        // Bottom-left
+        Bar(x0, y1, seg, thick);
+        Bar(x0, y1 - seg + thick, thick, seg);
+        // Bottom-right
+        Bar(x1 - seg + thick, y1, seg, thick);
+        Bar(x1, y1 - seg + thick, thick, seg);
+    }
+
+    private static void DrawCornerTicks(SpriteBatch sb, Texture2D px, Vector2 c, float r, Color color, Color outline)
+    {
+        int x0 = (int)MathF.Round(c.X - r), x1 = (int)MathF.Round(c.X + r);
+        int y0 = (int)MathF.Round(c.Y - r), y1 = (int)MathF.Round(c.Y + r);
+        void Tick(int x, int y)
+        {
+            sb.Draw(px, new Rectangle(x - 1, y - 1, 4, 4), outline);
+            sb.Draw(px, new Rectangle(x, y, 2, 2), color);
+        }
+        Tick(x0, y0);
+        Tick(x1, y0);
+        Tick(x0, y1);
+        Tick(x1, y1);
     }
 
     // ------------------------------------------------------------------

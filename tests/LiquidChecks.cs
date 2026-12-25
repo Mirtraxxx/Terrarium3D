@@ -373,7 +373,7 @@ public static class LiquidChecks
 
     private static (ulong Hash, int Count, VertexPositionColorTexture[] Vertices) Snapshot(int cx, int cy, bool fresh)
     {
-        typeof(World3D).GetField("lastSkyTx", Any).SetValue(null, int.MinValue);
+        World3D.ForgetSkySpan();
         if (fresh) Liquid3D.Reset();
         typeof(Liquid3D).GetMethod("Rebuild", Any).Invoke(null, new object[] { cx, cy, World3D.Depth, cy > 165 });
         return Meshed();
@@ -441,7 +441,6 @@ public static class LiquidChecks
 
         var rebuild = typeof(Liquid3D).GetMethod("Rebuild", Any);
         var touches = typeof(Liquid3D).GetMethod("EditsTouchLiquid", Any);
-        var lastSky = typeof(World3D).GetField("lastSkyTx", Any);
         var meshes = new[] { typeof(Liquid3D).GetField("Clear", Any).GetValue(null), typeof(Liquid3D).GetField("Molten", Any).GetValue(null) };
         var vertices = meshes[0].GetType().GetField("Vertices", Any);
         var count = meshes[0].GetType().GetField("Count", Any);
@@ -452,7 +451,7 @@ public static class LiquidChecks
         void Take(string kind, int cx, int cy)
         {
             // Unlogged tile writes leave World3D's one-slot sky span stale.
-            lastSky.SetValue(null, int.MinValue);
+            World3D.ForgetSkySpan();
             bool samePlace = cx == lastX && cy == lastY;
             bool skipped = samePlace && World3D.Version != version
                 && !(bool)touches.Invoke(null, new object[] { version });

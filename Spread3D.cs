@@ -270,6 +270,8 @@ public static class Spread3D
         Dirty.Clear();
     }
 
+    internal static bool HasMarks => _mark != null;
+
     // True when this column shows any conversion at all. `table`, type to type,
     // then holds for all its layers, unless the front is still on its way.
     internal static bool Marked(int x, int y, out ushort[] table)

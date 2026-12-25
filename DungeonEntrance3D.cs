@@ -269,6 +269,20 @@ internal sealed class DungeonEntrance3D
         => Math.Abs(x - Main.dungeonX) <= Radius && At(x, 0, World3D.Depth) is var _
             && current is { } d && x >= d.left - Apron - 2 && x <= d.right + Apron + 2;
 
+    internal static bool OverlapsBox(int x0, int y0, int x1, int y1, int depth)
+    {
+        if (depth < 60 || y0 >= (int)Main.worldSurface
+            || x1 <= Main.dungeonX - Radius || x0 > Main.dungeonX + Radius)
+            return false;
+        if (!scanned)
+        {
+            current = Detect();
+            scanned = true;
+        }
+        return current is { } d && y1 > d.top && y0 < d.surface
+            && x1 > d.center - Radius && x0 <= d.center + Radius;
+    }
+
     internal static Column At(int x, int y, int depth)
     {
         if (depth < 60 || y >= (int)Main.worldSurface || Math.Abs(x - Main.dungeonX) > Radius) return default;

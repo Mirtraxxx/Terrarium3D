@@ -31,6 +31,7 @@ internal static class LivingTree3D
         public int Base, RoomHalf;     // the ground row at the trunk; half the room's depth
     }
 
+    private static readonly object Gate = new();
     private static int _version = -1, _depth;
     private static LandShape _shape;
     private static readonly Dictionary<int, Tree[]> Near = new();
@@ -52,20 +53,23 @@ internal static class LivingTree3D
     internal static List<Found> All()
     {
         Natural3D.Ensure();
-        if (_found != null && _foundVersion == Natural3D.Version)
+        lock (Gate)
+        {
+            if (_found != null && _foundVersion == Natural3D.Version)
+                return _found;
+            Seen.Clear();
+            _found = new();
+            _foundVersion = Natural3D.Version;
+            int bottom = Math.Min(Main.maxTilesY, (int)Main.worldSurface);
+            for (int x = 0; x < Main.maxTilesX; x++)
+                for (int y = 10; y < bottom; y++)
+                {
+                    NaturalTile n = Natural3D.At(x, y);
+                    if (n.HasTile && IsWood(n.TileType) && !Seen.Contains(Key(x, y)))
+                        Grow(x, y);
+                }
             return _found;
-        Seen.Clear();
-        _found = new();
-        _foundVersion = Natural3D.Version;
-        int bottom = Math.Min(Main.maxTilesY, (int)Main.worldSurface);
-        for (int x = 0; x < Main.maxTilesX; x++)
-            for (int y = 10; y < bottom; y++)
-            {
-                NaturalTile n = Natural3D.At(x, y);
-                if (n.HasTile && IsWood(n.TileType) && !Seen.Contains(Key(x, y)))
-                    Grow(x, y);
-            }
-        return _found;
+        }
     }
 
     private static bool IsWood(ushort type) => type is TileID.LivingWood or TileID.LivingMahogany;
@@ -74,17 +78,20 @@ internal static class LivingTree3D
     private static Tree[] Around(int tx)
     {
         Natural3D.Ensure();
-        if (Natural3D.Version != _version || World3D.Depth != _depth || Relief3D.Shape != _shape)
+        lock (Gate)
         {
-            _version = Natural3D.Version;
-            _depth = World3D.Depth;
-            _shape = Relief3D.Shape;
-            Near.Clear();
-            foreach (Found f in All())
-                f.Grown = null;
+            if (Natural3D.Version != _version || World3D.Depth != _depth || Relief3D.Shape != _shape)
+            {
+                _version = Natural3D.Version;
+                _depth = World3D.Depth;
+                _shape = Relief3D.Shape;
+                Near.Clear();
+                foreach (Found f in All())
+                    f.Grown = null;
+            }
+            int strip = tx / Strip;
+            return Near.TryGetValue(strip, out var near) ? near : Gather(strip);
         }
-        int strip = tx / Strip;
-        return Near.TryGetValue(strip, out var near) ? near : Gather(strip);
     }
 
     // Apart from Around: its closure would be allocated on every lookup.
@@ -99,14 +106,33 @@ internal static class LivingTree3D
         return Near[strip] = found.ToArray();
     }
 
-    // What the trees add to one column: a bit for every layer.
-    internal static void Column(int tx, int ty, out UInt128 wood, out UInt128 leaves, out ushort woodType, out ushort leafType)
+    // Pre-populates every strip overlapping [x0, x1) on the main thread so parallel workers only read.
+    internal static bool OverlapsBox(int x0, int y0, int x1, int y1, int depth)
+    {
+        if (depth < 60 || All().Count == 0)
+            return false;
+        bool any = false;
+        for (int s = x0 / Strip, s1 = (x1 - 1) / Strip; s <= s1; s++)
+        {
+            Tree[] near = Around(s * Strip);
+            if (!any)
+                foreach (Tree t in near)
+                    if (x1 > t.Box.Left && x0 < t.Box.Right && y1 > t.Box.Top && y0 < t.Box.Bottom)
+                        { any = true; break; }
+        }
+        return any;
+    }
+
+    internal static Tree[] StripBuilt(int tx) => Near[tx / Strip];
+
+    internal static void ColumnFromStrip(Tree[] near, int tx, int ty, out UInt128 wood, out UInt128 leaves, out ushort woodType, out ushort leafType)
     {
         wood = leaves = 0;
         woodType = TileID.LivingWood;
         leafType = TileID.LeafBlock;
-        foreach (Tree t in Around(tx))
+        for (int k = 0; k < near.Length; k++)
         {
+            Tree t = near[k];
             if (!t.Box.Contains(tx, ty))
                 continue;
             int i = (ty - t.Box.Y) * t.Box.Width + tx - t.Box.X;
@@ -116,6 +142,10 @@ internal static class LivingTree3D
             leaves |= t.LeafBits[i];
         }
     }
+
+    // What the trees add to one column: a bit for every layer.
+    internal static void Column(int tx, int ty, out UInt128 wood, out UInt128 leaves, out ushort woodType, out ushort leafType)
+        => ColumnFromStrip(Around(tx), tx, ty, out wood, out leaves, out woodType, out leafType);
 
     // ---- what drawing needs ----
 

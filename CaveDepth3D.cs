@@ -76,6 +76,24 @@ public static class CaveDepth3D
         }
     }
 
+    internal static bool IsAirColumnInert(ref Profile p, int tx, int ty, int depth, int surface, int underworld, bool organic)
+    {
+        if (depth < 60 || (ty < surface && Width == CaveWidth.Today))
+            return true;
+        if (!p.Ready)
+            Load(ref p, tx, ty, depth, surface, underworld, organic);
+        return !p.Active && !p.Detail;
+    }
+
+    internal static bool IsSolidColumnInert(ref Profile p, int tx, int ty, int depth, int surface, int underworld, bool organic)
+    {
+        if (depth < 60 || (ty < surface && Width == CaveWidth.Today))
+            return true;
+        if (!p.Ready)
+            Load(ref p, tx, ty, depth, surface, underworld, organic);
+        return !p.Envelope && !p.Carves && p.Strata == 0 && p.ChestZ == 0 && p.Ore == 0;
+    }
+
     internal static bool Apply(ref Profile p, int tx, int ty, int z, int depth, int surface, int underworld,
         bool organic, bool solid, ref ushort type)
     {
@@ -88,7 +106,11 @@ public static class CaveDepth3D
         if (!p.Ready)
             Load(ref p, tx, ty, depth, surface, underworld, organic);
         if (!p.Active)
+        {
+            if (solid && IsOre(type))
+                type = ty >= surface ? p.Host : LawnAt(tx, ty, out ushort lawn) ? lawn : HostRock(tx, ty);
             return p.Detail ? Detail(in p, tx, ty, z, f, solid, ref type) : solid;
+        }
         if (p.ChestZ != 0 && Math.Abs(z - p.ChestZ) <= 1)
         {
             if (p.ChestFloor)
@@ -244,13 +266,13 @@ public static class CaveDepth3D
         }
         NaturalTile t = Natural3D.At(tx, ty);
         int home = depth / 2;
-        p.Active = true;
         if (ty >= surface)
             p.Host = HostRock(tx, ty);
         if (t.HasTile && IsOre(t.TileType))
         {
             p.Ore = t.TileType;
             OreShape(ref p, tx, ty, home, depth);
+            p.Active = true;
         }
         // Wide caves also take the band under the surface, which they only widen.
         bool shallow = ty < surface + 12;
@@ -268,7 +290,10 @@ public static class CaveDepth3D
         if (rock && p.PillarLo != NoLo)
             p.Rock = p.Ore != 0 ? p.Host : t.TileType;
         if (NearBuiltOrLiquid(tx, ty) || World3D.IsRoomWallTile(tx, ty))
+        {
+            p.Active |= p.PillarLo != NoLo;
             return;
+        }
         if (wide)
         {
             if (!shallow)
@@ -290,13 +315,13 @@ public static class CaveDepth3D
             p.Pillar = biome is Biome.Stone or Biome.Ice;
         }
         NearChest(ref p, tx, ty, depth, solidTile);
-        if (shallow)
-            return;
-        if (p.ChestZ != 0 || HoldsSomething(tx, ty) || IsSand(tx, ty) || IsSand(tx, ty - 1))
-            return;
-        Pocket(ref p, biome, tx, ty, home, depth);
-        if (rock)
-            Alcoves(ref p, tx, ty, home, depth);
+        if (!shallow && p.ChestZ == 0 && !HoldsSomething(tx, ty) && !IsSand(tx, ty) && !IsSand(tx, ty - 1))
+        {
+            Pocket(ref p, biome, tx, ty, home, depth);
+            if (rock)
+                Alcoves(ref p, tx, ty, home, depth);
+        }
+        p.Active |= p.Envelope || p.Carves || p.ChestZ != 0 || p.PillarLo != NoLo || p.Halls != 0;
     }
 
     // Open layers on one side of HomeZ. A hall (size 1) opens far past what a
@@ -392,7 +417,6 @@ public static class CaveDepth3D
             int lo = Math.Clamp((int)MathF.Round(center - half), 3, 250);
             int hi = Math.Clamp((int)MathF.Round(center + half), 3, 250);
             p.Halls = p.Halls << 16 | (uint)(lo | hi << 8);
-            p.Detail = true;
         }
     }
 
@@ -407,8 +431,18 @@ public static class CaveDepth3D
         {
             if (IsStrata(t.TileType))
             {
-                p.Strata = t.TileType;
-                p.Detail = true;
+                int y0 = Math.Max(0, ty - 7), y1 = Math.Min(Main.maxTilesY - 1, ty + 7);
+                for (int sy = y0; sy <= y1; sy++)
+                {
+                    if (sy == ty) continue;
+                    NaturalTile n = Natural3D.At(tx, sy);
+                    if (IsSolidTile(n) && IsStrata(n.TileType) && n.TileType != t.TileType)
+                    {
+                        p.Strata = t.TileType;
+                        p.Detail = true;
+                        break;
+                    }
+                }
             }
             if (IsNaturalRock(t.TileType) && !IsOre(t.TileType))
             {

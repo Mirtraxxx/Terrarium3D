@@ -93,6 +93,12 @@ public static class Natural3D
         return y < GroundTop(x) - 24; // room for its trees and the hills at the glass
     }
 
+    internal static void EnsureGroundTop()
+    {
+        if (Main.maxTilesX > 0 && Main.maxTilesY > 0)
+            GroundTop(0);
+    }
+
     // The highest row of that ground in a column.
     internal static int GroundTop(int x)
     {

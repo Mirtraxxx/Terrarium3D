@@ -48,7 +48,7 @@ internal static class Relief3D
             TerrariumSystem.Player.LeaveRock();
     }
 
-    private sealed class Plan
+    internal sealed class Plan
     {
         public int Version, Surface, Width, Depth, First, Rows;
         public bool[] Round;        // per column
@@ -76,44 +76,82 @@ internal static class Relief3D
     private static readonly object Gate = new();
     private static volatile Plan _plan;
 
+    internal static Plan GetPlan(int depth, int surface)
+        => Shape == LandShape.Stretched || depth < 60 ? null : Current(depth, surface);
+
+    internal static int DriftFast(Plan p, int tx, int ty, int depth, int surface)
+        => Shape != LandShape.Round || p == null || tx < 0 || tx >= p.Width ? 0
+            : ty < surface - Widen ? Drift(p, tx, ty)
+            : CrimsonVeins3D.Drift(tx, ty, depth, surface);
+
+    internal readonly struct ColumnView
+    {
+        private readonly Plan _p;
+        private readonly int _tx, _ty, _center, _topBase, _surface;
+        private readonly NaturalTile _t;
+        private readonly byte _reach, _ring;
+        private readonly ushort _lining, _besideFill;
+        private readonly bool _kept, _living, _solid, _loose, _roundOrSea;
+        public readonly bool Active, AtLand;
+
+        public ColumnView(Plan p, int tx, int ty, int surface, in NaturalTile t)
+        {
+            _p = p; _tx = tx; _ty = ty; _surface = surface; _t = t;
+            _center = p.Depth / 2 + Drift(p, tx, ty);
+            _topBase = tx * p.Depth;
+            AtLand = ty >= p.Land[tx] - 24;
+            _roundOrSea = p.Round[tx] || p.Sea[tx];
+            Active = _roundOrSea || !p.Fixed[tx];
+            if (!Active) return;
+            int row = ty - p.First, cellIdx = row >= 0 ? tx * p.Rows + row : -1;
+            _kept = cellIdx >= 0 && p.Kept[cellIdx];
+            _reach = cellIdx >= 0 ? p.Reach[cellIdx] : (byte)0;
+            _besideFill = cellIdx >= 0 ? p.Fill[cellIdx] : (ushort)0;
+            _lining = p.Lining[tx]; _ring = p.Ring[tx];
+            _living = Living(t); _solid = IsSolid(t); _loose = ty < p.Ground[tx];
+        }
+
+        public int At(int z, bool besideTree = false)
+        {
+            if (!Active || (!besideTree && _living))
+                return NoClaim;
+            Plan p = _p;
+            int away = Math.Abs(z - _center);
+            if ((!_roundOrSea && away < p.Span) || (_kept && away < p.Span))
+                return NoClaim;
+            int top = p.Top[_topBase + z];
+            if (_ty < top)
+                return Air;
+            bool solid = _solid && !besideTree;
+            if (_reach >= away && !besideTree)
+                return _loose && solid && away <= 3 ? _t.TileType : Air;
+            int from = Math.Clamp(_tx + p.Bend[_topBase + z], 0, p.Width - 1);
+            ushort cover = p.Cover[from], under = p.Under[from];
+            bool ring = _lining != 0 && away <= _ring;
+            if (_ty == top)
+                return ring ? _lining - 1 : cover;
+            ushort rock = under;
+            if (solid && !Building(_t) && !(_ty - top <= 3 && _t.TileType is TileID.Stone or TileID.ClayBlock))
+                rock = Soil(_t.TileType);
+            else if (!solid && _ty >= p.Land[_tx] && _besideFill > 0)
+                rock = (ushort)(_besideFill - 1);
+            if (_lining != 0 && !ring && Evil(rock) && _ty < _surface - Widen)
+                rock = under;
+            // Like in 2D, soil has grass on it where it is open to the air, here on this layer.
+            if (rock == under && _ty - top < GrassRows || solid && Soil(_t.TileType) != _t.TileType)
+                if (Open(p, _tx, _ty, z, away))
+                    return solid && Soil(_t.TileType) != _t.TileType ? _t.TileType : cover;
+            return rock;
+        }
+    }
+
     // What the round land has in a voxel off the middle: a block type, Air, or NoClaim.
     // `besideTree`: past the surface of the Living Tree the 2D map has there.
     internal static int At(int tx, int ty, int z, int depth, int surface, bool besideTree = false)
     {
         if (Shape == LandShape.Stretched || depth < 60 || ty >= surface + 2)
             return NoClaim;
-        Plan p = Current(depth, surface);
-        int row = ty - p.First, away = Math.Abs(z - depth / 2 - Drift(p, tx, ty));
-        if (!p.Claims(tx, away) || row >= 0 && away < p.Span && p.Kept[tx * p.Rows + row])
-            return NoClaim;
-        byte reach = row < 0 ? (byte)0 : p.Reach[tx * p.Rows + row];
-        int top = p.Top[tx * depth + z];
-        NaturalTile t = Natural3D.At(tx, ty);
-        // World3D shapes the trunks and boughs of Living Trees, and asks for what is around them.
-        if (!besideTree && Living(t))
-            return NoClaim;
-        if (ty < top)
-            return Air;
-        bool solid = IsSolid(t) && !besideTree;
-        if (reach >= away && !besideTree)
-            return Loose(p, tx, ty) && solid && away <= 3 ? t.TileType : Air;
-        int from = Math.Clamp(tx + p.Bend[tx * depth + z], 0, p.Width - 1);
-        ushort cover = p.Cover[from], under = p.Under[from];
-        bool ring = p.Lining[tx] != 0 && away <= p.Ring[tx];
-        if (ty == top)
-            return ring ? p.Lining[tx] - 1 : cover;
-        ushort rock = under;
-        if (solid && !Building(t) && !(ty - top <= 3 && t.TileType is TileID.Stone or TileID.ClayBlock))
-            rock = Soil(t.TileType);
-        else if (!solid && ty >= p.Land[tx] && row >= 0 && p.Fill[tx * p.Rows + row] is > 0 and ushort beside)
-            rock = (ushort)(beside - 1);
-        if (p.Lining[tx] != 0 && !ring && Evil(rock) && ty < surface - Widen)
-            rock = under;
-        // Like in 2D, soil has grass on it where it is open to the air, here on this layer.
-        if (rock == under && ty - top < GrassRows || solid && Soil(t.TileType) != t.TileType)
-            if (Open(p, tx, ty, z, away))
-                return solid && Soil(t.TileType) != t.TileType ? t.TileType : cover;
-        return rock;
+        return new ColumnView(Current(depth, surface), tx, ty, surface, Natural3D.At(tx, ty)).At(z, besideTree);
     }
 
     // Over a deep chasm the 2D ground is its far bottom, so its rim counts as sky; not here.

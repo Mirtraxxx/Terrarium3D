@@ -2153,14 +2153,16 @@ namespace Terrarium3D
             }
         }
 
-        // What each depth of water lets through: LightingEngine's forest water.
+        // What each depth of water lets through: LightingEngine's forest water, down to a dim blue
+        // rather than black, so the seabed can be seen from the seabed.
         private static readonly Vector3[] WaterDim = BuildWaterDim();
 
         private static Vector3[] BuildWaterDim()
         {
             var dim = new Vector3[MaxWaterDepth + 1];
             for (int d = 0; d < dim.Length; d++)
-                dim[d] = new Vector3(MathF.Pow(0.8008f, d), MathF.Pow(0.8736f, d), MathF.Pow(0.9237f, d));
+                dim[d] = Vector3.Max(new Vector3(MathF.Pow(0.8008f, d), MathF.Pow(0.8736f, d), MathF.Pow(0.9237f, d)),
+                    new Vector3(0.38f, 0.46f, 0.50f));
             return dim;
         }
 
@@ -2448,7 +2450,7 @@ namespace Terrarium3D
                 }
             }
             // DiscWall: the real Sunplate shell at HomeZ ± 6 encloses the house;
-            // generic RoomZMin/RoomZMax quads would float inside it.
+            // a room's own quads would float inside it.
             if (t.WallType != WallID.None && t.WallType != WallID.DiscWall && !DungeonEntrance3D.At(tx, ty, World3D.Depth).Owned)
             {
                 // Suppress floating sky ribbons: Living walls above the
@@ -2474,9 +2476,9 @@ namespace Terrarium3D
                     if (isRoom)
                     {
                         // Flush inside the cozy room, not 18 apart.
-                        int off = World3D.Home(tx, ty) - World3D.HomeZ;
-                        frontVoxel = Math.Max(0, World3D.RoomZMin + off - 1);
-                        backVoxel = Math.Min(depth - 1, World3D.RoomZMax + off + 1);
+                        (int first, int last) = World3D.RoomSpan(tx, ty);
+                        frontVoxel = first - 1;
+                        backVoxel = last + 1;
                         zFront = frontVoxel + 1.04f;
                         zBack = backVoxel - 0.04f;
                     }
@@ -2557,7 +2559,8 @@ namespace Terrarium3D
                     continue; // platform, drawn with the voxels
                 if (oz == World3D.HomeOf(tx, ty) && t.HasTile && t.TileType == propType)
                     continue;
-                int modelFx = Chest3D.TryGetPlaced(tx, ty, oz, out var placedChest) ? placedChest.Style * 36 : 0;
+                int modelFx = Chest3D.TryGetPlaced(tx, ty, oz, out var placedChest) ? placedChest.Style * 36
+                    : propType == TileID.AdamantiteForge && Crafting3D.TryGetPlaced(tx, ty, oz, out var forge) ? forge.Style * 54 : 0;
                 int modelFy = propType == TileID.Torches ? 22 * SmartTools3D.TorchStyle(tx, ty, oz)
                     : propType == TileID.Campfire && !Hazards3D.IsOffHomePropLit(tx, ty, oz) ? 36 : 0;
                 if (EmitModelAt(chunk, models, propType, modelFx, modelFy, tx, ty, oz + 0.5f, 0))
@@ -3329,7 +3332,7 @@ namespace Terrarium3D
             {
                 TileID.Containers or TileID.Containers2 or TileID.Pots or TileID.Heart => (2, 2),
                 TileID.WorkBenches or TileID.Anvils => (2, 1),
-                TileID.Tables or TileID.Furnaces or TileID.Campfire => (3, 2),
+                TileID.Tables or TileID.Furnaces or TileID.Hellforge or TileID.AdamantiteForge or TileID.Campfire => (3, 2),
                 TileID.Chairs => (1, 2),
                 TileID.Torches => (1, 1),
                 _ => (0, 0)
@@ -3470,7 +3473,11 @@ namespace Terrarium3D
                     Part(0, 1.67f, 0, 0.72f, 0.02f, 0.72f, new(57, 31, 28));
                     break;
                 case TileID.Furnaces:
-                    Color stone = new(125, 122, 132);
+                case TileID.Hellforge:
+                case TileID.AdamantiteForge: // its second style is the titanium one
+                    Color stone = type == TileID.Hellforge ? new(134, 52, 50)
+                        : type == TileID.Furnaces ? new(125, 122, 132)
+                        : fx < 54 ? new(190, 46, 78) : new(98, 116, 124);
                     Part(0, 0, 0, 2.9f, 0.3f, 1.6f, stone);
                     for (int i = -1; i <= 1; i += 2)
                         Part(i * 1.05f, 0.3f, 0, 0.72f, 1, 1.5f, stone);

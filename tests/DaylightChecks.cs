@@ -87,7 +87,8 @@ internal static class DaylightChecks
             Assert(beach.R > 200, "beach is dark");
             Assert(shelf.R > 130 && shelf.R < 190, $"2 deep: {shelf.R}");
             Assert(middle.B > middle.R + 40 && middle.G > middle.R, $"6 deep is not dim blue: {middle}");
-            Assert(bed.R <= 100 && bed.B <= 100, $"20 deep has full daylight: {bed}");
+            Assert(bed.R <= 100 && bed.B < middle.B, $"20 deep has full daylight: {bed}");
+            Assert(bed.G >= 100, $"20 deep is too dark to see: {bed}");
             Color Coral(int x, int y) => Brightest(renderer, x, y, 1, 1, Layer.Prop);
             Assert(Coral(1022, 107).R > 200 && Coral(1038, 127).R <= 100, "coral ignores the water above");
 

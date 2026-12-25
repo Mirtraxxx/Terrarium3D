@@ -169,7 +169,9 @@ public static class FirstPerson3D
             LiquidID.Lava => (0.2f, 7f, new Vector3(0.72f, 0.22f, 0.02f)),
             LiquidID.Honey => (0.5f, 12f, new Vector3(0.66f, 0.45f, 0.07f) * MathF.Max(0.6f, light)),
             LiquidID.Shimmer => (3f, 28f, new Vector3(0.55f, 0.47f, 0.78f)),
-            _ => (2f, 30f, WaterColor().ToVector3() * (0.6f * light))
+            // Paler than the water itself: everything beyond the fog has this colour, and full blue
+            // swallowed the shapes in front of it.
+            _ => (6f, 55f, Vector3.Lerp(WaterColor().ToVector3(), new Vector3(0.45f, 0.75f, 0.85f), 0.35f) * (0.7f * light))
         };
     }
 

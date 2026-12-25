@@ -577,6 +577,42 @@ public static class RendererChecks
         }
     }
 
+    // Hell's towers are far deeper than houses: their painted wall stands at the shell, not
+    // across the middle of the room, the shell is their brick all over, and the forge is a model.
+    public static void HellRooms()
+    {
+        Fresh();
+        World3D.UnderworldLayerOverride = 240;
+        try
+        {
+            SyntheticWorld.Fill(80, 236, 130, 275, TileID.Ash);
+            SyntheticWorld.Room(96, 246, 114, 258, TileID.ObsidianBrick, WallID.ObsidianBrickUnsafe);
+            for (int i = 0; i < 6; i++)
+                SyntheticWorld.Set(104 + i % 3, 256 + i / 3, TileID.Hellforge, i % 3 * 18, i / 3 * 18);
+            World3D.Reset();
+            foreach (int z in new[] { World3D.HellRoomZMin - 1, World3D.HellRoomZMax + 1 })
+                for (int x = 98; x <= 112; x++)
+                    Checks.Assert(World3D.TryGetTileType(x, 252, z, out ushort shell) && shell == TileID.ObsidianBrick, $"shell at {x},252,{z} is {shell}");
+            var renderer = NewRenderer();
+            Settle(renderer, View(105, 254, true));
+            var walls = new HashSet<float>();
+            int forge = 0, flat = 0;
+            foreach (var chunk in renderer.Chunks)
+                foreach (var range in chunk.Ranges)
+                    for (int i = range.Start; i < range.Start + range.Count; i++)
+                    {
+                        Vector3 p = chunk.CpuVertices[i].Position;
+                        if (range.Layer is Layer.WallBack or Layer.WallFront && p.X > 98 && p.X < 112 && p.Y < -248 && p.Y > -255)
+                            walls.Add(MathF.Round(p.Z));
+                        if (range.Layer == Layer.Models && p.X >= 104 && p.X <= 107 && p.Y <= -256 && p.Y >= -258) forge++;
+                        if (range.Type == TileID.Hellforge) flat++;
+                    }
+            Checks.Assert(walls.All(z => z <= World3D.HellRoomZMin || z >= World3D.HellRoomZMax + 1), $"painted walls at depths {string.Join(", ", walls)}");
+            Checks.Assert(forge > 100 && flat == 0, $"the forge is {forge} model corners and {flat} flat ones");
+        }
+        finally { World3D.UnderworldLayerOverride = null; }
+    }
+
     // Palms keep vanilla's frames: TileFrameY is the lean in pixels, the sheet row is the
     // sand below, and the tile at the top is the crown. They stand scattered over the depth
     // and fall to an axe where they are drawn.
@@ -896,8 +932,8 @@ public static class RendererChecks
 
         // 125 crosses a chunk border.
         foreach (var (left, type, style) in new[] {
-            (102, TileID.Hellforge, 0), (107, TileID.Sawmill, 0), (112, TileID.Loom, 0),
-            (117, TileID.MythrilAnvil, 1), (125, TileID.AdamantiteForge, 1), (130, TileID.Bookcases, 4) })
+            (102, TileID.TinkerersWorkbench, 0), (107, TileID.Sawmill, 0), (112, TileID.Loom, 0),
+            (117, TileID.MythrilAnvil, 1), (125, TileID.AlchemyTable, 0), (130, TileID.Bookcases, 4) })
         {
             string name = $"{TileID.Search.GetName(type)} style {style}";
             int already = Quads(type).Count;

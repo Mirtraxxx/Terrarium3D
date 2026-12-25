@@ -346,6 +346,12 @@ public static class RefWorld3D
         WallID.GrayBrick => TileID.GrayBrick,
         WallID.RedBrick => TileID.RedBrick,
         WallID.SandstoneBrick => TileID.SandstoneBrick,
+        WallID.ObsidianBrick or WallID.ObsidianBrickUnsafe => TileID.ObsidianBrick,
+        WallID.HellstoneBrick or WallID.HellstoneBrickUnsafe => TileID.HellstoneBrick,
+        WallID.BlueDungeonUnsafe or WallID.BlueDungeonSlabUnsafe or WallID.BlueDungeonTileUnsafe => TileID.BlueDungeonBrick,
+        WallID.GreenDungeonUnsafe or WallID.GreenDungeonSlabUnsafe or WallID.GreenDungeonTileUnsafe => TileID.GreenDungeonBrick,
+        WallID.PinkDungeonUnsafe or WallID.PinkDungeonSlabUnsafe or WallID.PinkDungeonTileUnsafe => TileID.PinkDungeonBrick,
+        WallID.LihzahrdBrickUnsafe => TileID.LihzahrdBrick,
         _ => TileID.Stone,
     };
 

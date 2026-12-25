@@ -345,6 +345,15 @@ public static class World3D
             or WallID.LihzahrdBrickUnsafe or WallID.DiscWall;
     }
 
+    // The open layers of the room this walled tile is in: Hell's towers are far deeper than houses.
+    internal static (int Min, int Max) RoomSpan(int tx, int ty)
+    {
+        if (ty >= UnderworldY && IsHellRuinedWall(Natural3D.At(tx, ty).WallType))
+            return (HellRoomZMin, HellRoomZMax);
+        int off = Home(tx, ty) - HomeZ;
+        return (Math.Max(1, RoomZMin + off), Math.Min(Depth - 2, RoomZMax + off));
+    }
+
     public static bool IsRoomWallTile(int tx, int ty)
     {
         if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
@@ -392,6 +401,12 @@ public static class World3D
         WallID.GrayBrick => TileID.GrayBrick,
         WallID.RedBrick => TileID.RedBrick,
         WallID.SandstoneBrick => TileID.SandstoneBrick,
+        WallID.ObsidianBrick or WallID.ObsidianBrickUnsafe => TileID.ObsidianBrick,
+        WallID.HellstoneBrick or WallID.HellstoneBrickUnsafe => TileID.HellstoneBrick,
+        WallID.BlueDungeonUnsafe or WallID.BlueDungeonSlabUnsafe or WallID.BlueDungeonTileUnsafe => TileID.BlueDungeonBrick,
+        WallID.GreenDungeonUnsafe or WallID.GreenDungeonSlabUnsafe or WallID.GreenDungeonTileUnsafe => TileID.GreenDungeonBrick,
+        WallID.PinkDungeonUnsafe or WallID.PinkDungeonSlabUnsafe or WallID.PinkDungeonTileUnsafe => TileID.PinkDungeonBrick,
+        WallID.LihzahrdBrickUnsafe => TileID.LihzahrdBrick,
         _ => TileID.Stone,
     };
 
@@ -1313,15 +1328,14 @@ public static class World3D
         if (!inNaturalRoom)
             return home + 0.5f;
 
-        int zMin = Math.Max(1, RoomZMin + home - HomeZ);
-        int zMax = Math.Min(Depth - 2, RoomZMax + home - HomeZ);
+        (int zMin, int zMax) = RoomSpan(tx, ty);
 
         bool flatWallDecor = tileType is TileID.Painting2X3 or TileID.Painting3X2
             or TileID.Painting3X3 or TileID.Painting6X4 or TileID.Banners;
         bool wallHugging = flatWallDecor
             || tileType is TileID.Containers or TileID.Containers2 or TileID.Dressers
             or TileID.Bookcases or TileID.WorkBenches or TileID.Furnaces or TileID.Anvils
-            or TileID.MythrilAnvil or TileID.Loom or TileID.Extractinator or TileID.Pianos
+            or TileID.Hellforge or TileID.AdamantiteForge or TileID.MythrilAnvil or TileID.Loom or TileID.Extractinator or TileID.Pianos
             or TileID.GrandfatherClocks or TileID.Kegs or TileID.Statues
             or TileID.TinkerersWorkbench or TileID.HeavyWorkBench or TileID.Sawmill
             or TileID.CookingPots or TileID.AlchemyTable or TileID.Beds

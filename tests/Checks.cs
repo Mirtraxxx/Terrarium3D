@@ -48,6 +48,7 @@ public static class Checks
         ("mesh-bomb", RendererChecks.MeshBomb),
         ("mesh-stations", RendererChecks.MeshStations),
         ("mesh-palms", RendererChecks.MeshPalms),
+        ("hell-rooms", RendererChecks.HellRooms),
         ("tree-depth", RendererChecks.TreeDepth),
         ("grass-tops", GrassTopChecks.Colours),
         ("grass-joins", GrassTopChecks.Joins),

@@ -491,6 +491,7 @@ namespace Terrarium3D
         private Texture2D _whiteTexture;
         private Texture2D _glassTexture;
         internal readonly GrassTop3D GrassTops = new();
+        internal readonly PropModels3D PropModels = new();
         internal Func<GrassStyle> WantedGrass = () => TerrariumConfig.Instance?.GrassStyle ?? GrassStyle.Skin;
         internal Func<BackgroundStyle> WantedSurfaceBackground = () => TerrariumConfig.Instance?.BackgroundMode ?? BackgroundStyle.TerracedBiomeRidges;
         internal Func<UndergroundBackgroundStyle> WantedUndergroundBackground = () => TerrariumConfig.Instance?.UndergroundBackgroundMode ?? UndergroundBackgroundStyle.ReliefRock;
@@ -1269,6 +1270,7 @@ namespace Terrarium3D
             _webTexture?.Dispose();
             _webTexture = null;
             GrassTops.Dispose();
+            PropModels.Dispose();
             Enemy3D.DisposeModels();
             Enemy3D.DisposeHeadLights();
             Enemy3D.DisposeMoonLord();
@@ -2499,8 +2501,18 @@ namespace Terrarium3D
                                 doorStyle = door3D.Style;
                                 doorFrameX = door3D.SwingDir < 0 ? 36 : 0;
                             }
-                            EmitDoor(chunk, models, tx, ty, oz, propType == TileID.OpenDoor, doorFrameX, doorStyle, tileLight, widthZ: 1f);
+                            EmitDoorModel(chunk, models, tx, ty, oz, propType == TileID.OpenDoor, doorFrameX, doorStyle, tileLight, widthZ: 1f);
                         }
+                    }
+                    continue;
+                }
+                if (propType is TileID.TallGateClosed or TileID.TallGateOpen)
+                {
+                    if (oz != World3D.HomeOf(tx, ty) || !t.HasTile || t.TileType is not (TileID.TallGateClosed or TileID.TallGateOpen))
+                    {
+                        bool below = World3D.TryGetOverride(tx, ty + 1, oz, out ushort belowType) && belowType == propType;
+                        if (!below)
+                            EmitTallGateModel(chunk, tx, ty, oz, propType == TileID.TallGateOpen, tileLight, widthZ: 1f);
                     }
                     continue;
                 }
@@ -2572,10 +2584,21 @@ namespace Terrarium3D
                 if (!below && !left)
                 {
                     // A door that opens left has its hinge in the right column.
-                    int frameX = t.TileFrameX % 72;
-                    EmitDoor(chunk, models, open && frameX >= 36 ? tx + 1 : tx, ty, World3D.HomeOf(tx, ty),
-                        open, frameX, t.TileFrameY / 54, tileLight);
+                    int style = open
+                        ? t.TileFrameY / 54 + (t.TileFrameX / 72) * 36
+                        : t.TileFrameY / 54 + (t.TileFrameX / 54) * 36;
+                    int frameX = open ? t.TileFrameX % 72 : t.TileFrameX % 54;
+                    EmitDoorModel(chunk, models, open && frameX >= 36 ? tx + 1 : tx, ty, World3D.HomeOf(tx, ty),
+                        open, frameX, style, tileLight);
                 }
+                return;
+            }
+            if (t.HasTile && t.TileType is TileID.TallGateClosed or TileID.TallGateOpen)
+            {
+                bool below = ty + 1 < Main.maxTilesY && Main.tile[tx, ty + 1].HasTile
+                    && Main.tile[tx, ty + 1].TileType == t.TileType;
+                if (!below)
+                    EmitTallGateModel(chunk, tx, ty, World3D.HomeOf(tx, ty), t.TileType == TileID.TallGateOpen, tileLight);
                 return;
             }
 
@@ -2865,7 +2888,7 @@ namespace Terrarium3D
             switch (range.Layer)
             {
                 case Layer.GrassTop: return GrassTops.Texture;
-                case Layer.Models: return _whiteTexture;
+                case Layer.Models: return range.Texture ?? _whiteTexture;
                 case Layer.BiomeBack or Layer.BiomeFront or Layer.BiomeBlendBack or Layer.BiomeBlendFront:
                     return range.Texture ?? chunk.BiomeBg;
                 case Layer.WallBack or Layer.WallFront: return range.Texture;
@@ -3041,7 +3064,7 @@ namespace Terrarium3D
             if (back) PointOut(-Vector3.UnitZ);
         }
 
-        private static void EmitDoor(ChunkMesh chunk, ChunkMesh.BucketData bucket, int tx, int ty, int z,
+        private void EmitDoorModel(ChunkMesh chunk, ChunkMesh.BucketData fallbackBucket, int tx, int ty, int z,
             bool open, int frameX, int style, Color tileLight, float widthZ = 3f)
         {
             // Local Z starts at the outer edge of the hinge jamb.
@@ -3050,69 +3073,35 @@ namespace Terrarium3D
             uint centerCell = VoxelLight3D.PackCell(tx - chunk.Core.Left, ty - chunk.Core.Top, z);
             uint leftCell = open ? centerCell : VoxelLight3D.PackCell(tx - 1 - chunk.Core.Left, ty - chunk.Core.Top, z);
             uint rightCell = open ? centerCell : VoxelLight3D.PackCell(tx + 1 - chunk.Core.Left, ty - chunk.Core.Top, z);
-            bool MatchesStyle(string itemName) => ItemID.Search.TryGetId(itemName, out int id)
-                && ContentSamples.ItemsByType.TryGetValue(id, out var item) && item.placeStyle == style;
-            Color wood = style switch
-            {
-                1 => new(113, 91, 135), // Ebonwood
-                2 => new(163, 72, 48),  // Rich mahogany
-                3 => new(211, 179, 149),
-                4 => new(136, 74, 82),  // Shadewood
-                7 => new(185, 104, 51), // Living wood
-                _ when MatchesStyle("StoneDoor") || MatchesStyle("GrayBrickDoor") => new(139, 137, 130),
-                10 or 11 => new(119, 111, 109),
-                _ when MatchesStyle("BlueDungeonDoor") => new(95, 117, 163),
-                _ when MatchesStyle("GreenDungeonDoor") => new(104, 136, 115),
-                _ when MatchesStyle("PinkDungeonDoor") => new(162, 106, 128),
-                _ when MatchesStyle("BorealWoodDoor") => new(160, 132, 105),
-                _ => new(186, 113, 56)
-            };
+            if (TryGetTileTextureCached(TileID.OpenDoor, out Texture2D openDoorTex)
+                && PropModels.EmitDoor(chunk.BucketInfo(Layer.Prop, TileID.OpenDoor, openDoorTex), openDoorTex,
+                    root, open, frameX, style, light, centerCell, leftCell, rightCell, widthZ))
+                return;
+
+            // Compact fallback when texture or pixels are unavailable.
+            Color wood = new(186, 113, 56);
             Color timber = new(wood.ToVector3() * 0.61f);
-            Color panel = new(wood.ToVector3() * 0.79f);
-            void Part(float x, float y, float dz, float w, float h, float d, Color color, uint cell) =>
-                LitBox(bucket, root, x, y, dz, w, h, d, color, light, cell);
-
             float jamb = widthZ > 1.5f ? 0.22f : 0.12f;
-            Part(0, 0, jamb * 0.5f, 0.48f, 2.78f, jamb, timber, centerCell);
-            Part(0, 0, widthZ - jamb * 0.5f, 0.48f, 2.78f, jamb, timber, centerCell);
-            Part(0, 2.78f, widthZ * 0.5f, 0.48f, 0.22f, widthZ, timber, centerCell);
-            if (style == 7)
-                Part(0, 2.91f, widthZ * 0.5f, 0.51f, 0.07f, widthZ - 0.06f, new(109, 144, 64), centerCell);
-
-            // Rotate the leaf and all its fittings together about the left post.
-            float span = open ? widthZ - 0.6f : widthZ - 0.4f;
-            if (widthZ <= 1.5f)
-                span = open ? 0.85f : 0.8f;
-            float thickness = open ? 0.22f : 0.24f;
+            float span = widthZ <= 1.5f ? (open ? 0.85f : 0.8f) : (open ? widthZ - 0.6f : widthZ - 0.4f);
             float swing = frameX >= 36 ? -1f : 1f;
-            void Leaf(float along, float y, float normal, float width, float height, float depth, Color color, uint cell)
-            {
-                if (open)
-                    Part(swing * along, y, jamb + normal, width, height, depth, color, cell);
-                else
-                    Part(normal, y, jamb + along, depth, height, width, color, cell);
-            }
+            LitBox(fallbackBucket, root, 0, 0, jamb * 0.5f, 0.48f, 2.78f, jamb, timber, light, centerCell);
+            LitBox(fallbackBucket, root, 0, 0, widthZ - jamb * 0.5f, 0.48f, 2.78f, jamb, timber, light, centerCell);
+            LitBox(fallbackBucket, root, 0, 2.78f, widthZ * 0.5f, 0.48f, 0.22f, widthZ, timber, light, centerCell);
+            if (open)
+                LitBox(fallbackBucket, root, swing * span / 2, 0, jamb, span, 2.8f, 0.22f, wood, light, centerCell);
+            else
+                LitBox(fallbackBucket, root, 0, 0, jamb + span / 2, 0.24f, 2.8f, span, wood, light, centerCell);
+        }
 
-            Leaf(span / 2, 0, 0, span, 2.8f, thickness, panel, centerCell);
-            for (int side = -1; side <= 1; side += 2)
-            {
-                uint sideCell = side < 0 ? leftCell : rightCell;
-                float face = side * thickness / 2;
-                float trim = face + side * 0.025f;
-                Leaf(0.12f, 0, trim, 0.24f, 2.78f, 0.05f, wood, sideCell);
-                Leaf(span - 0.12f, 0, trim, 0.24f, 2.78f, 0.05f, wood, sideCell);
-                Leaf(span / 2, 0, trim, span - 0.48f, 0.18f, 0.05f, wood, sideCell);
-                Leaf(span / 2, 1.23f, trim, span - 0.48f, 0.24f, 0.05f, wood, sideCell);
-                Leaf(span / 2, 2.6f, trim, span - 0.48f, 0.18f, 0.05f, wood, sideCell);
-                for (int i = 1; i < 4; i++)
-                {
-                    float seam = 0.24f + (span - 0.48f) * i / 4;
-                    Leaf(seam, 0.18f, face, 0.023f, 1.05f, 0.024f, timber, sideCell);
-                    Leaf(seam, 1.47f, face, 0.023f, 1.13f, 0.024f, timber, sideCell);
-                }
-                Leaf(span - 0.35f, 1.29f, face + side * 0.08f, 0.12f, 0.12f, 0.12f, new(174, 109, 34), sideCell);
-                Leaf(span - 0.35f, 1.25f, face + side * 0.2f, 0.2f, 0.2f, 0.16f, new(255, 201, 76), sideCell);
-            }
+        private void EmitTallGateModel(ChunkMesh chunk, int tx, int ty, int z,
+            bool open, Color tileLight, float widthZ = 3f)
+        {
+            ushort gateType = open ? TileID.TallGateOpen : TileID.TallGateClosed;
+            Vector3 root = new(tx + 0.5f, -(ty + 1), widthZ > 1.5f ? z - 1f : z);
+            uint centerCell = VoxelLight3D.PackCell(tx - chunk.Core.Left, ty - chunk.Core.Top, z);
+            if (TryGetTileTextureCached(gateType, out Texture2D gateTex))
+                PropModels.EmitTallGate(chunk.BucketInfo(Layer.Prop, gateType, gateTex), gateTex,
+                    root, open, tileLight.ToVector3(), centerCell, widthZ);
         }
 
         private bool EmitModelAt(ChunkMesh chunk, ChunkMesh.BucketData bucket, ushort type, int fx, int fy, int tx, int ty, float zCenter, int facingSign)
@@ -3173,6 +3162,17 @@ namespace Terrarium3D
             {
                 case TileID.Containers:
                 case TileID.Containers2:
+                    if (TryGetTileTextureCached(type, out Texture2D chestTex))
+                    {
+                        var chestBucket = chunk.BucketInfo(Layer.Models, type, chestTex);
+                        if (PropModels.EmitChest(chestBucket, chestTex, fx, fy, root, light, cell, facingSign,
+                            out int cLidStart, out Vector3 cPivot, out int cFront))
+                        {
+                            Capture(chunk, chestBucket.Faces, cLidStart, PartKind.Lid, tx, ty, cPivot, cFront, (int)MathF.Floor(zCenter));
+                            break;
+                        }
+                    }
+                    // Compact fallback when texture or pixels are unavailable.
                     Color body = (fx / 36) switch
                     {
                         1 or 2 => new(235, 161, 35),
@@ -3180,23 +3180,9 @@ namespace Terrarium3D
                         11 => new(107, 202, 243),
                         _ => wood
                     };
-                    Color band = new(body.ToVector3() * 0.48f);
-                    Part(0, 0, 0, 1.8f, 0.82f, 1.2f, body);
-                    Part(0, 0.76f, 0, 1.86f, 0.13f, 1.26f, band);
-                    Part(0, 0.889f, 0, 1.59f, 0.006f, 1.01f, new Color(43, 23, 18));
-                    for (int i = -1; i <= 1; i += 2)
-                        Part(i * 0.65f, 0, 0, 0.13f, 0.89f, 1.24f, band);
+                    Part(0, 0, 0, 1.8f, 0.89f, 1.2f, body);
                     int lidStart = mesh.Count;
-                    Part(0, 0.89f, 0, 1.82f, 0.27f, 1.22f, body);
-                    Part(0, 1.16f, 0, 1.65f, 0.14f, 1f, Color.Lerp(body, Color.White, 0.17f));
-                    for (int i = -1; i <= 1; i += 2)
-                    {
-                        Part(i * 0.65f, 0.89f, 0, 0.13f, 0.29f, 1.24f, band);
-                        if (facingSign != 0 && i != facingSign)
-                            continue;
-                        Part(0, 0.6f, i * 0.64f, 0.28f, 0.42f, 0.09f, new(255, 226, 139));
-                        Part(0, 0.72f, i * 0.69f, 0.08f, 0.15f, 0.03f, bark);
-                    }
+                    Part(0, 0.89f, 0, 1.82f, 0.41f, 1.22f, Color.Lerp(body, Color.White, 0.1f));
                     int front = facingSign == 0 ? -1 : facingSign;
                     Capture(chunk, mesh, lidStart, PartKind.Lid, tx, ty, root + new Vector3(0, 0.89f, -front * 0.61f), front, (int)MathF.Floor(zCenter));
                     break;
@@ -3277,6 +3263,9 @@ namespace Terrarium3D
                     }
                     break;
                 case TileID.Pots:
+                    if (TryGetTileTextureCached(TileID.Pots, out Texture2D potTex)
+                        && PropModels.EmitPot(chunk.BucketInfo(Layer.Models, TileID.Pots, potTex), potTex, fx, fy, root, light, cell))
+                        break;
                     Color clay = new(198, 98, 64);
                     Part(0, 0, 0, 0.95f, 0.25f, 0.95f, bark);
                     Part(0, 0.25f, 0, 1.48f, 0.76f, 1.48f, clay);

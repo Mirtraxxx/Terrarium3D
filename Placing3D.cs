@@ -1,8 +1,12 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.Audio;
 using Terraria.DataStructures;
+using Terraria.GameContent;
 using Terraria.ID;
 using Terraria.ModLoader;
 using Terraria.ModLoader.IO;
@@ -25,6 +29,8 @@ public static class Placing3D
         int type = item.createTile;
         if (item.IsAir || type < TileID.Dirt)
             return false;
+        if (IsGrassSeedTile(type))
+            return TryPlantSeed(player, item, tx, ty, z, type);
         // Wands (living wood, leaves) place their material instead of themselves.
         Item paid = item;
         if (item.tileWand > 0)
@@ -55,6 +61,206 @@ public static class Placing3D
             PlacedItems[(tx, ty, z)] = paid.type;
         if (--paid.stack <= 0)
             paid.TurnToAir();
+        return true;
+    }
+
+    // Matches vanilla Player.PlaceThing_Tiles_BlockPlacementForAssortedThings.
+    public static bool IsGrassSeedTile(int type)
+        => type >= 0 && ((type < TileID.Sets.Grass.Length && TileID.Sets.Grass[type] && type != 477 && type != 492)
+            || (type < TileID.Sets.GrassSpecial.Length && TileID.Sets.GrassSpecial[type])
+            || (type < TileID.Sets.NeedsGrassFraming.Length && TileID.Sets.NeedsGrassFraming[type]));
+
+    private static int RequiredBaseTile(int type)
+    {
+        if (type < TileID.Sets.Grass.Length && TileID.Sets.Grass[type])
+            return TileID.Dirt;
+        if (type < TileID.Sets.GrassSpecial.Length && TileID.Sets.GrassSpecial[type])
+            return TileID.Mud;
+        return TileID.Sets.NeedsGrassFramingDirt[type];
+    }
+
+    private static bool TryPlantSeed(Player player, Item item, int tx, int ty, int z, int tileType)
+    {
+        if (!World3D.InBounds(tx, ty, z) || World3D.IsActuated(tx, ty, z))
+            return false;
+        if (!World3D.TryGetTileType(tx, ty, z, out ushort cur) || cur != RequiredBaseTile(tileType))
+            return false;
+        if (!World3D.ConvertBlock(tx, ty, z, (ushort)tileType))
+            return false;
+        if (item.consumable && ItemLoader.ConsumeItem(item, player) && --item.stack <= 0)
+            item.TurnToAir();
+        try { SoundEngine.PlaySound(SoundID.Dig); } catch { }
+        return true;
+    }
+
+    private static readonly ushort[] MossAndBrickIds =
+    {
+        182, 515, 180, 513, 179, 512, 183, 516, 181, 514, 381, 517,
+        534, 535, 536, 537, 539, 540, 625, 626, 627, 628
+    };
+
+    private static readonly ushort[] DefaultMossIds = { 182, 180, 179, 183, 181 };
+    private static readonly ushort[] DefaultMossBrickIds = { 515, 513, 512, 516, 514 };
+
+    private static ushort PickDominantMoss(int cx, int cy, bool brick)
+    {
+        Span<int> counts = stackalloc int[MossAndBrickIds.Length];
+        int x0 = Math.Max(0, cx - 25), x1 = Math.Min(Main.maxTilesX - 1, cx + 25);
+        int y0 = Math.Max(0, cy - 25), y1 = Math.Min(Main.maxTilesY - 1, cy + 25);
+        for (int x = x0; x <= x1; x++)
+        {
+            for (int y = y0; y <= y1; y++)
+            {
+                Tile t = Main.tile[x, y];
+                if (!t.HasTile)
+                    continue;
+                int idx = Array.IndexOf(MossAndBrickIds, t.TileType);
+                if (idx >= 0)
+                    counts[idx]++;
+            }
+        }
+        int bestCount = 0;
+        ushort bestType = 0;
+        for (int i = 0; i < counts.Length; i++)
+        {
+            if (counts[i] > bestCount)
+            {
+                bestCount = counts[i];
+                bestType = MossAndBrickIds[i];
+            }
+        }
+        if (bestCount == 0)
+        {
+            ushort[] defaults = brick ? DefaultMossBrickIds : DefaultMossIds;
+            int pick = Main.rand != null ? Main.rand.Next(defaults.Length) : 0;
+            return defaults[pick];
+        }
+        // Pairs are (moss, brick); flip to the requested variant.
+        int pairIdx = Array.IndexOf(MossAndBrickIds, bestType);
+        return brick ? MossAndBrickIds[pairIdx | 1] : MossAndBrickIds[pairIdx & ~1];
+    }
+
+    // Staff of Regrowth (213) and Axe of Regrowth (5295): converts unactuated
+    // Dirt -> Grass, Stone -> Moss, and GrayBrick -> MossBrick on the aimed block.
+    public static bool TryUseRegrowth(Player player, Item item, int tx, int ty, int z)
+    {
+        if (item == null || item.type is not (ItemID.StaffofRegrowth or ItemID.AcornAxe))
+            return false;
+        if (!World3D.InBounds(tx, ty, z) || World3D.IsActuated(tx, ty, z))
+            return false;
+        if (!World3D.TryGetTileType(tx, ty, z, out ushort cur))
+            return false;
+        ushort target;
+        if (cur == TileID.Dirt)
+            target = TileID.Grass;
+        else if (cur == TileID.Stone)
+            target = PickDominantMoss(tx, ty, brick: false);
+        else if (cur == TileID.GrayBrick)
+            target = PickDominantMoss(tx, ty, brick: true);
+        else
+            return false;
+
+        if (!World3D.ConvertBlock(tx, ty, z, target))
+            return false;
+        try { SoundEngine.PlaySound(SoundID.Dig); } catch { }
+        return true;
+    }
+
+    private static readonly Action<Player, int, int> VanillaExtractinatorUse = typeof(Player)
+        .GetMethod("ExtractinatorUse", BindingFlags.NonPublic | BindingFlags.Instance)
+        .CreateDelegate<Action<Player, int, int>>();
+
+    public static bool IsExtractinatorItem(Item item)
+        => item != null && !item.IsAir
+            && (item.chlorophyteExtractinatorConsumable
+                || (item.type >= 0 && item.type < ItemID.Sets.ExtractinatorMode.Length
+                    && ItemID.Sets.ExtractinatorMode[item.type] >= 0));
+
+    // Scans along the aim ray for an Extractinator or Chlorophyte Extractinator on any layer.
+    public static bool TryFindExtractinator(Vector3 eye, Vector3 dir, float maxDist,
+        out int tx, out int ty, out int z, out ushort blockType)
+    {
+        tx = ty = z = 0;
+        blockType = 0;
+        for (float d = 0.2f; d <= maxDist; d += 0.15f)
+        {
+            Vector3 p = eye + dir * d;
+            int cx = (int)MathF.Floor(p.X), cy = (int)MathF.Floor(-p.Y), cz = (int)MathF.Floor(p.Z);
+            if (!World3D.InBounds(cx, cy, cz))
+                continue;
+            if (Crafting3D.TryFindAt(cx, cy, cz, out var st)
+                && st.Type is TileID.Extractinator or TileID.ChlorophyteExtractinator)
+            {
+                tx = cx; ty = cy; z = cz; blockType = (ushort)st.Type;
+                return true;
+            }
+            if (cz == World3D.HomeOf(cx, cy) && Main.tile[cx, cy].HasTile
+                && Main.tile[cx, cy].TileType is TileID.Extractinator or TileID.ChlorophyteExtractinator)
+            {
+                tx = cx; ty = cy; z = cz; blockType = Main.tile[cx, cy].TileType;
+                return true;
+            }
+            if (World3D.TryGetOverride(cx, cy, cz, out ushort ov)
+                && ov is TileID.Extractinator or TileID.ChlorophyteExtractinator)
+            {
+                tx = cx; ty = cy; z = cz; blockType = ov;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Feeds Silt, Slush, Desert Fossil (or Chlorophyte Extractinator trade items) into
+    // an aimed Extractinator using vanilla's ExtractinatorUse loot table.
+    public static bool TryUseExtractinator(Player player, Item item, int tx, int ty, int z, ushort blockType)
+    {
+        if (player == null || item == null || item.IsAir || item.stack <= 0)
+            return false;
+        if (blockType is not (TileID.Extractinator or TileID.ChlorophyteExtractinator))
+            return false;
+
+        if (blockType == TileID.ChlorophyteExtractinator
+            && ItemTrader.ChlorophyteExtractinator.TryGetTradeOption(item, out var option))
+        {
+            Item3D.RecordDropHint(tx + 0.5f, -ty - 0.5f, z + 0.5f);
+            item.stack -= option.TakingItemStack;
+            if (item.stack <= 0)
+                item.TurnToAir();
+            Spawn(tx, ty, option.GivingITemType, option.GivingItemStack);
+            try { SoundEngine.PlaySound(SoundID.Grab); } catch { }
+            return true;
+        }
+
+        if (item.type < 0 || item.type >= ItemID.Sets.ExtractinatorMode.Length)
+            return false;
+        int extractMode = ItemID.Sets.ExtractinatorMode[item.type];
+        if (extractMode < 0)
+            return false;
+
+        int oldMx = Main.mouseX, oldMy = Main.mouseY;
+        Vector2 oldScreen = Main.screenPosition;
+        int oldTx = Player.tileTargetX, oldTy = Player.tileTargetY;
+        try
+        {
+            Main.screenPosition = new Vector2(tx * 16f, ty * 16f);
+            Main.mouseX = 0;
+            Main.mouseY = 0;
+            Player.tileTargetX = tx;
+            Player.tileTargetY = ty;
+            Item3D.RecordDropHint(tx + 0.5f, -ty - 0.5f, z + 0.5f);
+            VanillaExtractinatorUse(player, extractMode, blockType);
+        }
+        finally
+        {
+            Main.mouseX = oldMx;
+            Main.mouseY = oldMy;
+            Main.screenPosition = oldScreen;
+            Player.tileTargetX = oldTx;
+            Player.tileTargetY = oldTy;
+        }
+        if (item.consumable && ItemLoader.ConsumeItem(item, player) && --item.stack <= 0)
+            item.TurnToAir();
+        try { SoundEngine.PlaySound(SoundID.Grab); } catch { }
         return true;
     }
 

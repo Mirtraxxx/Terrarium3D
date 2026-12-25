@@ -128,6 +128,7 @@ public static class Checks
         ("weapon-classes", WeaponChecks.WeaponClasses),
         ("audit-group2", WeaponChecks.AuditGroup2),
         ("audit-group9", WeaponChecks.AuditGroup9),
+        ("audit-group8", WeaponChecks.AuditGroup8),
         ("ranged-mobs", RangedChecks.Run),
         ("shot-homing", RangedChecks.ShotHoming),
         ("shot-following", RangedChecks.ShotFollowing),

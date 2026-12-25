@@ -108,6 +108,7 @@ public static class Melee3D
     public static bool HandlesExclusively(Item item)
     {
         if (Profile(item) == Kind.None) return false;
+        if (item.type == ItemID.StaffofRegrowth) return false; // plants grass on dirt via vanilla ItemCheck
         return item.shoot <= ProjectileID.None || item.pick > 0 || item.axe > 0 || item.hammer > 0 || IsKeptSpecial(item.type);
     }
 

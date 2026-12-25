@@ -29,6 +29,7 @@ public static class WeaponChecks
         {
             _weaponInit = true;
             Projectile.InitializeStaticThings();
+            Terraria.ObjectData.TileObjectData.Initialize();
             var achMgr = new AchievementManager();
             _achEvent = new Hook(typeof(AchievementsHelper).GetMethod("HandleSpecialEvent", Any),
                 new Action<Action<Player, int>, Player, int>((_, _, _) => { }));
@@ -1152,6 +1153,154 @@ public static class WeaponChecks
             for (int i = 0; i < Main.maxItems; i++) Main.item[i] = new Item();
             Enemy3D.Reset();
             Item3D.Reset();
+        }
+        Checks.Assert(failures.Count == 0, string.Join("\n  ", failures));
+    }
+
+    // Group 8 aimed-item audit proof:
+    // Tile-targeting tools (Paintbrush, Red Wrench, Water Bucket, Staff of Regrowth) hit the exact
+    // 3D crosshair block (including to the -X left, never the hidden 2D cursor or mirrored +X),
+    // and projectile tools (Clentaminator, Fishing Rod, Portal Gun, Ice Rod, Rope Coil) aim along 3D crosshair.
+    public static void AuditGroup8()
+    {
+        Headless.Init();
+        AuditGroup8Inner();
+    }
+
+    private static void AuditGroup8Inner()
+    {
+        Setup();
+        var failures = new List<string>();
+        void Check(bool ok, string what) { if (!ok) failures.Add(what); }
+        bool prev3D = TerrariumSystem.Active3D;
+        RangedChecks.Mode(true);
+        try
+        {
+            // Place a stone block and a dirt block to the player's LEFT (-X, 2 tiles away) on HomeZ,
+            // while leaving the hidden 2D cursor pinned to +X (Main.mouseX = 1400).
+            Player p = Setup();
+            int targetTx = 158;
+            int targetTy = FloorY - 2;
+            int home = World3D.Home(targetTx, targetTy);
+            Vector3 feet = new(160.5f, -FloorY, home + 0.5f);
+            TerrariumSystem.Player.Position = feet;
+            TerrariumSystem.Player.Yaw = MathF.PI * 0.5f; // facing -X (left)
+            TerrariumSystem.Player.Pitch = 0f;
+            TerrariumSystem.Player.SyncToTerraria(p);
+            Main.screenPosition = p.Center - new Vector2(960, 540);
+            Main.mouseX = 1400; // hidden 2D cursor far to +X: must NOT be used
+            Main.mouseY = 540;
+            Vector3 eye = feet + new Vector3(0f, Player3D.EyeHeight, 0f);
+            Vector3 targetCenter = new(targetTx + 0.5f, -(targetTy + 0.5f), home + 0.5f);
+            Vector3 aimLeft = Vector3.Normalize(targetCenter - eye);
+
+            // 1. Paintbrush aims at 3D crosshair block (-X, tx=158) and paints it Red, not +X.
+            World3D.PlaceBlock(targetTx, targetTy, home, TileID.Stone);
+            Tile targetTile = Main.tile[targetTx, targetTy];
+            targetTile.HasTile = true;
+            targetTile.TileType = TileID.Stone;
+            targetTile.TileColor = PaintID.None;
+            World3D.PlaceBlock(163, targetTy, home, TileID.Stone); // decoy on mirrored +X
+            Tile decoyTile = Main.tile[163, targetTy];
+            decoyTile.HasTile = true;
+            decoyTile.TileType = TileID.Stone;
+            decoyTile.TileColor = PaintID.None;
+
+            var brush = new Item(); brush.SetDefaults(ItemID.Paintbrush);
+            var paint = new Item(); paint.SetDefaults(ItemID.RedPaint); paint.stack = 20;
+            p.inventory[0] = brush; p.inventory[1] = paint; p.selectedItem = 0;
+            p.controlUseItem = true; p.releaseUseItem = true;
+            Projectile3D.RunItemCheckIn3D(static pl => pl.ItemCheck(), p, eye, aimLeft);
+            Check(Main.tile[targetTx, targetTy].TileColor == PaintID.RedPaint,
+                $"Paintbrush did not paint 3D crosshair block ({targetTx},{targetTy}): color={Main.tile[targetTx, targetTy].TileColor}, decoy(163)={Main.tile[163, targetTy].TileColor}");
+            Check(Main.tile[163, targetTy].TileColor == PaintID.None, "Paintbrush painted mirrored +X decoy instead of -X crosshair block");
+
+            // 2. Red Wrench places red wire on the 3D crosshair block (-X, tx=158), not mirrored +X.
+            targetTile.RedWire = false;
+            decoyTile.RedWire = false;
+            var wrench = new Item(); wrench.SetDefaults(ItemID.Wrench);
+            var wire = new Item(); wire.SetDefaults(ItemID.Wire); wire.stack = 20;
+            p.inventory[0] = wrench; p.inventory[1] = wire; p.selectedItem = 0;
+            p.itemTime = 0; p.itemAnimation = 0; p.controlUseItem = true; p.releaseUseItem = true;
+            Projectile3D.RunItemCheckIn3D(static pl => pl.ItemCheck(), p, eye, aimLeft);
+            Check(Main.tile[targetTx, targetTy].RedWire, $"Red Wrench did not wire 3D crosshair block ({targetTx},{targetTy})");
+            Check(!Main.tile[163, targetTy].RedWire, "Red Wrench wired mirrored +X decoy instead of -X crosshair block");
+
+            // 3. Water Bucket pours water at the empty tile adjacent to the aimed block (159, targetTy), not +X.
+            Tile placeTile = Main.tile[159, targetTy];
+            placeTile.HasTile = false;
+            placeTile.LiquidAmount = 0;
+            Tile wrongLiquid = Main.tile[162, targetTy];
+            wrongLiquid.LiquidAmount = 0;
+            var bucket = new Item(); bucket.SetDefaults(ItemID.WaterBucket); bucket.stack = 5;
+            p.inventory[0] = bucket; p.inventory[1] = new Item(); p.selectedItem = 0;
+            p.itemTime = 0; p.itemAnimation = 0; p.controlUseItem = true; p.releaseUseItem = true;
+            Projectile3D.RunItemCheckIn3D(static pl => pl.ItemCheck(), p, eye, aimLeft);
+            Check(Main.tile[159, targetTy].LiquidAmount > 0, $"Water Bucket did not pour water at 3D crosshair place tile (159,{targetTy})");
+            Check(Main.tile[162, targetTy].LiquidAmount == 0, "Water Bucket poured water on wrong +X side");
+            placeTile.LiquidAmount = 0;
+
+            // 4. Staff of Regrowth is NOT exclusively suppressed by Melee3D and plants grass on aimed Dirt (-X, tx=158).
+            var regrowth = new Item(); regrowth.SetDefaults(ItemID.StaffofRegrowth);
+            Check(!Melee3D.HandlesExclusively(regrowth), "Staff of Regrowth is still exclusively suppressed by Melee3D");
+            targetTile.HasTile = true;
+            targetTile.TileType = TileID.Dirt;
+            Tile aboveTarget = Main.tile[targetTx, targetTy - 1];
+            aboveTarget.HasTile = false;
+            p.inventory[0] = regrowth; p.selectedItem = 0;
+            p.itemTime = 0; p.itemAnimation = 0; p.controlUseItem = true; p.releaseUseItem = true;
+            Projectile3D.RunItemCheckIn3D(static pl => pl.ItemCheck(), p, eye, aimLeft);
+            Check(Main.tile[targetTx, targetTy].TileType == TileID.Grass,
+                $"Staff of Regrowth did not plant grass on 3D crosshair dirt ({targetTx},{targetTy}): type={Main.tile[targetTx, targetTy].TileType}");
+
+            // 5. Projectile utility tools aim along 3D crosshair (-Z depth): Clentaminator, Portal Gun, Ice Rod, Rope Coil, Fishing Rod.
+            var projTools = new (int ItemId, int AmmoId, string Name, bool CheckZ)[]
+            {
+                (ItemID.Clentaminator, ItemID.GreenSolution, "Clentaminator", true),
+                (ItemID.PortalGun, 0, "Portal Gun", true),
+                (ItemID.IceRod, 0, "Ice Rod", true),
+                (ItemID.RopeCoil, 0, "Rope Coil", true),
+                (ItemID.WoodFishingPole, ItemID.ApprenticeBait, "Fishing Rod", false),
+            };
+            foreach (var tool in projTools)
+            {
+                foreach (Projectile pr in Main.projectile) pr.active = false;
+                Projectile3D.Reset();
+                Vector3 zFeet = new(160.5f, -FloorY, World3D.HomeZ + 20.5f);
+                TerrariumSystem.Player.Position = zFeet;
+                TerrariumSystem.Player.Yaw = tool.CheckZ ? 0f : MathF.PI * 0.5f; // -Z for 3D tools, -X for bobber
+                TerrariumSystem.Player.Pitch = 0f;
+                TerrariumSystem.Player.SyncToTerraria(p);
+                Main.screenPosition = p.Center - new Vector2(960, 540);
+                Main.mouseX = 1400; // hidden 2D cursor off to +X
+                Main.mouseY = 540;
+                var it = new Item(); it.SetDefaults(tool.ItemId);
+                if (it.consumable) it.stack = 5;
+                p.inventory[0] = it; p.selectedItem = 0;
+                p.inventory[54] = new Item();
+                if (tool.AmmoId > 0) { p.inventory[54].SetDefaults(tool.AmmoId); p.inventory[54].stack = 50; }
+                p.statMana = p.statManaMax = p.statManaMax2 = 400;
+                p.itemTime = 0; p.itemAnimation = 0; p.controlUseItem = true; p.releaseUseItem = true;
+                Vector3 aimDir = tool.CheckZ ? -Vector3.UnitZ : -Vector3.UnitX;
+                Projectile3D.RunItemCheckIn3D(static pl => pl.ItemCheck(), p, zFeet + new Vector3(0f, Player3D.EyeHeight, 0f), aimDir);
+                Projectile shot = null;
+                for (int i = 0; i < Main.maxProjectiles; i++)
+                    if (Main.projectile[i].active) { shot = Main.projectile[i]; break; }
+                Check(shot != null, $"{tool.Name}: no projectile spawned");
+                if (shot != null)
+                {
+                    if (tool.CheckZ)
+                        Check(Projectile3D.GetVz(shot) < -0.5f, $"{tool.Name}: did not shoot into -Z depth (vz={Projectile3D.GetVz(shot):0.##}, vx={shot.velocity.X:0.##})");
+                    else
+                        Check(shot.velocity.X < -0.5f, $"{tool.Name}: aimed at hidden +X cursor instead of -X 3D crosshair (vx={shot.velocity.X:0.##})");
+                }
+            }
+        }
+        finally
+        {
+            RangedChecks.Mode(prev3D);
+            foreach (Projectile p in Main.projectile) p.active = false;
+            Enemy3D.Reset();
         }
         Checks.Assert(failures.Count == 0, string.Join("\n  ", failures));
     }

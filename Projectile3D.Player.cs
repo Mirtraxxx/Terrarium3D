@@ -171,9 +171,70 @@ public static partial class Projectile3D
         else { hx = 1f; hz = 0f; }
     }
 
-    // Runs vanilla Player.ItemCheck in the vertical plane along the 3D crosshair.
+    private static bool IsLiquidPourItem(int type) => type is ItemID.WaterBucket or ItemID.LavaBucket
+        or ItemID.HoneyBucket or ItemID.BottomlessBucket or ItemID.BottomlessLavaBucket
+        or ItemID.BottomlessHoneyBucket or ItemID.BottomlessShimmerBucket;
+
+    // Runs vanilla Player.ItemCheck in the vertical plane along the 3D crosshair
+    // (or directly at the 3D crosshair tile/direction for tile tools and fishing rods).
     internal static int RunItemCheckIn3D(Action<Player> orig, Player self, Vector3 eye, Vector3 aimDir)
     {
+        Item held = self.HeldItem;
+        bool directWorld = held != null && !held.IsAir
+            && (held.shoot <= ProjectileID.None || held.fishingPole > 0
+                || (held.shoot > ProjectileID.None && Main.projHook[held.shoot]));
+
+        if (directWorld)
+        {
+            Vector3 dir = aimDir.LengthSquared() > 1e-6f ? Vector3.Normalize(aimDir)
+                : new Vector3(-MathF.Sin(TerrariumSystem.Player.Yaw), 0f, -MathF.Cos(TerrariumSystem.Player.Yaw));
+            int tx, ty;
+            float targetWorldX, targetWorldY;
+            if (held.fishingPole <= 0 && Raycast3D.Cast(eye, dir, 12f, out Raycast3D.HitResult hit))
+            {
+                bool pour = IsLiquidPourItem(held.type);
+                tx = Math.Clamp(pour ? hit.PlaceTx : hit.Tx, 1, Math.Max(1, Main.maxTilesX - 2));
+                ty = Math.Clamp(pour ? hit.PlaceTy : hit.Ty, 1, Math.Max(1, Main.maxTilesY - 2));
+                targetWorldX = tx * 16f + 8f;
+                targetWorldY = ty * 16f + 8f;
+            }
+            else
+            {
+                ComputeAimTarget(self, eye, dir, out Vector3 dOrigin, out Vector3 dTo);
+                targetWorldX = (dOrigin.X + dTo.X) * 16f;
+                targetWorldY = -(dOrigin.Y + dTo.Y) * 16f;
+                tx = Math.Clamp((int)MathF.Floor(targetWorldX / 16f), 1, Math.Max(1, Main.maxTilesX - 2));
+                ty = Math.Clamp((int)MathF.Floor(targetWorldY / 16f), 1, Math.Max(1, Main.maxTilesY - 2));
+            }
+
+            Vector2 dSavedScreen = Main.screenPosition;
+            int dSavedMouseX = Main.mouseX, dSavedMouseY = Main.mouseY;
+            int dSavedTileX = Player.tileTargetX, dSavedTileY = Player.tileTargetY;
+            Main.screenPosition = new Vector2(self.MountedCenter.X - Main.screenWidth * 0.5f, self.MountedCenter.Y - Main.screenHeight * 0.5f);
+            Main.mouseX = (int)MathF.Round(targetWorldX - Main.screenPosition.X);
+            Main.mouseY = self.gravDir < 0f
+                ? (int)MathF.Round(Main.screenPosition.Y + Main.screenHeight - targetWorldY)
+                : (int)MathF.Round(targetWorldY - Main.screenPosition.Y);
+            Player.tileTargetX = tx;
+            Player.tileTargetY = ty;
+            try
+            {
+                if (held.shoot <= ProjectileID.None)
+                    World3D.EditTiles(tx, ty, () => orig(self));
+                else
+                    orig(self);
+            }
+            finally
+            {
+                Main.screenPosition = dSavedScreen;
+                Main.mouseX = dSavedMouseX;
+                Main.mouseY = dSavedMouseY;
+                Player.tileTargetX = dSavedTileX;
+                Player.tileTargetY = dSavedTileY;
+            }
+            return 0;
+        }
+
         ComputeAimTarget(self, eye, aimDir, out Vector3 origin, out Vector3 toTarget);
         HeadingFrom(toTarget, out float hx, out float hz);
         float flat = MathF.Sqrt(toTarget.X * toTarget.X + toTarget.Z * toTarget.Z);

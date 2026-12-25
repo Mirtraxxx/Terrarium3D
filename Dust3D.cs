@@ -259,6 +259,12 @@ public static class Dust3D
                 float fade = MathHelper.SmoothStep(0f, 1f, (MathF.Sqrt(distSq) - 0.2f) / 1.0f);
                 col = new Color((byte)(col.R * fade), (byte)(col.G * fade), (byte)(col.B * fade), (byte)(col.A * fade));
             }
+            float nearScaleCap = 1f;
+            if (distSq < 4.0f * 4.0f)
+            {
+                float dist = MathF.Sqrt(distSq);
+                nearScaleCap = Math.Clamp(dist / 3.2f, 0.22f, 1f);
+            }
 
             Rectangle f = d.frame;
             if (f.Width <= 0 || f.Height <= 0) continue;
@@ -286,7 +292,7 @@ public static class Dust3D
 
             for (int k = 0; k < copies; k++)
             {
-                float s = streaked ? d.scale * (1f - k / 10f) : scale;
+                float s = (streaked ? d.scale * (1f - k / 10f) : scale) * nearScaleCap;
                 if (s <= 0.01f) break;
                 Vector3 cPos = k == 0 ? center : center + velStep * k;
                 Vector3 ax = dirX * (halfW * s);

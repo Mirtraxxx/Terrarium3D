@@ -173,6 +173,169 @@ public static class AttackVisualChecks
             throw new Exception($"Betsy's Wrath trail depths did not preserve old depth ({bd0} vs {bd12})");
     }
 
+    // Fails on c77aa4d (Melee3D.HandlesExclusively took over Terra Blade, Night's Edge, Starfury, Spear, etc.)
+    // Passes now: they route through vanilla ItemCheck -> Projectile3D -> VanillaDraw3D and hit once.
+    public static void TakenOverWeaponsUseVanillaPath()
+    {
+        EnsureWorld();
+        Enemy3D.Reset();
+        Main.dedServ = true;
+        Main.gameMenu = false;
+        Main.screenWidth = 1920; Main.screenHeight = 1080;
+        Main.projFrames[ProjectileID.TerraBlade2] = 4;
+        Main.projFrames[ProjectileID.TerraBlade2Shot] = 4;
+        if (Terraria.GameContent.TextureAssets.Extra[98]?.Value == null)
+        {
+            var tex = RendererChecks.FakeTexture(32, 32);
+            var asset = (ReLogic.Content.Asset<Texture2D>)Activator.CreateInstance(typeof(ReLogic.Content.Asset<Texture2D>), Any, null, new object[] { "e98" }, null);
+            typeof(ReLogic.Content.Asset<Texture2D>).GetField("ownValue", Any).SetValue(asset, tex);
+            typeof(ReLogic.Content.Asset<Texture2D>).GetProperty("State").GetSetMethod(true).Invoke(asset, new object[] { ReLogic.Content.AssetState.Loaded });
+            Terraria.GameContent.TextureAssets.Extra[98] = asset;
+        }
+        using var active = new MonoMod.RuntimeDetour.Hook(
+            typeof(TerrariumSystem).GetProperty("Active3D", Any).GetGetMethod(true),
+            new Func<Func<bool>, bool>(_ => true));
+        using var particlesHook = new MonoMod.RuntimeDetour.Hook(
+            typeof(Terraria.GameContent.Drawing.ParticleOrchestrator).GetMethod("SpawnParticlesDirect", Any),
+            new Action<Action<Terraria.GameContent.Drawing.ParticleOrchestraType, Terraria.GameContent.Drawing.ParticleOrchestraSettings>, Terraria.GameContent.Drawing.ParticleOrchestraType, Terraria.GameContent.Drawing.ParticleOrchestraSettings>((_, _, _) => { }));
+        using var addLightHook = new MonoMod.RuntimeDetour.Hook(
+            typeof(Lighting).GetMethod("AddLight", new[] { typeof(int), typeof(int), typeof(float), typeof(float), typeof(float) }),
+            new Action<Action<int, int, float, float, float>, int, int, float, float, float>((_, _, _, _, _, _) => { }));
+        using var addLightVecHook = new MonoMod.RuntimeDetour.Hook(
+            typeof(Lighting).GetMethod("AddLight", new[] { typeof(Vector2), typeof(float), typeof(float), typeof(float) }),
+            new Action<Action<Vector2, float, float, float>, Vector2, float, float, float>((_, _, _, _, _) => { }));
+        using var getLightHook = new MonoMod.RuntimeDetour.Hook(
+            typeof(Lighting).GetMethod("GetColor", new[] { typeof(int), typeof(int) }),
+            new Func<Func<int, int, Color>, int, int, Color>((_, _, _) => Color.White));
+        using var getLightPtHook = new MonoMod.RuntimeDetour.Hook(
+            typeof(Lighting).GetMethod("GetColor", new[] { typeof(Point), typeof(Color) }),
+            new Func<Func<Point, Color, Color>, Point, Color, Color>((_, _, c) => c));
+
+        int[] takenOver = {
+            ItemID.TerraBlade, ItemID.NightsEdge, ItemID.Starfury,
+            ItemID.EnchantedSword, ItemID.IceBlade, ItemID.BladeofGrass,
+            ItemID.Spear, ItemID.DarkLance, ItemID.Sunfury, ItemID.WoodenBoomerang
+        };
+        foreach (int id in takenOver)
+        {
+            var item = new Item();
+            item.SetDefaults(id);
+            if (Melee3D.HandlesExclusively(item))
+                throw new Exception($"Item {id} is still exclusively intercepted by Melee3D");
+            if (Melee3D.IsMeleeWeapon(item))
+                throw new Exception($"Item {id} still returns true from Melee3D.IsMeleeWeapon (would double-swing)");
+        }
+
+        // Fire real Terra Blade along -Z through Projectile3D.RunItemCheckIn3D and verify it spawns vanilla proj
+        // and hits a target in depth via vanilla projectile update (not Melee3D).
+        var player = Main.player[0] ??= new Player();
+        player.whoAmI = 0; player.active = true; player.dead = false;
+        player.statLife = player.statLifeMax2 = 400;
+        player.gravDir = 1f;
+        player.position = new Vector2(100 * 16f, 100 * 16f);
+        Main.myPlayer = 0;
+        float pz = World3D.HomeZ + 10f;
+        TerrariumSystem.Player.Position = new Vector3(100.5f, -103f, pz);
+        TerrariumSystem.Player.Yaw = 0f;
+        TerrariumSystem.Player.Pitch = 0f;
+        Vector3 eye = TerrariumSystem.Player.Position + new Vector3(0f, Player3D.EyeHeight, 0f);
+
+        var tb = new Item();
+        tb.SetDefaults(ItemID.TerraBlade);
+        player.inventory[0] = tb;
+        player.selectedItem = 0;
+        Terraria.ID.ContentSamples.ItemsByType[tb.type] = tb;
+        player.controlUseItem = true;
+        player.releaseUseItem = true;
+        player.itemAnimation = 0;
+        player.itemTime = 0;
+
+        using var previewHook = new MonoMod.RuntimeDetour.Hook(
+            typeof(Player).GetMethod("UpdatePlacementPreview", Any),
+            new Action<Action<Player, Item>, Player, Item>((_, _, _) => { }));
+        using var instrHook = new MonoMod.RuntimeDetour.Hook(
+            typeof(Player).GetMethod("ItemCheck_PlayInstruments", Any),
+            new Action<Action<Player, Item>, Player, Item>((_, _, _) => { }));
+        using var switchTilesHook = new MonoMod.RuntimeDetour.Hook(
+            typeof(Main).Assembly.GetType("Terraria.ModLoader.TileLoader").GetMethod("SwitchTiles", Any),
+            new Func<Func<int, int, int, Entity, Vector2, int, int, Vector2, int, bool>, int, int, int, Entity, Vector2, int, int, Vector2, int, bool>((_, _, _, _, _, _, _, _, _, _) => false));
+        using var combatTextHook = new MonoMod.RuntimeDetour.Hook(
+            typeof(CombatText).GetMethod("NewText", new[] { typeof(Rectangle), typeof(Color), typeof(string), typeof(bool), typeof(bool) }),
+            new Func<Func<Rectangle, Color, string, bool, bool, int>, Rectangle, Color, string, bool, bool, int>((_, _, _, _, _, _) => 0));
+        using var achieveHook = new MonoMod.RuntimeDetour.Hook(
+            typeof(Terraria.GameContent.Achievements.AchievementsHelper).GetMethod("HandleSpecialEvent", Any),
+            new Action<Action<Player, int>, Player, int>((_, _, _) => { }));
+
+        for (int i = 0; i < Main.projectile.Length; i++) { Main.projectile[i] ??= new Projectile(); Main.projectile[i].active = false; }
+        for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+        Enemy3D.Reset(); Projectile3D.Reset(); Melee3D.Reset();
+
+        int npcIdx = 0;
+        var npc = Main.npc[npcIdx];
+        npc.SetDefaults(NPCID.BlueSlime);
+        npc.whoAmI = npcIdx; npc.active = true; npc.friendly = false; npc.dontTakeDamage = false;
+        npc.life = npc.lifeMax = 500;
+        npc.defense = 0;
+        npc.width = 48; npc.height = 48;
+        Vector3 targetCenter = new(100.5f, -100.9f, pz - 4f);
+        npc.Center = new Vector2(targetCenter.X * 16f, -targetCenter.Y * 16f);
+        var states = (Array)typeof(Enemy3D).GetField("States", Any).GetValue(null);
+        object st = states.GetValue(npcIdx);
+        Type stType = st.GetType();
+        stType.GetField("Active").SetValue(st, true);
+        stType.GetField("Pos").SetValue(st, new Vector3(targetCenter.X, targetCenter.Y - npc.height / 32f, targetCenter.Z));
+        states.SetValue(st, npcIdx);
+
+        bool meleeTook = Melee3D.TryAttack(player, TerrariumSystem.Player, eye, -Vector3.UnitZ, out _);
+        if (meleeTook)
+            throw new Exception("Melee3D.TryAttack must NOT take over Terra Blade");
+
+        int spawned = Projectile3D.RunItemCheckIn3D(static p => p.ItemCheck(), player, eye, -Vector3.UnitZ);
+        if (spawned <= 0)
+            throw new Exception("Terra Blade via vanilla ItemCheck spawned 0 projectiles");
+
+        // Prove the spawned projectile goes through vanilla capture drawing AND hits the enemy once in depth.
+        VanillaDraw3D.InstallHooks();
+        int capturedCount = 0;
+        int lifeBefore = npc.life;
+        int hits = 0;
+        for (int t = 0; t < 25; t++)
+        {
+            int prev = npc.life;
+            for (int i = 0; i < Main.maxProjectiles; i++)
+            {
+                var pr = Main.projectile[i];
+                if (!pr.active) continue;
+                pr.Update(i);
+                if (!pr.active || pr.owner != player.whoAmI) continue;
+                var cur = Terraria.GameContent.TextureAssets.Projectile[pr.type];
+                if (cur == null || !cur.IsLoaded || cur.Value == null)
+                {
+                    var tex = RendererChecks.FakeTexture(64, 64);
+                    var asset = (ReLogic.Content.Asset<Texture2D>)Activator.CreateInstance(typeof(ReLogic.Content.Asset<Texture2D>), Any, null, new object[] { "p" + pr.type }, null);
+                    typeof(ReLogic.Content.Asset<Texture2D>).GetField("ownValue", Any).SetValue(asset, tex);
+                    typeof(ReLogic.Content.Asset<Texture2D>).GetProperty("State").GetSetMethod(true).Invoke(asset, new object[] { ReLogic.Content.AssetState.Loaded });
+                    Terraria.GameContent.TextureAssets.Projectile[pr.type] = asset;
+                }
+                bool savedDed = Main.dedServ;
+                Main.dedServ = false;
+                try
+                {
+                    if (VanillaDraw3D.Capture(pr, Color.White))
+                        capturedCount += VanillaDraw3D.LastSpriteCount + VanillaDraw3D.LastStripCount;
+                }
+                finally { Main.dedServ = savedDed; }
+            }
+            if (npc.life < prev) hits++;
+        }
+        if (capturedCount <= 0)
+            throw new Exception("Terra Blade vanilla projectile produced 0 captured draws");
+        if (npc.life >= lifeBefore)
+            throw new Exception($"Terra Blade vanilla projectile did not hit enemy at -Z (life {lifeBefore})");
+        if (hits > 2)
+            throw new Exception($"Terra Blade hit unexpectedly many times in one swing: {hits}");
+    }
+
     public static void DustUsesSpawnerDepth()
     {
         EnsureWorld();

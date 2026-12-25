@@ -66,23 +66,10 @@ public static class Melee3D
         // Consumable thrown weapons (Shuriken, Throwing Knife, Grenade...)
         // are handled by RangedMagic3D, never as a boomerang/slash.
         if (item.consumable && item.shoot != ProjectileID.None) return Kind.None;
-        switch (item.type)
-        {
-            case ItemID.WoodenBoomerang or ItemID.EnchantedBoomerang or ItemID.IceBoomerang
-                or ItemID.Flamarang or ItemID.ThornChakram: return Kind.Boomerang;
-            case ItemID.Mace or ItemID.FlamingMace or ItemID.BallOHurt or ItemID.TheMeatball
-                or ItemID.Sunfury or ItemID.BlueMoon: return Kind.Flail;
-            case ItemID.Spear or ItemID.Trident or ItemID.DarkLance or ItemID.TheRottedFork:
-                return Kind.Spear;
-            case ItemID.Gladius or ItemID.Ruler: return Kind.Jab;
-            case ItemID.Starfury or ItemID.EnchantedSword or ItemID.IceBlade or ItemID.BladeofGrass
-                or ItemID.FieryGreatsword or ItemID.NightsEdge or ItemID.LightsBane
-                or ItemID.BloodButcherer or ItemID.Muramasa: return Kind.Slash;
-            case ItemID.TerraBlade: return Kind.Slash;
-        }
-        // Projectile-only melee weapons (other boomerangs, spears, flails, yoyos, thrown/held)
-        // run through vanilla ItemCheck in 3D instead of faking a sword slash.
-        if (item.noMelee && item.shoot > ProjectileID.None) return Kind.None;
+        // Projectile-shooting melee weapons (projectile swords, boomerangs, spears, flails, yoyos,
+        // whips, Zenith, etc.) run through vanilla ItemCheck -> Projectile3D -> VanillaDraw3D
+        // so visuals, damage, reach, cooldown, mana and pot-breaking match vanilla with zero double-hit.
+        if (item.shoot > ProjectileID.None) return Kind.None;
         return item.useStyle switch
         {
             ItemUseStyleID.Rapier => Kind.Jab,
@@ -91,25 +78,14 @@ public static class Melee3D
         };
     }
 
-    private static bool IsKeptSpecial(int type) => type is ItemID.WoodenBoomerang or ItemID.EnchantedBoomerang
-        or ItemID.IceBoomerang or ItemID.Flamarang or ItemID.ThornChakram
-        or ItemID.Mace or ItemID.FlamingMace or ItemID.BallOHurt or ItemID.TheMeatball
-        or ItemID.Sunfury or ItemID.BlueMoon
-        or ItemID.Spear or ItemID.Trident or ItemID.DarkLance or ItemID.TheRottedFork
-        or ItemID.Gladius or ItemID.Ruler
-        or ItemID.Starfury or ItemID.EnchantedSword or ItemID.IceBlade or ItemID.BladeofGrass
-        or ItemID.NightsEdge or ItemID.TerraBlade;
-
     public static bool IsMeleeWeapon(Item item) => Profile(item) != Kind.None;
 
     // True when Melee3D handles the entire attack (so vanilla ItemCheck is suppressed).
-    // Swords with projectiles not in IsKeptSpecial return false so Melee3D swings the blade
-    // while vanilla ItemCheck fires the real projectile in 3D.
     public static bool HandlesExclusively(Item item)
     {
         if (Profile(item) == Kind.None) return false;
         if (item.type == ItemID.StaffofRegrowth) return false; // plants grass on dirt via vanilla ItemCheck
-        return item.shoot <= ProjectileID.None || item.pick > 0 || item.axe > 0 || item.hammer > 0 || IsKeptSpecial(item.type);
+        return item.shoot <= ProjectileID.None || item.pick > 0 || item.axe > 0 || item.hammer > 0;
     }
 
     private static Color Palette(int type) => type switch

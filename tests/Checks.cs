@@ -121,6 +121,7 @@ public static class Checks
         ("golem", LateBossChecks.Golem),
         ("empress", LateBossChecks.Empress),
         ("vanilla-draw-capture", AttackVisualChecks.ZenithAndBetsyCapture),
+        ("taken-over-vanilla-path", AttackVisualChecks.TakenOverWeaponsUseVanillaPath),
         ("dust-depth", AttackVisualChecks.DustUsesSpawnerDepth),
         ("vanilla-draw-restore", AttackVisualChecks.StateRestoredOnThrow),
         ("bench-attack-vfx", AttackVisualChecks.BenchAttackVfx),

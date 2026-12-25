@@ -624,7 +624,7 @@ public static class VanillaDraw3D
         // Player-anchored attachments (whips, yoyos, flails) compute their string/chain/segments
         // from the 2D X gap to owner.MountedCenter; swing into the real 3D distance while capturing.
         if (proj.owner >= 0 && proj.owner < Main.player.Length && Main.player[proj.owner] is { } attachOwner
-            && (proj.aiStyle is ProjAIStyleID.Yoyo or ProjAIStyleID.Flail or ProjAIStyleID.Whip || ProjectileID.Sets.IsAWhip[proj.type]))
+            && (proj.aiStyle is ProjAIStyleID.Yoyo or ProjAIStyleID.Flail or ProjAIStyleID.Whip || ProjectileID.Sets.IsAWhip[proj.type] || proj.bobber))
         {
             float pzNow = Projectile3D.GetZ(proj);
             attachPlayerZ = TerrariumSystem.Player.Position.Z;
@@ -866,18 +866,21 @@ public static class VanillaDraw3D
         Array.Resize(ref _verts, next);
     }
 
-    private static bool NearEyeFade(Vector3 eye, Vector3 pos, out float fade)
+    private static bool NearEyeFade(Vector3 eye, Vector3 pos, float spriteHeightTiles, bool isGhost, out float fade)
     {
         float distSq = Vector3.DistanceSquared(eye, pos);
-        if (distSq < 0.7f * 0.7f) { fade = 0f; return false; }
-        if (distSq < 2.4f * 2.4f)
-        {
-            float d = MathF.Sqrt(distSq);
-            fade = MathHelper.SmoothStep(0f, 1f, (d - 0.7f) / 1.7f);
-            return true;
-        }
-        fade = 1f;
-        return true;
+        float minDist = isGhost ? 2.2f : 1.1f;
+        if (distSq < minDist * minDist) { fade = 0f; return false; }
+        float d = MathF.Sqrt(distSq);
+        // Prevent any projectile or trail ghost close to the camera from covering half the view.
+        float apparentFrac = spriteHeightTiles / MathF.Max(0.1f, d * 1.15f); // ~FOV 60 vertical span
+        float sizeCap = isGhost ? 0.34f : 0.62f;
+        if (apparentFrac > sizeCap * 1.45f) { fade = 0f; return false; }
+        float sizeFade = apparentFrac <= sizeCap ? 1f : 1f - (apparentFrac - sizeCap) / (sizeCap * 0.45f);
+        float distFadeEnd = isGhost ? 4.4f : 2.6f;
+        float distFade = d >= distFadeEnd ? 1f : MathHelper.SmoothStep(0f, 1f, (d - minDist) / (distFadeEnd - minDist));
+        fade = MathF.Min(sizeFade, distFade);
+        return fade > 0.01f;
     }
 
     private static Color ScaleColor(Color c, float factor)
@@ -956,9 +959,51 @@ public static class VanillaDraw3D
         return true;
     }
 
+    // Deterministic slight roll around the player's aim plane so flat vertical swings
+    // (Zenith ellipses, Night's Edge / Terra Blade slash arcs) stay visible from first person
+    // without moving any vertex in depth (Z along aim stays exact).
+    private static bool TryGetPlaneTilt(Projectile proj, out Vector3 pivot, out Vector3 axis, out float cosT, out float sinT)
+    {
+        pivot = default; axis = default; cosT = 1f; sinT = 0f;
+        float tilt = 0f;
+        if (proj.type == ProjectileID.FinalFractal)
+        {
+            int idx = (proj.whoAmI + (int)proj.ai[1]) & 7;
+            float sign = (idx & 1) == 0 ? 1f : -1f;
+            float mag = 0.38f + ((idx >> 1) & 3) * 0.22f; // ~22°..60° fan so arcs sweep visibly left/right from first person
+            tilt = sign * mag;
+        }
+        else return false;
+
+        if (proj.owner < 0 || proj.owner >= Main.player.Length || Main.player[proj.owner] is not { } o)
+            return false;
+        float pzNow = Projectile3D.GetZ(proj);
+        float playerZ = TerrariumSystem.Player.Position.Z;
+        Vector3 ownerMc = new(o.MountedCenter.X / 16f, -o.MountedCenter.Y / 16f, playerZ);
+        float dx = proj.Center.X / 16f - ownerMc.X;
+        float dz = pzNow - playerZ;
+        axis = new Vector3(dx, 0f, dz);
+        if (axis.LengthSquared() < 0.04f)
+            axis = new Vector3(MathF.Sin(-TerrariumSystem.Player.Yaw), 0f, -MathF.Cos(-TerrariumSystem.Player.Yaw));
+        axis = Vector3.Normalize(axis);
+        pivot = ownerMc;
+        (sinT, cosT) = MathF.SinCos(tilt);
+        return true;
+    }
+
+    private static Vector3 ApplyTilt(Vector3 p, Vector3 pivot, Vector3 axis, float cosT, float sinT)
+    {
+        Vector3 v = p - pivot;
+        float along = Vector3.Dot(v, axis);
+        Vector3 perp = v - axis * along;
+        Vector3 cross = Vector3.Cross(axis, perp);
+        return pivot + axis * along + perp * cosT + cross * sinT;
+    }
+
     private static void DrawStrips(GraphicsDevice gd, Projectile proj, Vector3 eye, Vector3 camRight)
     {
         if (_strips.Count == 0) return;
+        bool hasTilt = TryGetPlaneTilt(proj, out var tiltPivot, out var tiltAxis, out float tiltCos, out float tiltSin);
         gd.SamplerStates[0] = SamplerState.LinearClamp;
         for (int s = 0; s < _strips.Count; s++)
         {
@@ -977,12 +1022,15 @@ public static class VanillaDraw3D
             {
                 ref readonly StripVert v = ref _stripVerts[strip.Offset + i];
                 Vector3 p = ResolveWorldPos(proj, v.Position, v.OldPosIndex, camRight, Vector3.Up, out _);
+                if (hasTilt) p = ApplyTilt(p, tiltPivot, tiltAxis, tiltCos, tiltSin);
 
                 Vector3 tangent;
                 if (i + 1 < strip.Count)
                 {
                     ref readonly StripVert nextV = ref _stripVerts[strip.Offset + i + 1];
-                    tangent = ResolveWorldPos(proj, nextV.Position, nextV.OldPosIndex, camRight, Vector3.Up, out _) - p;
+                    Vector3 np = ResolveWorldPos(proj, nextV.Position, nextV.OldPosIndex, camRight, Vector3.Up, out _);
+                    if (hasTilt) np = ApplyTilt(np, tiltPivot, tiltAxis, tiltCos, tiltSin);
+                    tangent = np - p;
                 }
                 else if (hasPrev)
                 {
@@ -1004,7 +1052,7 @@ public static class VanillaDraw3D
                 float hw = v.HalfWidth / 16f;
                 Vector3 side = sideDir * hw;
                 Color col = v.Color;
-                if (NearEyeFade(eye, p, out float fade))
+                if (NearEyeFade(eye, p, hw * 2f, isGhost: true, out float fade))
                     col = ScaleColor(col, fade);
                 else
                     col = Color.Transparent;
@@ -1066,10 +1114,55 @@ public static class VanillaDraw3D
         BlendKind batchBlend = BlendKind.Alpha;
         int vc = 0;
 
+        bool isYoyo = proj.aiStyle == ProjAIStyleID.Yoyo || proj.bobber;
+        bool isFlail = proj.aiStyle == ProjAIStyleID.Flail;
+        bool isWhip = proj.aiStyle == ProjAIStyleID.Whip || ProjectileID.Sets.IsAWhip[proj.type];
+        bool isAttachProj = _lastSwungAttach && (isYoyo || isFlail || isWhip);
+        bool hasTilt = TryGetPlaneTilt(proj, out var tiltPivot, out var tiltAxis, out float tiltCos, out float tiltSin);
+        Texture2D fishingTex = TextureAssets.FishingLine?.IsLoaded == true ? TextureAssets.FishingLine.Value : null;
+        bool drewContinuousYoyoString = false;
+
+        Vector3 attachOwner3D = default;
+        Vector3 projCenter3D = new(proj.Center.X / 16f, -proj.Center.Y / 16f, Projectile3D.GetZ(proj));
+        if (isAttachProj)
+        {
+            Vector3 mcWorld = new(_lastAttachOriginX / 16f, -Main.player[proj.owner].MountedCenter.Y / 16f, _lastAttachPlayerZ);
+            bool fp = Vector3.DistanceSquared(eye, mcWorld) < 6.25f;
+            Vector3 fwd = Vector3.Normalize(Vector3.Cross(camUp, camRight));
+            attachOwner3D = fp ? eye + fwd * 0.65f + camRight * 0.28f - camUp * 0.28f : mcWorld;
+        }
+
         for (int i = 0; i < _sprites.Count; i++)
         {
             CapturedSprite sp = _sprites[i];
             if (sp.Texture == null || sp.Texture.IsDisposed) continue;
+
+            // Continuous thin yoyo string from hand to yoyo (never a ladder of disconnected slabs)
+            if (isYoyo && isAttachProj && sp.Texture == fishingTex)
+            {
+                if (drewContinuousYoyoString) continue;
+                drewContinuousYoyoString = true;
+                if (vc > 0) { FlushBatch(gd, batchTex, batchBlend, vc); vc = 0; }
+                Vector3 seg = projCenter3D - attachOwner3D;
+                if (seg.LengthSquared() > 0.04f)
+                {
+                    Vector3 sideDir = Vector3.Cross(seg, eye - (attachOwner3D + projCenter3D) * 0.5f);
+                    if (sideDir.LengthSquared() < 1e-6f) sideDir = camRight;
+                    else sideDir = Vector3.Normalize(sideDir);
+                    Vector3 sOff = sideDir * 0.018f;
+                    Color sc = sp.Color;
+                    var y0 = new VertexPositionColorTexture(attachOwner3D - sOff, sc, new Vector2(0f, 0f));
+                    var y1 = new VertexPositionColorTexture(attachOwner3D + sOff, sc, new Vector2(1f, 0f));
+                    var y2 = new VertexPositionColorTexture(projCenter3D + sOff, sc, new Vector2(1f, 1f));
+                    var y3 = new VertexPositionColorTexture(projCenter3D - sOff, sc, new Vector2(0f, 1f));
+                    EnsureVerts(6);
+                    _verts[0] = y0; _verts[1] = y1; _verts[2] = y2;
+                    _verts[3] = y0; _verts[4] = y2; _verts[5] = y3;
+                    FlushBatch(gd, sp.Texture, BlendKind.Alpha, 6);
+                }
+                batchTex = null;
+                continue;
+            }
 
             if (vc > 0 && (sp.Texture != batchTex || sp.Blend != batchBlend))
             {
@@ -1079,9 +1172,6 @@ public static class VanillaDraw3D
             batchTex = sp.Texture;
             batchBlend = sp.Blend;
 
-            Vector3 anchor = ResolveWorldPos(proj, sp.Position, -1, camRight, camUp, out _);
-            if (!NearEyeFade(eye, anchor, out float fade)) continue;
-
             int tw = sp.Texture.Width, th = sp.Texture.Height;
             Rectangle src = sp.HasSource ? sp.Source : new Rectangle(0, 0, tw, th);
             if (src.Width <= 0 || src.Height <= 0) continue;
@@ -1089,6 +1179,56 @@ public static class VanillaDraw3D
             float drawW = sp.DestSize.X > 0f ? sp.DestSize.X : src.Width * sp.Scale.X;
             float drawH = sp.DestSize.Y > 0f ? sp.DestSize.Y : src.Height * sp.Scale.Y;
             if (MathF.Abs(drawW) < 0.01f || MathF.Abs(drawH) < 0.01f) continue;
+
+            Vector3 anchor = ResolveWorldPos(proj, sp.Position, -1, camRight, camUp, out _);
+            if (hasTilt) anchor = ApplyTilt(anchor, tiltPivot, tiltAxis, tiltCos, tiltSin);
+            bool isGhost = (sp.Color.A < 190 && sp.Texture != fishingTex && !isAttachProj)
+                || (proj.type == ProjectileID.EmpressBlade && i < _sprites.Count - 2)
+                || (proj.type == ProjectileID.FinalFractal && (sp.Scale.X > proj.scale * 1.1f || sp.Color.A < 220));
+            bool isFlailLink = isAttachProj && isFlail && sp.Texture != TextureAssets.Projectile[proj.type]?.Value;
+            if (isFlailLink)
+            {
+                // Keep flail chain running smoothly from first-person hand straight to the flail head
+                float along = Math.Clamp((sp.Position.X - _lastAttachOriginX) / MathF.Max(1f, Vector2.Distance(new(_lastAttachOriginX, Main.player[proj.owner].MountedCenter.Y), new(_lastAttachOriginX + MathF.Sqrt(MathF.Pow(proj.Center.X - _lastAttachOriginX, 2f) + MathF.Pow((Projectile3D.GetZ(proj) - _lastAttachPlayerZ) * 16f, 2f)), proj.Center.Y))), 0f, 1f);
+                anchor = Vector3.Lerp(attachOwner3D, projCenter3D, along);
+                if (Vector3.DistanceSquared(eye, anchor) < 1.0f * 1.0f) continue;
+            }
+            else if (isAttachProj && isWhip)
+            {
+                float span = MathF.Max(1f, MathF.Sqrt(MathF.Pow(proj.Center.X - _lastAttachOriginX, 2f) + MathF.Pow((Projectile3D.GetZ(proj) - _lastAttachPlayerZ) * 16f, 2f)));
+                float along = (sp.Position.X - _lastAttachOriginX) / span;
+                Vector3 basePos = Vector3.Lerp(attachOwner3D, projCenter3D, Math.Clamp(along, 0f, 1.3f));
+                anchor = new Vector3(basePos.X, -sp.Position.Y / 16f, basePos.Z);
+                if (Vector3.DistanceSquared(eye, anchor) < 0.7f * 0.7f) continue;
+            }
+
+            float fade = 1f;
+            float meleeArcScale = 1f;
+            bool isMeleeArc = proj.type is ProjectileID.NightsEdge or ProjectileID.TrueNightsEdge
+                or ProjectileID.Excalibur or ProjectileID.TrueExcalibur
+                or ProjectileID.TerraBlade2 or ProjectileID.LightsBane or ProjectileID.TheHorsemansBlade;
+            if (isMeleeArc)
+            {
+                // Keep the player's own swing arc visible at comfortable distance in front of the eye.
+                Vector3 toA = anchor - eye;
+                float dA = toA.Length();
+                float maxH = MathF.Max(MathF.Abs(drawW), MathF.Abs(drawH)) / 16f;
+                if (dA < 4.5f)
+                {
+                    Vector3 fwd = Vector3.Normalize(Vector3.Cross(camUp, camRight));
+                    Vector3 aimAnchor = eye + fwd * 4.5f;
+                    anchor = Vector3.Lerp(aimAnchor, anchor, Math.Clamp((dA - 1.5f) / 3.0f, 0f, 1f));
+                    dA = Vector3.Distance(eye, anchor);
+                }
+                float cap = dA * 0.72f;
+                if (maxH > cap && maxH > 0.01f)
+                    meleeArcScale = cap / maxH;
+            }
+            else if (!(isAttachProj && (isFlail || isWhip)))
+            {
+                if (!NearEyeFade(eye, anchor, MathF.Max(MathF.Abs(drawW), MathF.Abs(drawH)) / 16f, isGhost, out fade))
+                    continue;
+            }
 
             float u0 = src.Left / (float)tw;
             float u1 = src.Right / (float)tw;
@@ -1108,23 +1248,31 @@ public static class VanillaDraw3D
             if (flipH) ox = drawW - ox;
             if (flipV) oy = drawH - oy;
 
-            float xMin = -ox / 16f;
-            float xMax = (drawW - ox) / 16f;
-            float yTop = oy / 16f;         // +camUp in 3D corresponds to -Y in 2D
-            float yBot = (oy - drawH) / 16f;
+            float xMin = -ox / 16f * meleeArcScale;
+            float xMax = (drawW - ox) / 16f * meleeArcScale;
+            float yTop = oy / 16f * meleeArcScale;         // +camUp in 3D corresponds to -Y in 2D
+            float yBot = (oy - drawH) / 16f * meleeArcScale;
+            if (isFlailLink)
+            {
+                // Clamp flail link width angularly near the eye so links never turn into zebra slabs.
+                float dist = Vector3.Distance(eye, anchor);
+                float maxHalfW = MathF.Max(0.06f, dist * 0.042f);
+                float curMax = MathF.Max(MathF.Abs(xMin), MathF.Abs(xMax));
+                if (curMax > maxHalfW)
+                {
+                    float s = maxHalfW / curMax;
+                    xMin *= s; xMax *= s;
+                }
+            }
 
-            // Keep swung attachment segments (chains, strings, whips) visible from any angle
+            // Keep swung attachment segments (chains, whips) aligned along the 3D vector to the projectile
             float angle = sp.Rotation + (isPlanarSlash || _lastSwungAttach ? 0f : angleDelta);
             (float sin, float cos) = MathF.SinCos(angle);
             Vector3 ax = camRight * cos - camUp * sin;
             Vector3 ay = camRight * sin + camUp * cos;
-            if (_lastSwungAttach && sp.DestSize.X <= 0f && MathF.Abs(drawH) > MathF.Abs(drawW) * 1.4f
-                && (proj.aiStyle is ProjAIStyleID.Yoyo or ProjAIStyleID.Flail or ProjAIStyleID.Whip || ProjectileID.Sets.IsAWhip[proj.type]))
+            if (isAttachProj && (isFlail || isWhip) && sp.Texture != TextureAssets.Projectile[proj.type]?.Value || (isAttachProj && isWhip))
             {
-                // Orient long chain/string/whip segment along the 3D vector toward the player
-                Vector3 ownerPos = new(_lastAttachOriginX / 16f, -Main.player[proj.owner].MountedCenter.Y / 16f, _lastAttachPlayerZ);
-                Vector3 projPos = new(proj.Center.X / 16f, -proj.Center.Y / 16f, Projectile3D.GetZ(proj));
-                Vector3 segDir = projPos - ownerPos;
+                Vector3 segDir = projCenter3D - attachOwner3D;
                 if (segDir.LengthSquared() > 0.01f)
                 {
                     segDir = Vector3.Normalize(segDir);
@@ -1132,7 +1280,22 @@ public static class VanillaDraw3D
                     if (side.LengthSquared() < 1e-6f) side = camRight;
                     else side = Vector3.Normalize(side);
                     ax = side;
-                    ay = -segDir;
+                    ay = segDir; // +segDir runs from hand -> projectile (never reversed!)
+                }
+            }
+            else if (proj.type == ProjectileID.EmpressBlade)
+            {
+                // When Terraprisma flies nearly straight along the eye ray, point it along camera-up/travel instead of sideways
+                float across = vel.X * camRight.X + vz * camRight.Z;
+                if (across * across + vel.Y * vel.Y < 0.08f * (vel.LengthSquared() + vz * vz) && vz < 0f)
+                {
+                    ax = camRight;
+                    ay = camUp;
+                    // Rotate sword art (which points right at rot=0) to point up/forward into depth
+                    float r = -MathHelper.PiOver2;
+                    (float rs, float rc) = MathF.SinCos(r);
+                    ax = camRight * rc - camUp * rs;
+                    ay = camRight * rs + camUp * rc;
                 }
             }
 

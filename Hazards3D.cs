@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using Microsoft.Xna.Framework;
-using MonoMod.RuntimeDetour;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
@@ -28,6 +27,9 @@ public sealed class Hazards3D : ModSystem
         (Dictionary<(int Tx, int Ty, int Z), int>)typeof(Placing3D).GetField("PlacedItems", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
     private static Dictionary<int, int> _itemToBanner;
 
+    private static readonly Action<Player> UseDiggerCart = typeof(Player)
+        .GetMethod("TryUsingDiggerCart", BindingFlags.Instance | BindingFlags.NonPublic).CreateDelegate<Action<Player>>();
+
     private static bool _installed;
     private static bool _inLocalUpdate;
     private static Player _localPlayer;
@@ -36,18 +38,14 @@ public sealed class Hazards3D : ModSystem
     private static bool _hasPrevSwitchPos;
     private static Player _breathHandledPlayer;
     private static Vector2 _savedRealVel;
-    private static readonly List<IDisposable> _customHooks = new();
 
-    private delegate bool TryUseItem3DDelegate(Player local, Player3D player, Vector3 eye, Vector3 aimDir, out float cooldown);
-    private delegate bool TryUseItem3DHook(TryUseItem3DDelegate orig, Player local, Player3D player, Vector3 eye, Vector3 aimDir, out float cooldown);
+    // The web or honey block holding the player since the last vanilla update, -1 when free.
+    internal static int Sticky { get; private set; } = -1;
 
     public override void Load() => InstallHooks();
 
     public override void Unload()
     {
-        foreach (IDisposable h in _customHooks)
-            h.Dispose();
-        _customHooks.Clear();
         _installed = false;
         Reset();
     }
@@ -63,6 +61,8 @@ public sealed class Hazards3D : ModSystem
         _lastHurtZ = -1;
         _hasPrevSwitchPos = false;
         _breathHandledPlayer = null;
+        Sticky = -1;
+        _buffVersion = -1;
     }
 
     internal static bool ConsumeVanillaBreathHandled(Player local, Player3D body)
@@ -94,7 +94,7 @@ public sealed class Hazards3D : ModSystem
             }
             _inLocalUpdate = true;
             _localPlayer = self;
-            _lastHurtZ = -1;
+            _lastHurtZ = Sticky = -1;
             Vector2 savedPos = self.position;
             Vector2 savedVel = self.velocity;
             Vector3 bodyPosBefore = TerrariumSystem.Player.Position;
@@ -140,6 +140,8 @@ public sealed class Hazards3D : ModSystem
                 self.gravControl2 = false;
                 self.forcedGravity = 0;
                 self.gravDir = 1f;
+                if (Minecart3D.IsRiding)
+                    UseDiggerCart(self); // the one part of it that is not movement
                 return;
             }
             orig(self);
@@ -278,7 +280,7 @@ public sealed class Hazards3D : ModSystem
         On_Collision.StickyTiles += (orig, position, velocity, width, height) =>
         {
             if (_inLocalUpdate)
-                return StickyTiles3D(TerrariumSystem.Player);
+                return StickyTiles3D(TerrariumSystem.Player, _localPlayer);
             return orig(position, velocity, width, height);
         };
 
@@ -297,26 +299,6 @@ public sealed class Hazards3D : ModSystem
                 && (!self.mount.Active || !self.mount.Cart))
                 ApplyKnockback3D(self, info);
         };
-
-        HookItemUseGate(typeof(Melee3D), "TryAttack");
-        HookItemUseGate(typeof(RangedMagic3D), "TryUse");
-    }
-
-    private static void HookItemUseGate(Type owner, string methodName)
-    {
-        MethodInfo m = owner.GetMethod(methodName, BindingFlags.Public | BindingFlags.Static);
-        if (m == null)
-            return;
-        TryUseItem3DHook hook = (TryUseItem3DDelegate orig, Player local, Player3D player, Vector3 eye, Vector3 aimDir, out float cooldown) =>
-        {
-            if (local != null && !Player3D.CanUseItem(local, local.HeldItem))
-            {
-                cooldown = 0f;
-                return false;
-            }
-            return orig(local, player, eye, aimDir, out cooldown);
-        };
-        _customHooks.Add(new Hook(m, hook));
     }
 
     private static void ApplyKnockback3D(Player self, Player.HurtInfo info)
@@ -694,28 +676,60 @@ public sealed class Hazards3D : ModSystem
         return false;
     }
 
-    private static Vector2 StickyTiles3D(Player3D body)
+    // A cobweb around the body, or a honey block at its side. Player3D slows down in it; vanilla breaks the
+    // web, by its map tile, so a web placed on another layer is broken here instead.
+    private static Vector2 StickyTiles3D(Player3D body, Player player)
     {
         Vector3 p = body.Position;
-        const float r = Player3D.HalfWidth - 0.001f;
-        int x0 = (int)MathF.Floor(p.X - r);
-        int x1 = (int)MathF.Floor(p.X + r);
-        int y0 = (int)MathF.Floor(p.Y);
+        const float r = Player3D.HalfWidth;
+        var free = new Vector2(-1f, -1f);
         int y1 = (int)MathF.Floor(p.Y + Player3D.Height - 0.001f);
-        int z0 = (int)MathF.Floor(p.Z - r);
-        int z1 = (int)MathF.Floor(p.Z + r);
-
-        for (int ix = x0; ix <= x1; ix++)
-        for (int iy = y0; iy <= y1; iy++)
-        for (int iz = z0; iz <= z1; iz++)
+        for (int ix = (int)MathF.Floor(p.X - r - TouchMargin); ix <= MathF.Floor(p.X + r + TouchMargin); ix++)
+        for (int iy = (int)MathF.Floor(p.Y + 0.001f); iy <= y1; iy++)
+        for (int iz = (int)MathF.Floor(p.Z - r - TouchMargin); iz <= MathF.Floor(p.Z + r + TouchMargin); iz++)
         {
             int ty = -iy - 1;
-            if (!TryGetVoxelTile(ix, ty, iz, out ushort type))
+            if (!TryGetVoxelTile(ix, ty, iz, out ushort type) || type is not (TileID.Cobweb or TileID.HoneyBlock))
                 continue;
-            if (type is TileID.Cobweb or TileID.HoneyBlock)
+            bool inside = p.X + r > ix && p.X - r < ix + 1 && p.Z + r > iz && p.Z - r < iz + 1;
+            if (type == TileID.Cobweb && !inside)
+                continue;
+            Sticky = type;
+            Tile tile = Main.tile[ix, ty];
+            bool map = tile.HasTile && tile.TileType == type && (int)MathF.Floor(World3D.GetPropZ(ix, ty, type)) == iz;
+            if (type == TileID.HoneyBlock)
+                return free;
+            if (map)
                 return new Vector2(ix, ty);
+            if (body.Velocity.LengthSquared() > 0.01f && ++player.stickyBreak > Main.rand.Next(20, 100))
+            {
+                player.stickyBreak = 0;
+                World3D.MineOverrideProp(ix, ty, iz);
+            }
+            return free;
         }
-        return new Vector2(-1f, -1f);
+        return free;
+    }
+
+    private static readonly List<(int Tx, int Ty, int Z, int Type)> _buffProps = new();
+    private static int _buffVersion = -1;
+
+    private static bool GivesAreaBuff(int type) => type is TileID.Campfire or TileID.Fireplace or TileID.HangingLanterns
+        or TileID.Sunflower or TileID.CatBast or TileID.Banners or TileID.WaterCandle or TileID.PeaceCandle
+        or TileID.ShadowCandle or TileID.GardenGnome;
+
+    // The placed ones among all edits of the world, gathered again only after an edit: this runs every tick.
+    private static void GatherBuffProps()
+    {
+        if (_buffVersion == World3D.Version)
+            return;
+        _buffVersion = World3D.Version;
+        _buffProps.Clear();
+        if (WorldOverrides == null)
+            return;
+        foreach ((long key, ushort stored) in WorldOverrides)
+            if (stored != 0 && GivesAreaBuff(stored - 1))
+                _buffProps.Add(((int)(key / TxStride), (int)(key % TxStride / TyStride), (int)(key % TyStride), stored - 1));
     }
 
     // Recomputes SceneMetrics area buffs in 3D (depth included) while leaving
@@ -752,10 +766,7 @@ public sealed class Hazards3D : ModSystem
             if (!tile.HasTile)
                 continue;
             ushort type = tile.TileType;
-            if (type is not (TileID.Campfire or TileID.Fireplace or TileID.HangingLanterns
-                or TileID.Sunflower or TileID.CatBast or TileID.Banners
-                or TileID.WaterCandle or TileID.PeaceCandle or TileID.ShadowCandle
-                or TileID.GardenGnome))
+            if (!GivesAreaBuff(type))
                 continue;
 
             float propZ = GetHomeTilePropZ(i, j, tile);
@@ -813,26 +824,10 @@ public sealed class Hazards3D : ModSystem
         }
 
         // 2. Sparse 3D overrides placed on any layer (including off-HomeZ).
-        if (WorldOverrides != null && WorldOverrides.Count > 0)
+        GatherBuffProps();
         {
-            foreach (var kv in WorldOverrides)
+            foreach ((int tx, int ty, int z, int type) in _buffProps)
             {
-                ushort stored = kv.Value;
-                if (stored == 0)
-                    continue;
-                int type = stored - 1;
-                if (type is not (TileID.Campfire or TileID.Fireplace or TileID.HangingLanterns
-                    or TileID.Sunflower or TileID.CatBast or TileID.Banners
-                    or TileID.WaterCandle or TileID.PeaceCandle or TileID.ShadowCandle
-                    or TileID.GardenGnome))
-                    continue;
-
-                long key = kv.Key;
-                int tx = (int)(key / TxStride);
-                long rem = key % TxStride;
-                int ty = (int)(rem / TyStride);
-                int z = (int)(rem % TyStride);
-
                 if (tx < rect.Left || tx >= rect.Right || ty < rect.Top || ty >= rect.Bottom)
                     continue;
                 if (MathF.Abs((z + 0.5f) - playerZ) > BuffReachZ)

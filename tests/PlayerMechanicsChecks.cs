@@ -411,6 +411,71 @@ public static class PlayerMechanicsChecks
         Checks.Assert(p.merman && p.statLife == 500 && p.breath == p.breathMax,
             $"Neptune's Shell failed in OffZ water: merman={p.merman}, hp={p.statLife}, breath={p.breath}");
 
+        // 9. A cobweb holds the player at its own depth only, then tears; placed on another layer it tears there
+        // and leaves the map's tile behind it alone.
+        float Crossed(float z, bool placed)
+        {
+            ResetArena();
+            for (int y = FloorY - 3; y < FloorY; y++)
+                SyntheticWorld.Set(162, y, placed ? TileID.WoodBlock : TileID.Cobweb);
+            World3D.Reset();
+            OpenCorridor();
+            for (int y = FloorY - 3; placed && y < FloorY; y++)
+                Checks.Assert(World3D.PlaceProp(162, y, offLayer, TileID.Cobweb), "fixture: web at OffZ");
+            Set3D(true);
+            p = MakePlayer(160, z);
+            TerrariumSystem.Player.SyncToTerraria(p);
+            for (int t = 0; t < 30; t++) Tick3D(p, moveX: 1f);
+            return TerrariumSystem.Player.Position.X;
+        }
+        float open = Crossed(OffZ, placed: false), held = Crossed(OffZ, placed: true);
+        Checks.Assert(open > 163f, $"a web on the map's layer held the player 20 layers away (x={open:F1})");
+        Checks.Assert(held < 162.5f, $"a web did not hold the player (x={held:F1})");
+        for (int t = 0; t < 400; t++) Tick3D(p, moveX: 1f);
+        Checks.Assert(TerrariumSystem.Player.Position.X > 163f, $"the web never tore (x={TerrariumSystem.Player.Position.X:F1})");
+        Checks.Assert(Main.tile[162, FloorY - 1].TileType == TileID.WoodBlock && Main.tile[162, FloorY - 1].HasTile, "tearing a web broke the map's tile behind it");
+        ResetArena();
+        for (int y = FloorY - 3; y < FloorY; y++)
+            SyntheticWorld.Set(162, y, TileID.Cobweb);
+        World3D.Reset();
+        float hub = World3D.GetPropZ(162, FloorY - 1, TileID.Cobweb);
+        OpenCorridor();
+        Set3D(true);
+        p = MakePlayer(160, hub);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 30; t++) Tick3D(p, moveX: 1f);
+        Checks.Assert(TerrariumSystem.Player.Position.X < 162.5f, $"a web of the map did not hold the player at its depth (x={TerrariumSystem.Player.Position.X:F1})");
+
+        // 10. The Digging Molecart still digs, though vanilla's own movement is off.
+        int digs = 0;
+        typeof(Mount3D).GetMethod("InstallHooks", Any).Invoke(null, null);
+        using (new Hook(typeof(Terraria.GameContent.MinecartDiggerHelper).GetMethod("TryDigging", Any),
+            new Action<Action<Terraria.GameContent.MinecartDiggerHelper, Player, Vector2, int, int>, Terraria.GameContent.MinecartDiggerHelper, Player, Vector2, int, int>(
+                (_, _, _, _, _, _) => digs++)))
+        {
+            ResetArena();
+            for (int x = 150; x <= 190; x++)
+            {
+                SyntheticWorld.Set(x, FloorY - 1, TileID.MinecartTrack);
+                (Main.tile[x, FloorY - 1].TileFrameX, Main.tile[x, FloorY - 1].TileFrameY) = (1, -1);
+            }
+            World3D.Reset();
+            Set3D(true);
+            p = MakePlayer(160, Home);
+            p.miscEquips[2].SetDefaults(ItemID.DiggingMoleMinecart);
+            TerrariumSystem.Player.Position.Y = -(FloorY - 1) - 0.82f;
+            Minecart3D.Update(1f / 60f, p, TerrariumSystem.Player, 0f, false, true);
+            Checks.Assert(Minecart3D.IsRiding && p.mount.Type == MountID.DiggingMoleMinecart, "fixture: not in the Molecart");
+            for (int t = 0; t < 10; t++)
+            {
+                Minecart3D.Update(1f / 60f, p, TerrariumSystem.Player, 0f, false, false, up: true);
+                TerrariumSystem.Player.SyncToTerraria(p);
+                p.Update(0);
+            }
+            Minecart3D.Reset();
+        }
+        Checks.Assert(digs > 0, "the Digging Molecart never dug");
+
         Set3D(false);
         Console.WriteLine("  spikes, thorns, hot blocks, pressure plates, lava, honey, shimmer, drowning: all 3D-exact");
     }

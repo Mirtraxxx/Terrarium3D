@@ -231,7 +231,7 @@ public static class RangedMagic3D
     public static bool TryUse(Player local, Player3D player, Vector3 eye, Vector3 aimDir, out float cooldown)
     {
         cooldown = 0f;
-        if (local == null || local.dead || player == null) return false;
+        if (local == null || player == null || !Player3D.CanUseItem(local, local.HeldItem)) return false;
         Item item = local.HeldItem;
         bool isExplosive = item != null && item.type is ItemID.Bomb or ItemID.StickyBomb or ItemID.BouncyBomb
             or ItemID.Dynamite or ItemID.StickyDynamite or ItemID.BouncyDynamite;

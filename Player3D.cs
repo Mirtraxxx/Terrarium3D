@@ -112,6 +112,27 @@ public partial class Player3D
     private static bool HoldingUmbrella(Player local)
         => local?.HeldItem is { IsAir: false, type: ItemID.Umbrella or ItemID.TragicUmbrella };
 
+    // Player.StickyMovement: a web or honey block lets through a crawl and part of a jump.
+    private void HoldInSticky()
+    {
+        if (Hazards3D.Sticky < 0)
+            return;
+        float flat = MathF.Sqrt(Velocity.X * Velocity.X + Velocity.Z * Velocity.Z) / Px;
+        if (flat > 0f)
+        {
+            // Vanilla walks up to speed over many ticks and is held back in each: about 0.2 px a tick. This walk
+            // is at full speed at once, so it is held to that.
+            float slow = MathF.Min(flat, 0.2f) / flat;
+            Velocity.X *= slow;
+            Velocity.Z *= slow;
+        }
+        float vy = -Velocity.Y / Px;
+        Velocity.Y = -(vy < 0f ? MathF.Max(vy, -5f) * 0.96f : MathF.Min(vy, 1f) * 0.3f) * Px;
+        _fallPeakY = Position.Y;
+        if (Hazards3D.Sticky != TileID.HoneyBlock)
+            _jumpTicks = 0;
+    }
+
     private bool StandingOnFallNegatingTile()
     {
         int x0 = (int)MathF.Floor(Position.X - HalfWidth);
@@ -490,6 +511,8 @@ public partial class Player3D
             Velocity.Y = Velocity.Y * 0.8f - MathF.Cos((Position.X * 16f) % 120f / 120f * MathHelper.TwoPi) * 5f * 0.2f * Px;
 
         UpdateDash(dt, local);
+        if (!SandboxHooks.FlyMode)
+            HoldInSticky();
 
         float prevY = Position.Y;
         bool wasOnGround = OnGround;

@@ -137,6 +137,7 @@ public static class Checks
         ("grapple", GrappleChecks.Run),
         ("cave-height", CaveHeightChecks.Run),
         ("two-worlds", WorldSwitchChecks.CreatedInARow),
+        ("round-land", ReliefChecks.Run),
     };
 
     // Opening a door must only clear the doorway: the walls beside it in depth

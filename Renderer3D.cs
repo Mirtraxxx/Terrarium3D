@@ -176,6 +176,7 @@ namespace Terrarium3D
             public ushort[] Grid = Array.Empty<ushort>();
             public byte[] Occluders = Array.Empty<byte>();
             public readonly Color[] TileLight = new Color[GridWidth * GridHeight];
+            public short[] SkyRow = Array.Empty<short>(); // per core column and layer, see Relief3D
             public readonly int[] HomeCell = new int[GridWidth * GridHeight]; // vanilla tile type + 1
             public readonly short[] HomeFrameY = new short[GridWidth * GridHeight];
             public Color Daylight;
@@ -1783,11 +1784,13 @@ namespace Terrarium3D
         private readonly byte[] _pointSteps = new byte[PointSize * PointSize], _pointWater = new byte[PointSize * PointSize];
 
         // The light of something drawn every frame in tile tx,ty: what a mesh there gets.
-        private Color EntityLight(int tx, int ty, float floor)
+        private Color EntityLight(int tx, int ty, float floor, float z)
         {
             Color local = World3D.GetTileLight(tx, ty, floor);
             if (_underground || ty > Main.worldSurface + SunReach)
                 return local;
+            if (ty < Relief3D.SkyRow(tx, (int)z, World3D.Depth))
+                return SurfaceLight(local, SurfaceDaylight(), 0, 0);
             int steps = SunStep(tx, ty), water;
             if (steps == Closed)
                 return local;
@@ -1824,6 +1827,11 @@ namespace Terrarium3D
             mesh.SealedTy = depth > 40 ? (int)Main.worldSurface + 4 : int.MaxValue;
             mesh.Daylight = SurfaceDaylight();
             mesh.GrassLook = GrassTops.Style;
+            if (mesh.SkyRow.Length != chunk.Core.Width * depth)
+                mesh.SkyRow = new short[chunk.Core.Width * depth];
+            for (int x = 0; x < chunk.Core.Width; x++)
+                for (int z = 0; z < depth; z++)
+                    mesh.SkyRow[x * depth + z] = (short)(underground ? -1 : Relief3D.SkyRow(chunk.Core.X + x, z, depth));
             if (!underground && chunk.Core.Top <= Main.worldSurface + SunReach)
                 ReadSunSteps(chunk.Core.X - SunReach, chunk.Core.Y - SunReach, SunWidth, SunHeight,
                     mesh.SunSteps, mesh.SunWater);
@@ -2201,10 +2209,16 @@ namespace Terrarium3D
                         if ((flags & CellFlags.Platform) == 0
                             && (occ[i - 1] & occ[i + 1] & occ[i - stepX] & occ[i + stepX] & occ[i - stepY] & occ[i + stepY]) != 0)
                             continue; // buried
+                        // Land that slopes away from the middle has its own sky, unlike its 2D tile.
+                        Color own = tileLight;
+                        int sky = mesh.SkyRow[(tx - mesh.Core.Left) * depth + z];
+                        if (sky >= 0 && ty - sky < SunReach)
+                            own = new Color(Vector3.Max(tileLight.ToVector3(),
+                                SurfaceLight(tileLight, mesh.Daylight, ty - sky + 1, 0).ToVector3()));
                         Color lit = lights
-                            ? Warm(tileLight, tx, ty, z + 0.5f,
+                            ? Warm(own, tx, ty, z + 0.5f,
                                 mesh.HoldingLight, mesh.LightOrigin, mesh.PlacedLights)
-                            : plainLight;
+                            : own == tileLight ? plainLight : Warm(own, tx, ty, 0, false, default, null);
                         ushort type = (ushort)(cell - 1);
                         if (mesh.Trees != null)
                             lit = TreeVoxel(mesh, lit, type, tx, ty, z, occ, i, stepX, stepY);
@@ -3441,7 +3455,7 @@ namespace Terrarium3D
                     ? PlayerBillboard3D.CartWorld(feet, player.Position, Minecart3D.SlopePitch)
                     : Mount3D.BillboardWorld(player);
                 DrawSprite(gd, frame, frame.Bounds, PlayerBillboard3D.Right, feet.X, feet.Y - PlayerBillboard3D.BottomOffset,
-                    PlayerBillboard3D.Scale, EntityLight((int)feet.X, (int)-(feet.Y + 0.5f), PropFloor), false, feet.Z);
+                    PlayerBillboard3D.Scale, EntityLight((int)feet.X, (int)-(feet.Y + 0.5f), PropFloor, feet.Z), false, feet.Z);
             }
             finally
             {
@@ -3562,7 +3576,7 @@ namespace Terrarium3D
                     frame = StripFrame(tex, count, index);
                 }
                 // Half a tile above the feet: at the feet it is the floor block's light.
-                Color shade = EntityLight((int)nx, (int)-(ny + 0.5f), Enemy3D.IsBossPart(npc) ? MathF.Max(PropFloor, 0.6f) : PropFloor);
+                Color shade = EntityLight((int)nx, (int)-(ny + 0.5f), Enemy3D.IsBossPart(npc) ? MathF.Max(PropFloor, 0.6f) : PropFloor, Enemy3D.GetZ(npc));
                 bool flip = Enemy3D.GetSpriteFlip(npc, right);
                 float scale = npc.scale / 16f;
                 float fogStart = _propEffect.FogStart, fogEnd = _propEffect.FogEnd;
@@ -3670,7 +3684,7 @@ namespace Terrarium3D
 
                 Rectangle frame = ItemFrame(item.type, tex);
                 float scale = 0.85f / Math.Max(frame.Width, frame.Height);
-                Color shade = EntityLight((int)ix, (int)-iy, MathF.Max(PropFloor, 0.35f));
+                Color shade = EntityLight((int)ix, (int)-iy, MathF.Max(PropFloor, 0.35f), Item3D.GetZ(item));
                 DrawSprite(gd, tex, frame, right, ix, iy, scale, shade, zPos: Item3D.GetZ(item));
             }
         }
@@ -3700,8 +3714,8 @@ namespace Terrarium3D
                 if (dx * dx + dy * dy > (float)ViewRadiusX * ViewRadiusX)
                     continue;
 
-                if (Enemy3D.DrawDeerclopsShot(gd, _propEffect, proj, right, EntityLight((int)ix, (int)-iy, PropFloor))
-                    || Enemy3D.DrawBossShot(gd, _propEffect, proj, right, EntityLight((int)ix, (int)-iy, MathF.Max(PropFloor, 0.6f))))
+                if (Enemy3D.DrawDeerclopsShot(gd, _propEffect, proj, right, EntityLight((int)ix, (int)-iy, PropFloor, Projectile3D.GetZ(proj)))
+                    || Enemy3D.DrawBossShot(gd, _propEffect, proj, right, EntityLight((int)ix, (int)-iy, MathF.Max(PropFloor, 0.6f), Projectile3D.GetZ(proj))))
                     continue;
 
                 var asset = TextureAssets.Projectile[proj.type];
@@ -3712,7 +3726,7 @@ namespace Terrarium3D
                 int count = proj.type < Main.projFrames.Length ? Main.projFrames[proj.type] : 1;
                 Rectangle frame = StripFrame(tex, count, proj.frame);
                 float scale = 1.2f / Math.Max(frame.Width, frame.Height);
-                Color shade = EntityLight((int)ix, (int)-iy, PropFloor);
+                Color shade = EntityLight((int)ix, (int)-iy, PropFloor, Projectile3D.GetZ(proj));
                 Projectile3D.GetSpritePose(proj, right, out float angle, out bool flip);
                 (float sin, float cos) = MathF.SinCos(angle);
                 Vector3 across = (right * cos - Vector3.Up * sin) * (frame.Width * scale * 0.5f);
@@ -3903,7 +3917,7 @@ namespace Terrarium3D
                 slot = GrassTops.Slot(type, sheet, tile.TileColor, painted);
                 sheet = painted;
             }
-            Color light = Warm(EntityLight(tx, ty, _underground ? 0.03f : 0.35f), tx, ty, z + 0.5f);
+            Color light = Warm(EntityLight(tx, ty, _underground ? 0.03f : 0.35f, z), tx, ty, z + 0.5f);
             light = new Color(light.ToVector3() * 0.8f);
             void Emit() => EmitVoxelFaces(plain, tx, ty, z, info, light, grass, slot, GrassTops.Style,
                 occ, at, stepX, stepY, false, false);

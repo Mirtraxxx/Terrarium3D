@@ -405,6 +405,8 @@ public static class World3D
             or TileID.Heart or TileID.Containers or TileID.Containers2);
     }
 
+    internal static bool TryCaveRock(int tx, int ty, out ushort rock) => TryBiomeCaveRock(tx, ty, out rock);
+
     private static bool TryBiomeCaveRock(int tx, int ty, out ushort rock)
     {
         rock = TileID.Stone;
@@ -2033,6 +2035,15 @@ public static class World3D
                         tileType = now.TileType;
                         return true;
                     }
+                }
+            }
+            if (organic && !Sky(e))
+            {
+                int round = Relief3D.At(tx, ty, z, e.Depth, e.Surface);
+                if (round != Relief3D.NoClaim)
+                {
+                    tileType = (ushort)Math.Max(0, round);
+                    return round >= 0;
                 }
             }
             // Replaceable surface clutter (wild grass etc. at groundTy - 1) must

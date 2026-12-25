@@ -1,0 +1,444 @@
+using System;
+using System.Threading.Tasks;
+using Terraria;
+using Terraria.ID;
+
+namespace Terrarium3D;
+
+// How the land above the underground goes into the depth. Stretched: every hill and hole of the
+// 2D map runs from glass to glass. Round: hills slope down on every side, and holes and caves are
+// about as deep as they are wide.
+public enum LandShape { Stretched, Round }
+
+// The round land. The 2D map is the slice through the middle, and each shape in it is
+// turned into the 3D one it would be a slice of:
+//   - land: a row of a hill is a disc as wide as the row, so narrow tops end near the middle and
+//     the flanks come down in front and behind, to the ground the hill stands on;
+//   - air under that ground: the balls that fit the 2D opening, so a shaft is a round shaft, a
+//     tunnel a tube and a cave mouth a mouth.
+// Oceans, buildings and Living Trees keep the stretched land around them, blended in. It is all
+// worked out once from the original tiles (Natural3D), so no edit reshapes it.
+internal static class Relief3D
+{
+    internal static LandShape Shape { get; private set; } // tests start Stretched
+
+    internal const int NoClaim = -2, Air = -1;
+
+    private const int HoleHalf = 40;    // openings up to twice this wide are holes in the ground
+    private const int HillHalf = 45;    // land up to twice this wide is a hill on the ground
+    private const int MaxRadius = 44;
+    private const int Blend = 16;       // tiles from a kept column to fully round land
+    private const int NearTop = 14;     // rows under the ground's top where a building keeps the whole column
+    private const int GrassRows = 26;   // how far down holes grass grows on bare soil
+    private const byte Kept = 255;
+
+    // Changes at once. Whoever stands where land closes goes to the middle.
+    internal static void SetShape(LandShape shape)
+    {
+        if (Shape == shape)
+            return;
+        Shape = shape;
+        World3D.NotifyReshaped();
+        if (TerrariumSystem.Active3D)
+            TerrariumSystem.Player.LeaveRock();
+    }
+
+    private sealed class Plan
+    {
+        public int Version, Surface, Width, Depth, First, Rows;
+        public bool[] Round;        // per column
+        public short[] Top;         // first ground row per column and layer
+        public ushort[] Cover, Under; // per column: its top block, and the one below grass
+        // Per cell from row First on: layers the opening reaches from the middle, 0 for rock, or
+        // Kept where the stretched rules still decide.
+        public byte[] Reach;
+    }
+
+    private static readonly object Gate = new();
+    private static volatile Plan _plan;
+
+    // What the round land has in a voxel off the middle: a block type, Air, or NoClaim.
+    internal static int At(int tx, int ty, int z, int depth, int surface)
+    {
+        if (Shape != LandShape.Round || depth < 60 || ty >= surface + 2)
+            return NoClaim;
+        Plan p = Current(depth, surface);
+        if (!p.Round[tx])
+            return NoClaim;
+        int row = ty - p.First, away = Math.Abs(z - depth / 2);
+        byte reach = row < 0 ? (byte)0 : p.Reach[tx * p.Rows + row];
+        if (reach == Kept)
+            return NoClaim;
+        int top = p.Top[tx * depth + z];
+        NaturalTile t = Natural3D.At(tx, ty);
+        // Crowns and boughs of Living Trees are round already, and reach past the kept land.
+        if (t.HasTile && LivingTree(t.TileType))
+            return NoClaim;
+        if (ty < top)
+            return Air;
+        bool solid = IsSolid(t);
+        if (reach >= away)
+            return Loose(p, tx, ty) && solid && away <= 3 ? t.TileType : Air;
+        if (ty == top)
+            return p.Cover[tx];
+        ushort rock = p.Under[tx];
+        if (solid && !(ty - top <= 3 && t.TileType is TileID.Stone or TileID.ClayBlock))
+            rock = Soil(t.TileType);
+        else if (!solid && ty - top >= GrassRows && World3D.TryCaveRock(tx, ty, out ushort cave))
+            rock = Soil(cave);
+        // Like in 2D, soil has grass on it where it is open to the air, here on this layer.
+        if (rock == p.Under[tx] && ty - top < GrassRows || solid && Soil(t.TileType) != t.TileType)
+            if (Open(p, tx, ty, z, away))
+                return solid && Soil(t.TileType) != t.TileType ? t.TileType : p.Cover[tx];
+        return rock;
+    }
+
+    // The first ground row of a layer, or -1 where the stretched land decides.
+    internal static int GroundRow(int tx, int z, int depth)
+    {
+        if (Shape != LandShape.Round || depth < 60 || tx < 0 || tx >= Main.maxTilesX)
+            return -1;
+        Plan p = Current(depth, (int)Main.worldSurface);
+        return p.Round[tx] && Math.Abs(z - depth / 2) >= 2 ? p.Top[tx * depth + z] : -1;
+    }
+
+    // Blocks that hang in the air over the ground.
+    private static bool Loose(Plan p, int tx, int ty) => ty < Natural3D.GroundTop(tx);
+
+    // Whether one of the six blocks around a block of land is air.
+    private static bool Open(Plan p, int tx, int ty, int z, int away)
+    {
+        bool Hollow(int x, int y, int from)
+        {
+            int row = y - p.First;
+            return x >= 0 && x < p.Width && row >= 0 && row < p.Rows
+                && p.Reach[x * p.Rows + row] is byte r && r != Kept && r >= from;
+        }
+        bool Below(int x, int layer) => x >= 0 && x < p.Width && layer >= 0 && layer < p.Depth
+            && p.Round[x] && p.Top[x * p.Depth + layer] > ty;
+        return Hollow(tx - 1, ty, away) || Hollow(tx + 1, ty, away) || Hollow(tx, ty - 1, away) || Hollow(tx, ty + 1, away)
+            || Hollow(tx, ty, Math.Max(1, away - 1)) || Below(tx - 1, z) || Below(tx + 1, z) || Below(tx, z - 1) || Below(tx, z + 1);
+    }
+
+    // The first ground row under open sky in a layer or the ones beside it, so the lowest of them,
+    // or -1 where the 2D map's own light holds.
+    internal static int SkyRow(int tx, int z, int depth)
+    {
+        int row = -1;
+        for (int x = tx - 1; x <= tx + 1; x++)
+            for (int l = Math.Max(0, z - 1); l <= Math.Min(depth - 1, z + 1); l++)
+                row = Math.Max(row, GroundRow(x, l, depth));
+        return row;
+    }
+
+    private static ushort Soil(ushort type) => type switch
+    {
+        TileID.Grass or TileID.CorruptGrass or TileID.CrimsonGrass or TileID.HallowedGrass => TileID.Dirt,
+        TileID.JungleGrass or TileID.MushroomGrass => TileID.Mud,
+        _ => type,
+    };
+
+    private static bool LivingTree(ushort type)
+        => type is TileID.LeafBlock or TileID.LivingMahoganyLeaves or TileID.LivingWood or TileID.LivingMahogany;
+
+    private static bool IsSolid(NaturalTile t)
+        => t.HasTile && t.TileType < Main.tileSolid.Length && t.TileType < Main.tileSolidTop.Length
+            && Main.tileSolid[t.TileType] && !Main.tileSolidTop[t.TileType];
+
+    private static Plan Current(int depth, int surface)
+    {
+        Natural3D.Ensure();
+        Plan p = _plan;
+        if (Fits(p, depth, surface))
+            return p;
+        lock (Gate)
+        {
+            p = _plan;
+            return Fits(p, depth, surface) ? p : _plan = Build(depth, surface);
+        }
+    }
+
+    private static bool Fits(Plan p, int depth, int surface)
+        => p != null && p.Version == Natural3D.Version && p.Depth == depth && p.Surface == surface && p.Width == Main.maxTilesX;
+
+    private static Plan Build(int depth, int surface)
+    {
+        int width = Main.maxTilesX, bottom = Math.Min(Main.maxTilesY, surface + 2);
+        var ground = new int[width];
+        int first = bottom - 1;
+        for (int x = 0; x < width; x++)
+            first = Math.Min(first, ground[x] = Math.Min(Natural3D.GroundTop(x), bottom - 1));
+        first = Math.Max(0, first - 12);
+        var p = new Plan
+        {
+            Version = Natural3D.Version, Surface = surface, Width = width, Depth = depth,
+            First = first, Rows = bottom - first,
+            Round = new bool[width], Top = new short[width * depth],
+            Cover = new ushort[width], Under = new ushort[width], Reach = new byte[width * (bottom - first)],
+        };
+        float[] round = RoundShare(ground, surface);
+        for (int x = 0; x < width; x++)
+        {
+            p.Round[x] = round[x] > 0f;
+            NaturalTile top = Natural3D.At(x, ground[x]);
+            p.Cover[x] = IsSolid(top) ? top.TileType : TileID.Dirt;
+            if (p.Cover[x] is TileID.Stone or TileID.ClayBlock && x > 0)
+                p.Cover[x] = p.Cover[x - 1];
+            p.Under[x] = Soil(p.Cover[x]);
+        }
+        Tops(p, ground, round);
+        Openings(p, ground, round);
+        return p;
+    }
+
+    // ---- what stays stretched ----
+
+    private static bool Built(int x, int y)
+    {
+        NaturalTile t = Natural3D.At(x, y);
+        return World3D.IsRoomWallTile(x, y) || t.HasTile && LivingTree(t.TileType)
+            || t.HasTile && World3D.IsStructuralTile(t.TileType) && !TileID.Sets.Ore[t.TileType]
+                && t.TileType is not (TileID.Pots or TileID.Heart or TileID.ManaCrystal or TileID.Cloud or TileID.RainCloud);
+    }
+
+    // 0 at oceans and buildings, 1 a little away from them.
+    private static float[] RoundShare(int[] ground, int surface)
+    {
+        int width = ground.Length, beach = Math.Min(380, width / 6);
+        var away = new int[width];
+        Parallel.For(0, width, x =>
+        {
+            bool kept = x < beach || x >= width - beach;
+            for (int y = Math.Max(0, ground[x] - 6); !kept && y < Math.Min(ground[x] + NearTop, surface + 2); y++)
+                kept = Built(x, y);
+            away[x] = kept ? 0 : width;
+        });
+        for (int x = 1; x < width; x++)
+            away[x] = Math.Min(away[x], away[x - 1] + 1);
+        for (int x = width - 2; x >= 0; x--)
+            away[x] = Math.Min(away[x], away[x + 1] + 1);
+        var share = new float[width];
+        for (int x = 0; x < width; x++)
+            share[x] = Smooth(Math.Clamp((away[x] - 2) / (float)Blend, 0f, 1f));
+        return share;
+    }
+
+    private static float Smooth(float t) => t * t * (3f - 2f * t);
+
+    // ---- the land ----
+
+    private static void Tops(Plan p, int[] ground, float[] round)
+    {
+        int width = p.Width, depth = p.Depth, home = depth / 2;
+        // Rows count down, so the highest ground is the smallest row.
+        int[] land = Slide(Slide(ground, HoleHalf, highest: true), HoleHalf, highest: false);
+        int[] floor = Slide(Slide(land, HillHalf, highest: false), HillHalf, highest: true);
+        var flat = new float[width];
+        for (int x = 0; x < width; x++)
+        {
+            float sum = 0;
+            int n = 0;
+            for (int i = Math.Max(0, x - 9); i <= Math.Min(width - 1, x + 9); i++, n++)
+                sum += floor[i];
+            flat[x] = Math.Max(land[x], sum / n);
+        }
+        int[] dam = Dams(ground);
+        Parallel.For(0, width, x =>
+        {
+            if (!p.Round[x])
+                return;
+            // How far each row of the hill over this column reaches, from its top down.
+            int rows = Math.Max(0, (int)flat[x] - land[x]);
+            var reach = new float[rows];
+            int left = 1, right = 1;
+            for (int r = 0; r < rows; r++)
+            {
+                int y = land[x] + r;
+                while (left <= MaxRadius && x - left >= 0 && land[x - left] <= y) left++;
+                while (right <= MaxRadius && x + right < width && land[x + right] <= y) right++;
+                float near = Math.Min(left, right) - 0.5f, radius = (Math.Min(left, MaxRadius) + Math.Min(right, MaxRadius) - 1) * 0.5f;
+                if (Math.Max(left, right) > MaxRadius) // open on one side only: the end of something longer
+                    radius = MaxRadius;
+                float value = near > MaxRadius ? depth : 1.15f * MathF.Sqrt(Math.Max(0f, near * (2f * radius - near)));
+                reach[r] = r > 0 ? Math.Max(reach[r - 1], value) : value;
+            }
+            for (int z = 0; z < depth; z++)
+            {
+                int away = Math.Abs(z - home);
+                float side = z < home ? 0f : 311.7f;
+                float bend = 1f + 0.5f * (World3D.SmoothNoise(x * 0.07f + side, 3.3f, z * 0.07f) - 0.5f);
+                float roll = Math.Clamp((away - 3) / 12f, 0f, 1f)
+                    * (6f * (World3D.SmoothNoise(x * 0.045f + side, 9.1f, z * 0.05f) - 0.5f)
+                        + 2.5f * (World3D.SmoothNoise(x * 0.13f, 5.7f, z * 0.14f) - 0.5f));
+                int rim = World3D.ValleyRimRaise(depth, x, z);
+                float top = flat[x] + roll - rim;
+                for (int r = 0; r < rows && land[x] + r < top; r++)
+                    if (reach[r] * bend >= away - 1)
+                        top = land[x] + r;
+                top = (ground[x] - rim) + (top - (ground[x] - rim)) * round[x];
+                p.Top[x * depth + z] = (short)Math.Clamp((int)MathF.Round(Math.Min(top, dam[x])), 1, p.First + p.Rows - 1);
+            }
+        });
+    }
+
+    // Beside open water the land is at least as high as the water, on every layer.
+    private static int[] Dams(int[] ground)
+    {
+        int width = ground.Length;
+        var dam = new int[width];
+        Array.Fill(dam, int.MaxValue);
+        for (int x = 0; x < width; x++)
+        {
+            int y = ground[x] - 1, water = -1;
+            for (; y >= 0 && Natural3D.At(x, y).LiquidAmount > 0; y--)
+                water = y;
+            if (water < 0)
+                continue;
+            for (int i = Math.Max(0, x - 5); i <= Math.Min(width - 1, x + 5); i++)
+                dam[i] = Math.Min(dam[i], water);
+        }
+        return dam;
+    }
+
+    private static int[] Slide(int[] rows, int half, bool highest)
+    {
+        // A window's minimum: van Herk's two running minimums.
+        int n = rows.Length, size = 2 * half + 1, sign = highest ? 1 : -1, padded = n + 2 * half;
+        padded += (size - padded % size) % size;
+        var a = new int[padded];
+        for (int i = 0; i < padded; i++)
+            a[i] = sign * rows[Math.Clamp(i - half, 0, n - 1)];
+        int[] from = (int[])a.Clone(), to = (int[])a.Clone();
+        for (int i = 1; i < padded; i++)
+            if (i % size != 0) from[i] = Math.Min(from[i - 1], a[i]);
+        for (int i = padded - 2; i >= 0; i--)
+            if ((i + 1) % size != 0) to[i] = Math.Min(to[i + 1], a[i]);
+        var result = new int[n];
+        for (int i = 0; i < n; i++)
+            result[i] = sign * Math.Min(to[i], from[i + size - 1]);
+        return result;
+    }
+
+    // ---- the openings ----
+
+    private static void Openings(Plan p, int[] ground, float[] round)
+    {
+        int width = p.Width, rows = p.Rows + MaxRadius; // rock below shapes the openings above it
+        float far = MaxRadius * MaxRadius;
+        var field = new float[width * rows];
+        Parallel.For(0, width, x =>
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                int y = p.First + r;
+                field[x * rows + r] = y >= Main.maxTilesY || y >= ground[x] && IsSolid(Natural3D.At(x, y)) ? 0f : 1e6f;
+            }
+        });
+        Transform(field, width, rows);          // squared distance to rock
+        for (int i = 0; i < field.Length; i++)
+            field[i] = field[i] <= 0f ? 1e6f : -Math.Min(field[i], far);
+        Transform(field, width, rows);          // minus the square of how far a ball sticks out here
+        var kept = new bool[width * p.Rows];
+        Parallel.For(0, width, x =>
+        {
+            for (int r = 0; r < p.Rows; r++)
+            {
+                int y = p.First + r;
+                kept[x * p.Rows + r] = y >= ground[x] + NearTop && Built(x, y);
+            }
+        });
+        Grow(kept, width, p.Rows, 9, 7);
+        Parallel.For(0, width, x =>
+        {
+            for (int r = 0; r < p.Rows; r++)
+            {
+                int i = x * p.Rows + r, y = p.First + r;
+                if (kept[i])
+                {
+                    p.Reach[i] = Kept;
+                    continue;
+                }
+                if (y >= ground[x] && IsSolid(Natural3D.At(x, y)))
+                    continue;
+                float ball = MathF.Sqrt(Math.Max(1f, -field[x * rows + r]));
+                float bend = 1f + 0.45f * (World3D.SmoothNoise(x * 0.11f, y * 0.11f, 7.7f) - 0.5f);
+                float reach = 1.5f + 1.3f * ball * bend;
+                // The caves below the surface line open far wider: widen towards them.
+                float deep = Smooth(Math.Clamp((y - (p.Surface - 22)) / 24f, 0f, 1f));
+                if (y >= ground[x])
+                    reach += Math.Max(0f, World3D.UndergroundHalfSpan + 6 - reach) * deep;
+                reach /= Math.Max(0.05f, round[x]);
+                p.Reach[i] = (byte)Math.Clamp((int)reach, 2, 200);
+            }
+        });
+    }
+
+    private static void Grow(bool[] cells, int width, int rows, int dx, int dy)
+    {
+        var tall = new bool[cells.Length];
+        for (int x = 0; x < width; x++)
+            for (int r = 0; r < rows; r++)
+                if (cells[x * rows + r])
+                    for (int k = Math.Max(0, r - dy); k <= Math.Min(rows - 1, r + dy); k++)
+                        tall[x * rows + k] = true;
+        for (int x = 0; x < width; x++)
+            for (int r = 0; r < rows; r++)
+                if (tall[x * rows + r])
+                    for (int k = Math.Max(0, x - dx); k <= Math.Min(width - 1, x + dx); k++)
+                        cells[k * rows + r] = true;
+    }
+
+    // Per cell the smallest of value + squared distance over all cells (Felzenszwalb).
+    private static void Transform(float[] field, int width, int rows)
+    {
+        Parallel.For(0, width, () => new Line(rows), (x, _, line) =>
+        {
+            line.Run(field, x * rows, 1);
+            return line;
+        }, _ => { });
+        Parallel.For(0, rows, () => new Line(width), (r, _, line) =>
+        {
+            line.Run(field, r, rows);
+            return line;
+        }, _ => { });
+    }
+
+    private sealed class Line(int n)
+    {
+        private readonly float[] _in = new float[n];
+        private readonly double[] _from = new double[n + 1];
+        private readonly int[] _best = new int[n];
+
+        public void Run(float[] field, int start, int step)
+        {
+            for (int i = 0; i < n; i++)
+                _in[i] = field[start + i * step];
+            int k = 0;
+            _best[0] = 0;
+            _from[0] = double.NegativeInfinity;
+            _from[1] = double.PositiveInfinity;
+            for (int q = 1; q < n; q++)
+            {
+                double at;
+                while (true)
+                {
+                    int v = _best[k];
+                    at = (_in[q] - (double)_in[v] + (double)q * q - (double)v * v) / (2.0 * (q - v));
+                    if (at > _from[k])
+                        break;
+                    k--;
+                }
+                _best[++k] = q;
+                _from[k] = at;
+                _from[k + 1] = double.PositiveInfinity;
+            }
+            k = 0;
+            for (int q = 0; q < n; q++)
+            {
+                while (_from[k + 1] < q)
+                    k++;
+                field[start + q * step] = _in[_best[k]] + (float)(q - _best[k]) * (q - _best[k]);
+            }
+        }
+    }
+}

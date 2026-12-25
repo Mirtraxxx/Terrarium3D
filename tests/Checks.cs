@@ -164,6 +164,7 @@ public static class Checks
         ("first-person", FirstPersonChecks.Run),
         ("grapple", GrappleChecks.Run),
         ("tool-pickaxe", ToolChecks.Pickaxe),
+        ("tool-every-object", ToolChecks.EveryObject),
         ("tool-axe-hammer", ToolChecks.AxeAndHammer),
         ("tool-actuated", ToolChecks.ActuatedBlocks),
         ("tool-falling-blocks", ToolChecks.FallingBlocks),

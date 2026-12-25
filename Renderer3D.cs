@@ -515,7 +515,9 @@ namespace Terrarium3D
         internal readonly PlatformClearing3D Clearing = new();
         private long _clearedAt;
         private int _floorFrame;
-        private readonly List<(float Far, Texture2D Texture, int Start)> _clearFloor = new(); // see-through quads
+        private readonly List<(float Far, Texture2D Texture, int Start, int Size)> _clearFloor = new(); // see-through quads
+        private readonly VertexPositionColorTexture[] _corners = new VertexPositionColorTexture[25];
+        private int _clearCount;
         private VertexPositionColorTexture[] _clearVerts = new VertexPositionColorTexture[1536], _clearSorted = Array.Empty<VertexPositionColorTexture>();
         private Texture2D _webTexture;
         private readonly HashSet<(Chunk Chunk, ushort Type, byte Paint)> _awaitingPaint = new();
@@ -2998,6 +3000,7 @@ namespace Terrarium3D
             _clearedAt = now;
             _floorFrame++;
             _clearFloor.Clear();
+            _clearCount = 0;
             Clearing.Update(eye, forward, player, SmartTools3D.IsPlatformItem(Main.LocalPlayer?.HeldItem), seconds);
             if (!Clearing.Any && _platformStyle != PlatformStyle.Calm)
                 return;
@@ -3027,22 +3030,39 @@ namespace Terrarium3D
                         chunk.SolidFloor = new VertexPositionColorTexture[floor.Length];
                     floor.CopyTo(chunk.SolidFloor, 0);
                 }
-                int at = _clearFloor.Count * 6;
-                if (at + 6 > _clearVerts.Length)
-                    Array.Resize(ref _clearVerts, _clearVerts.Length * 2);
-                floor.AsSpan(i, 6).CopyTo(_clearVerts.AsSpan(at));
-                _clearVerts[at].Color *= a;
-                _clearVerts[at + 1].Color *= b;
-                _clearVerts[at + 2].Color *= c;
-                _clearVerts[at + 3].Color *= a;
-                _clearVerts[at + 4].Color *= c;
-                _clearVerts[at + 5].Color *= d;
                 Vector3 middle = (floor[i].Position + floor[i + 2].Position) * 0.5f;
-                _clearFloor.Add((Vector3.DistanceSquared(middle, eye), texture, at));
+                float far = Vector3.DistanceSquared(middle, eye);
+                int cuts = far < 5f * 5f ? 4 : far < 11f * 11f ? 2 : 1; // close blocks fade within themselves, or the circle turns square
+                int at = _clearCount, size = cuts * cuts * 6;
+                if (at + size > _clearVerts.Length)
+                    Array.Resize(ref _clearVerts, Math.Max(at + size, _clearVerts.Length * 2));
+                VertexPositionColorTexture Corner(int u, int v)
+                {
+                    var corner = Mix(Mix(floor[i], floor[i + 1], u / (float)cuts), Mix(floor[i + 5], floor[i + 2], u / (float)cuts), v / (float)cuts);
+                    corner.Color *= cuts == 1 ? (u, v) switch { (0, 0) => a, (1, 0) => b, (1, 1) => c, _ => d } : Clearing.Alpha(corner.Position);
+                    return corner;
+                }
+                for (int v = 0; v <= cuts; v++)
+                    for (int u = 0; u <= cuts; u++)
+                        _corners[v * 5 + u] = Corner(u, v);
+                for (int v = 0, to = at; v < cuts; v++)
+                    for (int u = 0; u < cuts; u++, to += 6)
+                    {
+                        int k = v * 5 + u;
+                        _clearVerts[to] = _clearVerts[to + 3] = _corners[k];
+                        _clearVerts[to + 1] = _corners[k + 1];
+                        _clearVerts[to + 2] = _clearVerts[to + 4] = _corners[k + 6];
+                        _clearVerts[to + 5] = _corners[k + 5];
+                    }
+                _clearCount += size;
+                _clearFloor.Add((far, texture, at, size));
                 for (int k = 1; k < 6; k++) // nothing left to draw
                     chunk.SolidFloor[i + k].Position = chunk.SolidFloor[i].Position;
             }
         }
+
+        private static VertexPositionColorTexture Mix(in VertexPositionColorTexture a, in VertexPositionColorTexture b, float t) =>
+            new(Vector3.Lerp(a.Position, b.Position, t), Color.Lerp(a.Color, b.Color, t), Vector2.Lerp(a.TextureCoordinate, b.TextureCoordinate, t));
 
         // Platforms go in two halves: the whole ones with the props, and the see-through ones after
         // everything that may stand behind them.
@@ -3078,17 +3098,23 @@ namespace Terrarium3D
             {
                 if (_clearSorted.Length < _clearVerts.Length)
                     _clearSorted = new VertexPositionColorTexture[_clearVerts.Length];
-                for (int i = 0; i < _clearFloor.Count; i++)
-                    _clearVerts.AsSpan(_clearFloor[i].Start, 6).CopyTo(_clearSorted.AsSpan(i * 6));
-                for (int from = 0, to; from < _clearFloor.Count; from = to)
+                int filled = 0;
+                foreach (var quad in _clearFloor)
+                {
+                    _clearVerts.AsSpan(quad.Start, quad.Size).CopyTo(_clearSorted.AsSpan(filled));
+                    filled += quad.Size;
+                }
+                for (int from = 0, to, first = 0, count; from < _clearFloor.Count; from = to, first += count)
                 {
                     Texture2D texture = _clearFloor[from].Texture;
-                    for (to = from + 1; to < _clearFloor.Count && _clearFloor[to].Texture == texture; to++) { }
+                    count = 0;
+                    for (to = from; to < _clearFloor.Count && _clearFloor[to].Texture == texture; to++)
+                        count += _clearFloor[to].Size;
                     _propEffect.Texture = texture;
                     foreach (EffectPass pass in _propEffect.CurrentTechnique.Passes)
                     {
                         pass.Apply();
-                        gd.DrawUserPrimitives(PrimitiveType.TriangleList, _clearSorted, from * 6, (to - from) * 2);
+                        gd.DrawUserPrimitives(PrimitiveType.TriangleList, _clearSorted, first, count / 3);
                     }
                 }
             }

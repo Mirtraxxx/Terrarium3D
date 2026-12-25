@@ -1149,14 +1149,32 @@ public static class ToolChecks
             return clearing;
         }
         float ahead = Player3D.EyeHeight / MathF.Tan(MathHelper.ToRadians(50f));
-        Checks.Assert(MathF.Abs(Floor(Looking(50f, false), ahead, 0f) - 0.4f) < 0.02f, "looking down at the floor does not show what is below");
+        Checks.Assert(MathF.Abs(Floor(Looking(50f, false), ahead, 0f) - 0.05f) < 0.02f, "looking down at the floor does not show what is below");
         Checks.Assert(Floor(Looking(50f, false), -2f, 0f) == 1f && Floor(Looking(50f, false), 14f, 0f) == 1f, "the floor beside the crosshair cleared");
         // As soft on screen at the far side as at the near one: no step of the view shows an edge.
         for (float at = 5f; at < 85f; at += 2f)
         {
             float SeenAt(float degrees) => Floor(Looking(50f, false), Player3D.EyeHeight / MathF.Tan(MathHelper.ToRadians(degrees)), 0f);
-            Checks.Assert(MathF.Abs(SeenAt(at) - SeenAt(at + 2f)) < 0.08f, $"the spot has a hard edge {at} degrees down");
+            Checks.Assert(MathF.Abs(SeenAt(at) - SeenAt(at + 2f)) < 0.08f * 0.95f / 0.6f, $"the spot has a hard edge {at} degrees down");
         }
+        // The circle focuses like an eye: a sweeping aim only thins the floor, a resting one clears it, step by step.
+        var focus = new PlatformClearing3D();
+        float Aim(float degrees)
+        {
+            (float sin, float cos) = MathF.SinCos(MathHelper.ToRadians(degrees));
+            focus.Update(body.Position + new Vector3(0f, Player3D.EyeHeight, 0f), new Vector3(cos, -sin, 0f), body, false, 1f / 60f);
+            return Floor(focus, Player3D.EyeHeight / MathF.Tan(MathHelper.ToRadians(degrees)), 0f);
+        }
+        float seen = 1f;
+        for (int i = 0; i < 60; i++) seen = Aim(50f + 15f * MathF.Sin(i * 0.2f)); // about 180 degrees a second
+        Checks.Assert(seen is > 0.3f and < 0.55f, $"a sweeping aim shows the floor at {seen}");
+        for (int i = 0; i < 90; i++)
+        {
+            float now = Aim(50f);
+            Checks.Assert(MathF.Abs(now - seen) < 0.08f, $"the focus jumps from {seen} to {now}");
+            seen = now;
+        }
+        Checks.Assert(seen < 0.06f, $"a resting aim leaves the floor at {seen}");
         Checks.Assert(!Looking(5f, false).Any && !Looking(50f, true).Any, "clears while looking ahead or laying platforms");
 
         int off = World3D.HomeZ + 3;

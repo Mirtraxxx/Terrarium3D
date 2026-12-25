@@ -24,8 +24,12 @@ public static class SandboxHooks
     public static int ShakingTreeTx { get; set; } = -1;
     public static float TreeShakeTimer { get; set; } // counts down from 0.25f to 0
 
-    // Smart Cursor 3D state exposed for HUD and target highlight.
-    public static bool SmartCursorActive { get; set; }
+    // Vanilla's own Smart Cursor switch, so its key, its hold/toggle setting and 2D mode all agree.
+    public static bool SmartCursorActive
+    {
+        get => Terraria.Main.SmartCursorWanted_Mouse;
+        set => Terraria.Main.SmartCursorWanted_Mouse = value;
+    }
 
     // Active Last Prism continuous beam state for both Original3D and Astra3D VFX.
     public static bool LastPrismActive { get; set; }

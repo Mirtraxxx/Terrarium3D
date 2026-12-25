@@ -667,11 +667,11 @@ public static class DeerclopsChecks
         Vector3 eye = Body.Position + Vector3.Up * 1.5f, aim = Vector3.Normalize(at - eye);
         int life = deer.life;
         if (!Melee3D.TryAttack(player, Body, eye, aim, out _))
-            RangedMagic3D.TryUse(player, Body, eye, aim, out _);
+            WeaponShots.Use(player, Body, eye, aim);
         for (int t = 0; t < 90 && deer.active && deer.life == life; t++)
         {
             Melee3D.Update(1f / 60f, player, Body);
-            RangedMagic3D.Update(1f / 60f, player, Body);
+            WeaponShots.Tick(player, Body);
         }
         return life - Math.Max(0, deer.life);
     }

@@ -31,20 +31,12 @@ public static partial class Projectile3D
     private static readonly float[] SavedItemX = new float[Main.maxItems];
     private static readonly bool[] SavedItemValid = new bool[Main.maxItems];
 
-    // Slots spawned by TryUseVanilla() for headless tests that loop RangedMagic3D.Update
-    // without advancing Main.GameUpdateCount or calling Projectile.Update directly.
-    private static readonly bool[] TestDriven = new bool[Main.maxProjectiles + 1];
-    private static uint _testDrivenTick;
-    private static bool _hasTestDriven;
-
     private static void ResetPlayer()
     {
         _playerPlane = false;
         _playerSpawnCount = 0;
         _swungNpcCount = 0;
         _damageNpc = null;
-        Array.Clear(TestDriven, 0, TestDriven.Length);
-        _hasTestDriven = false;
     }
 
     // ---- vertical plane helpers ----
@@ -219,7 +211,7 @@ public static partial class Projectile3D
             Player.tileTargetY = ty;
             try
             {
-                if (held.shoot <= ProjectileID.None)
+                if (held.shoot <= ProjectileID.None && (self.itemAnimation > 0 || self.controlUseItem))
                     World3D.EditTiles(tx, ty, () => orig(self));
                 else
                     orig(self);
@@ -293,87 +285,6 @@ public static partial class Projectile3D
             Player.tileTargetY = savedTileY;
         }
         return spawned;
-    }
-
-    // One-shot entry point used by RangedMagic3D.TryUse when called directly by headless tests.
-    internal static bool TryUseVanilla(Player local, Player3D body, Vector3 eye, Vector3 aimDir, out float cooldown)
-    {
-        cooldown = 0f;
-        if (local == null || local.dead || body == null)
-            return false;
-        Item item = local.HeldItem;
-        if (item == null || item.IsAir || item.useStyle == ItemUseStyleID.None)
-            return false;
-
-        body.SyncToTerraria(local);
-        bool prevControl = local.controlUseItem, prevRelease = local.releaseUseItem;
-        int prevAnim = local.itemAnimation, prevTime = local.itemTime;
-        local.controlUseItem = true;
-        local.releaseUseItem = true;
-        local.itemAnimation = 0;
-        local.itemTime = 0;
-
-        int beforeMaskCount = 0;
-        Span<bool> wasActive = stackalloc bool[Main.maxProjectiles];
-        for (int i = 0; i < Main.maxProjectiles; i++)
-            wasActive[i] = Main.projectile[i].active;
-
-        int spawned = RunItemCheckIn3D(static p => p.ItemCheck(), local, eye, aimDir);
-        for (int i = 0; i < Main.maxProjectiles; i++)
-        {
-            if (Main.projectile[i].active && !wasActive[i])
-            {
-                TestDriven[i] = true;
-                _hasTestDriven = true;
-                beforeMaskCount++;
-            }
-        }
-        _testDrivenTick = Main.GameUpdateCount;
-
-        bool started = spawned > 0 || beforeMaskCount > 0 || local.itemAnimation > 0;
-        if (started)
-            cooldown = Math.Clamp(Math.Max(item.useAnimation, item.useTime) / 60f, 0.1f, 0.6f);
-
-        local.controlUseItem = prevControl;
-        local.releaseUseItem = prevRelease;
-        if (!started)
-        {
-            local.itemAnimation = prevAnim;
-            local.itemTime = prevTime;
-        }
-        return started;
-    }
-
-    // Advances projectiles spawned by TryUseVanilla() when a test harness loops
-    // RangedMagic3D.Update without running Main.projectile[i].Update(i).
-    internal static void TickTestShots()
-    {
-        if (!_hasTestDriven)
-            return;
-        if (Main.GameUpdateCount != _testDrivenTick)
-        {
-            // Real game loop advanced Main.GameUpdateCount and already ticks projectiles.
-            Array.Clear(TestDriven, 0, TestDriven.Length);
-            _hasTestDriven = false;
-            return;
-        }
-        bool any = false;
-        for (int i = 0; i < Main.maxProjectiles; i++)
-        {
-            if (!TestDriven[i])
-                continue;
-            Projectile p = Main.projectile[i];
-            if (!p.active)
-            {
-                TestDriven[i] = false;
-                continue;
-            }
-            any = true;
-            p.Update(i);
-            if (!p.active)
-                TestDriven[i] = false;
-        }
-        _hasTestDriven = any;
     }
 
     // ---- vertical-plane simulation for player projectiles ----
@@ -475,6 +386,35 @@ public static partial class Projectile3D
         _swungNpcCount = 0;
     }
 
+    // Some AI (explosions, mostly) strike in the middle of the plane: the shot and the
+    // NPCs go back to their real places first, or hits and loot would land in the plane.
+    private static void DamageFromAI(On_Projectile.orig_Damage orig, Projectile p)
+    {
+        ref State s = ref States[p.whoAmI];
+        Vector3 at = UnswungPlayer(p.Center.X, p.Center.Y);
+        (float shift, float along, float z, float vz) = (at.X * 16f - p.Center.X, p.velocity.X, s.Z, s.Vz);
+        p.position.X += shift;
+        p.velocity.X = along * _pHx;
+        (s.Z, s.Vz) = (Math.Clamp(at.Z, 0f, World3D.Depth - 0.01f), along * _pHz);
+        SwapSwungNpcs();
+        _playerPlane = false;
+        try { orig(p); }
+        finally
+        {
+            _playerPlane = true;
+            SwapSwungNpcs();
+            p.position.X -= shift;
+            p.velocity.X = along;
+            (s.Z, s.Vz) = (z, vz);
+        }
+    }
+
+    private static void SwapSwungNpcs()
+    {
+        for (int i = 0; i < _swungNpcCount; i++)
+            (SwungNpcX[i], Main.npc[SwungNpcIds[i]].position.X) = (Main.npc[SwungNpcIds[i]].position.X, SwungNpcX[i]);
+    }
+
     private static void UpdatePlayerAI(On_Projectile.orig_VanillaAI orig, Projectile p, ref State s)
     {
         Player owner = p.owner >= 0 && p.owner < Main.player.Length ? Main.player[p.owner] : Main.player[Main.myPlayer];
@@ -525,9 +465,10 @@ public static partial class Projectile3D
                 float dz = (ownerOrigin.Z - s.Z) * 16f;
                 AlignHeading(ref s.HeadingX, ref s.HeadingZ, dx, dz);
             }
-            else if (s.Homing || p.minion || p.sentry || Main.projPet[p.type] || IsLightPetOrCrystal(p.type))
+            else
             {
-                NPC target = (p.minion || p.sentry || s.Homing || p.type == ProjectileID.CrystalLeaf)
+                bool follower = p.minion || Main.projPet[p.type] || IsLightPetOrCrystal(p.type);
+                NPC target = p.minion || p.sentry || s.Homing || p.type == ProjectileID.CrystalLeaf
                     ? BestTarget3D(p, owner, s.Z) : null;
                 if (target != null)
                 {
@@ -535,17 +476,13 @@ public static partial class Projectile3D
                     float dz = (Enemy3D.GetZ(target) - s.Z) * 16f;
                     AlignHeading(ref s.HeadingX, ref s.HeadingZ, dx, dz);
                 }
-                else if (p.minion || Main.projPet[p.type] || IsLightPetOrCrystal(p.type))
+                else if (follower)
                 {
                     float dx = ownerOrigin.X * 16f - cx;
                     float dz = (ownerOrigin.Z - s.Z) * 16f;
                     AlignHeading(ref s.HeadingX, ref s.HeadingZ, dx, dz);
                 }
-            }
-            else
-            {
-                float speedXZ = MathF.Sqrt(p.velocity.X * p.velocity.X + s.Vz * s.Vz);
-                if (speedXZ > 0.05f)
+                else if (!p.sentry && MathF.Sqrt(p.velocity.X * p.velocity.X + s.Vz * s.Vz) is > 0.05f and var speedXZ)
                 {
                     // Re-align free-flying shots (arrows, bullets, rockets, bouncing bolts)
                     // with their current horizontal velocity so diagonal bounces stay in-plane.
@@ -785,16 +722,6 @@ public static partial class Projectile3D
 
     private static void InstallPlayerHooks()
     {
-        On_Projectile.BombsHurtPlayers += (orig, self, projRectangle, j) =>
-        {
-            if (In3D && j == Main.myPlayer && Owns(self))
-            {
-                float halfZ = MathF.Max(0.8f, self.width / 32f + 0.5f);
-                if (MathF.Abs(GetZ(self) - TerrariumSystem.Player.Position.Z) > halfZ)
-                    return;
-            }
-            orig(self, projRectangle, j);
-        };
         On_Player.CanNPCBeHitByPlayerOrPlayerProjectile += (orig, self, npc, projectile) =>
         {
             if (In3D && self.whoAmI == Main.myPlayer)
@@ -885,7 +812,12 @@ public static partial class Projectile3D
         {
             NPC prev = _damageNpc;
             _damageNpc = null;
-            try { orig(self); }
+            bool inPlane = _swungNpcCount > 0 && _moving == self.whoAmI && Owns(self);
+            try
+            {
+                if (inPlane) DamageFromAI(orig, self);
+                else orig(self);
+            }
             finally { _damageNpc = prev; }
         };
 

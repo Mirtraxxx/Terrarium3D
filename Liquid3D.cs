@@ -155,43 +155,15 @@ public static class Liquid3D
     {
         Vector3 p = player.Position;
         const float r = Player3D.HalfWidth - 0.001f;
+        int x0 = (int)MathF.Floor(p.X - r);
+        int x1 = (int)MathF.Floor(p.X + r);
+        int z0 = (int)MathF.Floor(p.Z - r);
+        int z1 = (int)MathF.Floor(p.Z + r);
         for (int y = (int)MathF.Floor(-p.Y - 0.001f); y >= MathF.Floor(-p.Y - Player3D.Height + 0.001f); y--)
-        for (int x = (int)MathF.Floor(p.X - r); x <= MathF.Floor(p.X + r); x++)
-        {
-            if (LiquidFlow3D.ColumnHasAnyOverride(x, y))
-            {
-                for (int z = (int)MathF.Floor(p.Z - r); z <= MathF.Floor(p.Z + r); z++)
-                    if (LiquidFlow3D.TryGet(x, y, z, out liquidType, out float flowFill)
-                        && p.Y < -y - 1f + flowFill && !World3D.IsSolid(x, y, z))
-                        return true;
-                continue;
-            }
-            if (SkyIsland3D.IsInsideIsland(x, y))
-            {
-                for (int z = (int)MathF.Floor(p.Z - r); z <= MathF.Floor(p.Z + r); z++)
-                    if (SkyIsland3D.TryGetWater(x, y, z, out liquidType, out float skyFill)
-                        && p.Y < -y - 1f + skyFill && !World3D.IsSolid(x, y, z))
-                        return true;
-                continue;
-            }
-            if (!TryGetLiquidAt(x, y, out liquidType, out float fill))
-            {
-                // Carved ocean dip: dry in 2D, water above through open z.
-                if (p.Y < -y)
-                    for (int z = (int)MathF.Floor(p.Z - r); z <= MathF.Floor(p.Z + r); z++)
-                        if (TryGetOceanDipWater(x, y, z, out _))
-                        {
-                            liquidType = LiquidID.Water;
-                            return true;
-                        }
-                continue;
-            }
-            if (p.Y >= -y - 1f + fill)
-                continue;
-            for (int z = (int)MathF.Floor(p.Z - r); z <= MathF.Floor(p.Z + r); z++)
-                if (!World3D.IsSolid(x, y, z))
-                    return true;
-        }
+        for (int x = x0; x <= x1; x++)
+        for (int z = z0; z <= z1; z++)
+            if (TryGetFill(x, y, z, out liquidType, out float fill) && p.Y < -y - 1f + fill)
+                return true;
         liquidType = LiquidID.Water;
         return false;
     }
@@ -201,19 +173,22 @@ public static class Liquid3D
         => IsPointSubmerged(player.Position + new Vector3(0f, Player3D.EyeHeight, 0f), out liquidType);
 
     // Vanilla checks only Main.tile[x, y] on HomeZ, so it drains breath in
-    // mid-air when HomeZ holds water and misses off-HomeZ water. Drive wet
-    // and breath from the 3D body/head instead, one tick per call.
+    // mid-air when HomeZ holds water and misses off-HomeZ water. When Player.Update
+    // already ran vanilla CheckDrowning through Hazards3D's 3D DrownCollision hook,
+    // leave breath/drowning damage to vanilla; otherwise drive breath directly.
     public static void UpdatePlayerBreath(Player local, Player3D player)
     {
-        bool bodyInLiquid = IsPlayerInLiquid(player, out int bodyType);
-        local.wet = bodyInLiquid && bodyType != LiquidID.Lava;
         if (SandboxHooks.GodMode)
         {
             local.breath = local.breathMax;
             return;
         }
+        if (Hazards3D.ConsumeVanillaBreathHandled(local, player))
+            return;
+        bool bodyInLiquid = IsPlayerInLiquid(player, out int bodyType);
+        local.wet = bodyInLiquid && bodyType != LiquidID.Lava;
         bool headSubmerged = IsHeadSubmerged(player, out int headType);
-        if (!headSubmerged || headType == LiquidID.Lava || local.gills || local.accMerman)
+        if (!headSubmerged || headType == LiquidID.Lava || headType == LiquidID.Shimmer || local.gills || local.accMerman)
         {
             // Dry 3D air (even if HomeZ has water): recover at vanilla cadence.
             local.breathCD = 0;
@@ -244,15 +219,41 @@ public static class Liquid3D
             try { SoundEngine.PlaySound(SoundID.Splash); }
             catch (Exception) { /* Audio may be unavailable during world transitions. */ }
         }
-        if (!wet || type == LiquidID.Lava)
+        if (!wet)
+            return;
+        player.ResetFallPeak();
+        if (type == LiquidID.Lava)
+            return;
+
+        Player local = Main.player != null && Main.myPlayer >= 0 && Main.myPlayer < Main.player.Length
+            ? Main.player[Main.myPlayer] : null;
+        if (local is { shimmering: true })
             return;
 
         dt = Math.Clamp(dt, 0f, 0.05f);
         ref float speed = ref player.Velocity.Y;
-        if (speed < -3f)
-            speed = MathHelper.Lerp(speed, -3f, 1f - MathF.Exp(-16f * dt));
-        if (jumpHeld && speed < 6.8f)
-            speed = Math.Min(6.8f, speed + 65f * dt);
+
+        bool ignoreWater = local is { ignoreWater: true } || local is { merman: true };
+        float sinkLimit = type == LiquidID.Honey && !ignoreWater ? -1.8f : -3f;
+        if (!ignoreWater && speed < sinkLimit)
+            speed = MathHelper.Lerp(speed, sinkLimit, 1f - MathF.Exp(-16f * dt));
+
+        bool canSwim = local != null && (local.accFlipper || local.merman);
+        bool floats = local is { ShouldFloatInWater: true } && type != LiquidID.Shimmer;
+
+        if (canSwim && jumpHeld)
+        {
+            bool atSurface = !IsHeadSubmerged(player, out _);
+            float swimCap = type == LiquidID.Honey && !ignoreWater ? 4.2f : atSurface ? 12.5f : 6.8f;
+            if (speed < swimCap)
+                speed = Math.Min(swimCap, speed + 65f * dt);
+        }
+        else if (floats && IsPointSubmerged(player.Position + new Vector3(0f, Player3D.Height * 0.5f, 0f), out _))
+        {
+            float floatCap = type == LiquidID.Honey ? 3.5f : 6.0f;
+            if (speed < floatCap)
+                speed = Math.Min(floatCap, speed + 45f * dt);
+        }
     }
 
     internal static Color WaterColor(Player player)

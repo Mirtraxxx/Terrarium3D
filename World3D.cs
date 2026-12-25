@@ -888,9 +888,11 @@ public static class World3D
         DungeonEntrance3D.Reset();
         SkyIsland3D.Reset();
         ClearOverrides();
+        ActuatedVoxels.Clear();
         Natural3D.Reset();
         Spread3D.Reset();
         LiquidFlow3D.Reset();
+        FallingBlocks3D.Reset();
         RecordWorldChange();
     }
 
@@ -1201,6 +1203,8 @@ public static class World3D
             return home + 0.5f;
         if (!InBounds(tx, ty, home))
             return home + 0.5f;
+        if (tileType == TileID.Cobweb)
+            return Cobweb3D.DepthOf(tx, ty);
         if (IsTree(tileType))
             return GetTreeZ(tx, ty, tileType);
 
@@ -1322,7 +1326,7 @@ public static class World3D
             return Math.Min(home - 0.5f, zMin + 2.35f);
         }
 
-        if (tileType is TileID.Pots or TileID.Cobweb or TileID.PlanterBox
+        if (tileType is TileID.Pots or TileID.PlanterBox
             or TileID.FishingCrate or TileID.PottedPlants1 or TileID.PottedPlants2)
         {
             float lo = zMin + 0.8f;
@@ -2657,6 +2661,53 @@ public static class World3D
         return abc + (defgh - abc) * tz;
     }
 
+    private static readonly HashSet<long> ActuatedVoxels = new();
+    public static bool HasActuatedOffHome => ActuatedVoxels.Count > 0;
+
+    internal static long VoxelKey(int tx, int ty, int z) => Key(tx, ty, z);
+
+    public static bool IsActuated(int tx, int ty, int z)
+    {
+        if (!InBounds(tx, ty, z))
+            return false;
+        if (Main.tile[tx, ty].IsActuated && z == Home(tx, ty))
+            return true;
+        return ActuatedVoxels.Count != 0 && ActuatedVoxels.Contains(Key(tx, ty, z));
+    }
+
+    public static void SetActuated(int tx, int ty, int z, bool actuated)
+    {
+        if (!InBounds(tx, ty, z))
+            return;
+        if (z == Home(tx, ty))
+        {
+            Tile t = Main.tile[tx, ty];
+            if (t.IsActuated == actuated)
+                return;
+            EditTiles(tx, ty, () => { Tile mt = Main.tile[tx, ty]; mt.IsActuated = actuated; });
+            return;
+        }
+        long key = Key(tx, ty, z);
+        bool changed = actuated ? ActuatedVoxels.Add(key) : ActuatedVoxels.Remove(key);
+        if (changed)
+            RecordSingleEdit(tx, ty);
+    }
+
+    internal static void CopyActuatedOffHome(int minTx, int minTy, int maxTx, int maxTy, HashSet<long> dest)
+    {
+        dest.Clear();
+        if (ActuatedVoxels.Count == 0)
+            return;
+        foreach (long k in ActuatedVoxels)
+        {
+            int tx = (int)(k / TxStride);
+            long rem = k % TxStride;
+            int ty = (int)(rem / TyStride);
+            if (tx >= minTx && tx <= maxTx && ty >= minTy && ty <= maxTy)
+                dest.Add(k);
+        }
+    }
+
     public static bool IsSolid(int tx, int ty, int z)
     {
         if (z < 0 || tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
@@ -2664,6 +2715,10 @@ public static class World3D
         Env e = ReadEnv();
         if (z >= e.Depth)
             return true;
+        if (Main.tile[tx, ty].IsActuated && z == Home(tx, ty, e.Depth, e.Surface))
+            return false;
+        if (ActuatedVoxels.Count != 0 && ActuatedVoxels.Contains(Key(tx, ty, z)))
+            return false;
 
         return TryGetTileType(e, tx, ty, z, out ushort type)
             && type < Main.tileSolid.Length && type < Main.tileSolidTop.Length
@@ -2711,6 +2766,10 @@ public static class World3D
         tileType = 0;
         if (!TryGetTileTypeRaw(tx, ty, z, out ushort type))
             return false;
+        if (Main.tile[tx, ty].IsActuated && z == Home(tx, ty))
+            return false;
+        if (ActuatedVoxels.Count != 0 && ActuatedVoxels.Contains(Key(tx, ty, z)))
+            return false;
         if (ty >= UnderworldY && tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
             && IsHellRuinedWall(Natural3D.At(tx, ty).WallType)
             && (z < HellRoomZMin || z > HellRoomZMax))
@@ -2731,13 +2790,52 @@ public static class World3D
         bool killTile = z == Home(tx, ty) && Main.tile[tx, ty].HasTile;
 
         Placing3D.Drop(tx, ty, z, killTile ? -1 : tileType);
-        SetOverride(Key(tx, ty, z), 0);
+        long key = Key(tx, ty, z);
+        ActuatedVoxels.Remove(key);
+        SetOverride(key, 0);
 
         if (killTile)
             EditVoxelTile(tx, ty, () => WorldGen.KillTile(tx, ty, noItem: false));
         else
             RecordSingleEdit(tx, ty);
         LiquidFlow3D.NotifyEdit(tx, ty, z);
+        FallingBlocks3D.NotifyEdit(tx, ty, z);
+    }
+
+    // Removes an off-Home falling voxel cleanly without dropping an item.
+    internal static void DetachFallingVoxel(int tx, int ty, int z)
+    {
+        long key = Key(tx, ty, z);
+        ActuatedVoxels.Remove(key);
+        SetOverride(key, 0);
+        RecordSingleEdit(tx, ty);
+        LiquidFlow3D.NotifyEdit(tx, ty, z);
+    }
+
+    // Lands an off-Home falling voxel as a solid block.
+    internal static void LandFallingVoxel(int tx, int ty, int z, ushort tileType)
+    {
+        SetOverride(Key(tx, ty, z), (ushort)(tileType + 1));
+        RecordSingleEdit(tx, ty);
+        LiquidFlow3D.NotifyEdit(tx, ty, z);
+    }
+
+    // Converts an existing solid voxel in place (used by grass seeds and Staff/Axe of Regrowth).
+    internal static bool ConvertBlock(int tx, int ty, int z, ushort newType)
+    {
+        if (!InBounds(tx, ty, z) || IsActuated(tx, ty, z))
+            return false;
+        SetOverride(Key(tx, ty, z), (ushort)(newType + 1));
+        if (z == Home(tx, ty) && Main.tile[tx, ty].HasTile)
+            EditVoxelTile(tx, ty, () =>
+            {
+                Tile t = Main.tile[tx, ty];
+                t.TileType = newType;
+                WorldGen.SquareTileFrame(tx, ty);
+            });
+        else
+            RecordSingleEdit(tx, ty);
+        return true;
     }
 
     // Main.tile changes made by vanilla calls cascade (trees, doors, multi-tile
@@ -2757,6 +2855,7 @@ public static class World3D
         // Autotile frames of plain blocks do not affect 3D geometry.
         if (type < Main.tileFrameImportant.Length && Main.tileFrameImportant[type])
             signature |= (ulong)(ushort)t.TileFrameX << 17 | (ulong)((ushort)t.TileFrameY & 0x7FFF) << 33;
+        signature ^= ((ulong)t.Slope | (t.IsHalfBlock ? 8UL : 0UL) | (t.IsActuated ? 16UL : 0UL)) << 59;
         return signature;
     }
 
@@ -3001,6 +3100,26 @@ public static class World3D
     // Collects world positions of torch/campfire overrides within `range`
     // tiles (in the tx/ty plane) of the centre, and refreshes their vanilla
     // 2D light so caves brighten even when the prop sits on an outer Z layer.
+    // Every torch around a tile, on the vanilla layer and off it.
+    internal static void CollectTorches(int centerTx, int centerTy, int range, List<SmartTools3D.Point3> torches)
+    {
+        torches.Clear();
+        foreach (long key in LightProps)
+        {
+            int tx = (int)(key / TxStride), ty = (int)(key % TxStride / TyStride), z = (int)(key % TxStride % TyStride);
+            if (Math.Abs(tx - centerTx) <= range && Math.Abs(ty - centerTy) <= range
+                && TryGetOverride(tx, ty, z, out ushort type) && TileID.Sets.Torch[type])
+                torches.Add(new(tx, ty, z));
+        }
+        for (int tx = Math.Max(0, centerTx - range); tx <= Math.Min(Main.maxTilesX - 1, centerTx + range); tx++)
+        for (int ty = Math.Max(0, centerTy - range); ty <= Math.Min(Main.maxTilesY - 1, centerTy + range); ty++)
+        {
+            Tile tile = Main.tile[tx, ty];
+            if (tile.HasTile && TileID.Sets.Torch[tile.TileType])
+                torches.Add(new(tx, ty, HomeOf(tx, ty)));
+        }
+    }
+
     public static void CollectNearbyLightProps(int centerTx, int centerTy, int range, List<Vector3> outPositions)
     {
         if (outPositions == null)
@@ -3018,7 +3137,11 @@ public static class World3D
             outPositions.Add(new Vector3(tx + 0.5f, -(ty + 0.5f), z + 0.5f));
             try
             {
-                Lighting.AddLight(tx, ty, 0.95f, 0.78f, 0.52f);
+                float r = 0.95f, g = 0.78f, b = 0.52f;
+                int style = TryGetOverride(tx, ty, z, out ushort type) && type == TileID.Torches ? SmartTools3D.TorchStyle(tx, ty, z) : 0;
+                if (style > 0)
+                    TorchID.TorchColor(style, out r, out g, out b);
+                Lighting.AddLight(tx, ty, r, g, b);
             }
             catch
             {
@@ -3027,96 +3150,9 @@ public static class World3D
         }
     }
 
-    // Carves a spherical crater of radius `radius` centred on (cx, cy, cz),
-    // returning the number of voxels carved. Unbreakable tiles and tiles
-    // directly supporting a chest are protected; HomeZ voxels go through
-    // WorldGen.KillTile after snapshotting the other layers.
+    // The crater of the mod's own bombs, dynamite and grenades.
     public static int CarveSphereCrater(int cx, int cy, int cz, float radius)
-    {
-        if (radius <= 0f)
-            return 0;
-        int r = (int)Math.Ceiling(radius);
-        int carved = 0;
-        var area = new EditRegion(cx - r, cy - r, cx + r, cy + r);
-        EditTiles(area, () => (carved = CarveColumns(cx, cy, cz, r, radius * radius)) > 0);
-        if (carved > 0)
-            Item3D.RecordDropHint(cx + 0.5f, -cy - 0.5f, cz + 0.5f);
-        return carved;
-    }
-
-    private static int CarveColumns(int cx, int cy, int cz, int r, float r2)
-    {
-        Env e = ReadEnv();
-        int carved = 0;
-        var drops = new Dictionary<int, int>(); // one stack per item: Main.item has 400 slots
-        for (int tx = cx - r; tx <= cx + r; tx++)
-        {
-            for (int ty = cy - r; ty <= cy + r; ty++)
-            {
-                int dx = tx - cx;
-                int dy = ty - cy;
-                if (dx * dx + dy * dy > r2 || tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
-                    continue;
-                if (Main.tile[tx, ty].HasTile)
-                {
-                    if (Main.tile[tx, ty].TileType is TileID.Containers or TileID.Containers2
-                        or TileID.DemonAltar or TileID.BlueDungeonBrick or TileID.GreenDungeonBrick
-                        or TileID.PinkDungeonBrick or TileID.LihzahrdBrick or TileID.Obsidian
-                        or TileID.Hellstone or TileID.Chlorophyte or TileID.Meteorite
-                        or TileID.ShadowOrbs)
-                        continue;
-                    if (ty - 1 >= 0 && Main.tile[tx, ty - 1].HasTile
-                        && Main.tile[tx, ty - 1].TileType is TileID.Containers or TileID.Containers2)
-                        continue;
-                }
-
-                var column = new Column(tx, ty);
-                int home = Home(tx, ty);
-                var carvedZs = new List<int>();
-                var entrance = DungeonEntrance3D.At(tx, ty, e.Depth);
-                int before = carved;
-                int zMax = Math.Min(e.Depth - 1, cz + r);
-                for (int z = Math.Max(0, cz - r); z <= zMax; z++)
-                {
-                    int dz = z - cz;
-                    if (dx * dx + dy * dy + dz * dz > r2 || Chest3D.ProtectsCell(tx, ty, z))
-                        continue;
-                    long key = Key(tx, ty, z);
-                    bool placed = Overrides.TryGetValue(key, out ushort stored);
-                    ushort voxel = placed ? OverrideVoxel(stored)
-                        : entrance.Owned ? entrance.Voxel(z - e.HomeZ) : column.Voxel(e, z);
-                    if (voxel == 0)
-                        continue;
-                    if (!placed)
-                        voxel = (ushort)(Spread3D.Apply(tx, ty, z, (ushort)(voxel - 1)) + 1);
-                    carved++;
-                    bool vanillaDrops = z == home && Main.tile[tx, ty].HasTile;
-                    var (item, stack) = Placing3D.Take(tx, ty, z, vanillaDrops ? -1 : voxel - 1);
-                    drops[item] = drops.GetValueOrDefault(item) + stack;
-                    SetOverride(key, 0);
-                    if (z == home && Main.tile[tx, ty].HasTile)
-                        WorldGen.KillTile(tx, ty, noItem: false);
-                    carvedZs.Add(z);
-                }
-                foreach (int czCarved in carvedZs)
-                    LiquidFlow3D.NotifyEdit(tx, ty, czCarved);
-                if (carved == before)
-                    continue;
-                try
-                {
-                    if (HasLiquidNeighbor(tx, ty))
-                        Liquid.AddWater(tx, ty);
-                }
-                catch
-                {
-                    // Liquid flow is best-effort; never break the carve.
-                }
-            }
-        }
-        foreach (var (item, stack) in drops)
-            Placing3D.Spawn(cx, cy, item, stack);
-        return carved;
-    }
+        => CarveExplosion(cx, cy, cz, radius, null, false);
 
     // Carves a vanilla projectile explosion crater through World3D's edit path,
     // respecting vanilla's protected tiles at every depth layer (and walls on HomeZ).
@@ -3144,7 +3180,7 @@ public static class World3D
         if (tileType is TileID.Containers or TileID.Containers2 or TileID.DemonAltar or TileID.Dressers
             or TileID.Cobalt or TileID.Mythril or TileID.Adamantite or TileID.Chlorophyte
             or TileID.Palladium or TileID.Orichalcum or TileID.Titanium or TileID.LihzahrdBrick
-            or TileID.LihzahrdAltar or TileID.DisplayDoll or TileID.HatRack or TileID.Obsidian
+            or TileID.LihzahrdAltar or TileID.DisplayDoll or TileID.HatRack
             or TileID.ShadowOrbs or TileID.BlueDungeonBrick or TileID.GreenDungeonBrick or TileID.PinkDungeonBrick)
             return false;
         if (!Main.hardMode && tileType is TileID.Meteorite or TileID.Hellstone)
@@ -3185,7 +3221,7 @@ public static class World3D
     {
         Env e = ReadEnv();
         int carved = 0;
-        var drops = new Dictionary<int, int>();
+        var drops = new Dictionary<int, int>(); // one stack per item: Main.item has 400 slots
         for (int tx = cx - r; tx <= cx + r; tx++)
         {
             for (int ty = cy - r; ty <= cy + r; ty++)
@@ -3226,6 +3262,7 @@ public static class World3D
                     bool vanillaDrops = z == home && Main.tile[tx, ty].HasTile;
                     var (item, stack) = Placing3D.Take(tx, ty, z, vanillaDrops ? -1 : tileType);
                     drops[item] = drops.GetValueOrDefault(item) + stack;
+                    ActuatedVoxels.Remove(key);
                     SetOverride(key, 0);
                     if (z == home && Main.tile[tx, ty].HasTile)
                         WorldGen.KillTile(tx, ty, noItem: false);
@@ -3246,7 +3283,10 @@ public static class World3D
                     }
                 }
                 foreach (int czCarved in carvedZs)
+                {
                     LiquidFlow3D.NotifyEdit(tx, ty, czCarved);
+                    FallingBlocks3D.NotifyEdit(tx, ty, czCarved);
+                }
                 if (carved == before)
                     continue;
                 try
@@ -3290,6 +3330,7 @@ public static class World3D
             RecordSingleEdit(tx, ty);
 
         LiquidFlow3D.NotifyEdit(tx, ty, z);
+        FallingBlocks3D.NotifyPlaced(tx, ty, z, (ushort)tileType);
 
         try
         {

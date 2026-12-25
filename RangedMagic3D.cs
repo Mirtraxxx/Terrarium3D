@@ -259,10 +259,9 @@ public static class RangedMagic3D
     public static bool TryUse(Player local, Player3D player, Vector3 eye, Vector3 aimDir, out float cooldown)
     {
         cooldown = 0f;
-        if (local == null || local.dead || local.frozen || local.webbed || local.stoned || local.cursed || local.noItems || player == null) return false;
+        if (local == null || player == null || !Player3D.CanUseItem(local, local.HeldItem)) return false;
         Item item = local.HeldItem;
         if (item == null || item.IsAir) return false;
-        if (item.mana > 0 && local.silence) return false;
         if (item.pick > 0 || item.axe > 0 || item.hammer > 0) return false;
         if (item.type == ItemID.LastPrism) return false; // channeled in UpdateChanneling
 
@@ -371,8 +370,7 @@ public static class RangedMagic3D
             return true;
         }
 
-        if (Melee3D.HandlesExclusively(item)) return false;
-        return Projectile3D.TryUseVanilla(local, player, eye, aim, out cooldown);
+        return false; // everything else fires through Player.ItemCheck (Projectile3D.RunItemCheckIn3D)
     }
 
     public static void UpdateChanneling(float dt, Player local, Player3D player, Vector3 eye, Vector3 aimDir, bool leftHeld)
@@ -380,8 +378,7 @@ public static class RangedMagic3D
         if (local == null || player == null || dt <= 0f)
             return;
         Item item = local.HeldItem;
-        if (item == null || item.type != ItemID.LastPrism || !leftHeld || local.dead
-            || local.frozen || local.webbed || local.stoned || local.cursed || local.silence || local.noItems)
+        if (item == null || item.type != ItemID.LastPrism || !leftHeld || !Player3D.CanUseItem(local, item))
         {
             SandboxHooks.LastPrismActive = false;
             SandboxHooks.LastPrismCharge = MathF.Max(0f, SandboxHooks.LastPrismCharge - dt * 2.5f);
@@ -644,7 +641,6 @@ public static class RangedMagic3D
                 }
             }
         }
-        Projectile3D.TickTestShots();
     }
 
     private static void Triangle(Vector3 a, Vector3 b, Vector3 c, Color ca, Color cb, Color cc)

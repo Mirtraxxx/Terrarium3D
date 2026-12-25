@@ -60,8 +60,12 @@ public partial class Player3D
     private Vector3 _dashDir;
     private int _dashTypeActive;
     private bool _dashBashDone;
+    private bool _solarDashConsumedFlare;
     private int _dashLastHitNpc;
     private float _fallPeakY;
+    private bool _knockbackAir;
+    private bool _wallSliding;
+    private Vector2 _wallSlideNormal;
 
     private float FlightTimeMax => _wingsLogic > 0 ? _wingTimeMax + (_rocketBoots > 0 ? _rocketTimeMax * 6 : 0)
         : _rocketBoots > 0 ? _rocketTimeMax : 0f;
@@ -74,6 +78,77 @@ public partial class Player3D
 
     // The vanilla layer where the player stands.
     internal int HomeLayer => World3D.Home((int)MathF.Floor(Position.X), (int)MathF.Floor(-Position.Y) - 1);
+
+    internal void ResetFallPeak() => _fallPeakY = Position.Y;
+
+    internal void ApplyKnockback(Vector2 horizontalDir, float knockbackPx)
+    {
+        if (knockbackPx <= 0f)
+            return;
+        if (horizontalDir.LengthSquared() > 1e-6f)
+            horizontalDir.Normalize();
+        else
+            horizontalDir = Vector2.UnitX;
+        Velocity.X = horizontalDir.X * knockbackPx * Px;
+        Velocity.Z = horizontalDir.Y * knockbackPx * Px;
+        Velocity.Y = knockbackPx * (7f / 9f) * Px;
+        OnGround = false;
+        _knockbackAir = true;
+        _fallPeakY = Position.Y;
+        _dashTimer = 0f;
+    }
+
+    public static bool CanUseItem(Player local, Item item)
+    {
+        if (local == null)
+            return true;
+        if (local.dead || local.CCed || local.frozen || local.webbed || local.stoned || local.cursed || local.noItems)
+            return false;
+        if (local.silence && item != null && !item.IsAir && local.GetManaCost(item) > 0)
+            return false;
+        return true;
+    }
+
+    private static bool HoldingUmbrella(Player local)
+        => local?.HeldItem is { IsAir: false, type: ItemID.Umbrella or ItemID.TragicUmbrella };
+
+    // Player.StickyMovement: a web or honey block lets through a crawl and part of a jump.
+    private void HoldInSticky()
+    {
+        if (Hazards3D.Sticky < 0)
+            return;
+        float flat = MathF.Sqrt(Velocity.X * Velocity.X + Velocity.Z * Velocity.Z) / Px;
+        if (flat > 0f)
+        {
+            // Vanilla walks up to speed over many ticks and is held back in each: about 0.2 px a tick. This walk
+            // is at full speed at once, so it is held to that.
+            float slow = MathF.Min(flat, 0.2f) / flat;
+            Velocity.X *= slow;
+            Velocity.Z *= slow;
+        }
+        float vy = -Velocity.Y / Px;
+        Velocity.Y = -(vy < 0f ? MathF.Max(vy, -5f) * 0.96f : MathF.Min(vy, 1f) * 0.3f) * Px;
+        _fallPeakY = Position.Y;
+        if (Hazards3D.Sticky != TileID.HoneyBlock)
+            _jumpTicks = 0;
+    }
+
+    private bool StandingOnFallNegatingTile()
+    {
+        int x0 = (int)MathF.Floor(Position.X - HalfWidth);
+        int x1 = (int)MathF.Floor(Position.X + HalfWidth - Eps);
+        int z0 = (int)MathF.Floor(Position.Z - HalfWidth);
+        int z1 = (int)MathF.Floor(Position.Z + HalfWidth - Eps);
+        int iyBelow = (int)MathF.Floor(Position.Y - 0.1f);
+        int ty = -iyBelow - 1;
+        for (int ix = x0; ix <= x1; ix++)
+        for (int iz = z0; iz <= z1; iz++)
+            if (World3D.TryGetTileType(ix, ty, iz, out ushort type)
+                && type < TileID.Sets.NegatesFallDamage.Length
+                && TileID.Sets.NegatesFallDamage[type])
+                return true;
+        return false;
+    }
 
     public int CurrentLayer => Math.Clamp((int)MathF.Floor(Position.Z) + 1, 1, World3D.Depth);
 
@@ -153,6 +228,8 @@ public partial class Player3D
         _fallPeakY = Position.Y;
         Velocity = Vector3.Zero;
         OnGround = false;
+        _knockbackAir = false;
+        _wallSliding = false;
     }
 
     public void SyncFromTerraria(Player player)
@@ -165,8 +242,12 @@ public partial class Player3D
         FacingYaw = Yaw;
         Pitch = 0f;
         OnGround = false;
+        _knockbackAir = false;
+        _wallSliding = false;
         _accumulator = 0f;
         _pendingDash = Vector3.Zero;
+        _dashTimer = _dashCooldown = _dashBounceTimer = 0f;
+        _dashBashDone = _solarDashConsumedFlare = false;
         _jumpTicks = _rocketDelay = _rocketTime = 0;
         _wingTime = 0f;
         _releaseJump = _rocketRelease = true;
@@ -186,8 +267,14 @@ public partial class Player3D
                 Math.Clamp(player.position.X, 32f, Math.Max(32f, (Main.maxTilesX - 3f) * 16f)),
                 Math.Clamp(player.position.Y, 64f, Math.Max(64f, (Main.maxTilesY - 4f) * 16f)));
         }
-        player.velocity = Vector2.Zero;
-        player.fallStart = (int)(player.position.Y / 16f);
+        float horizSpeed = MathF.Sqrt(Velocity.X * Velocity.X + Velocity.Z * Velocity.Z);
+        float vx = horizSpeed > 1e-4f
+            ? (Velocity.X != 0f ? MathF.Sign(Velocity.X) : (player.direction != 0 ? player.direction : 1)) * (horizSpeed / Px)
+            : 0f;
+        float vy = OnGround ? 0f : -Velocity.Y / Px;
+        player.velocity = new Vector2(vx, vy);
+        player.sliding = _wallSliding;
+        player.fallStart = player.fallStart2 = (int)(player.position.Y / 16f);
     }
 
     public void Update(float dt, float forwardInput, float rightInput, bool jump, bool sprint, bool dropThrough = false, Player local = null, Vector3 dashWish = default)
@@ -236,6 +323,7 @@ public partial class Player3D
 
     private void UpdatePhysics(float dt, Vector3 wish, bool jump, bool sprint, bool dropThrough, Player local, Vector3 dashWish, bool ropeDown, bool ropeUpByLook)
     {
+        _wallSliding = false;
         if (Enemy3D.Tongue(local, ref Position, out Vector3 pull))
         {
             Velocity = pull;
@@ -243,7 +331,41 @@ public partial class Player3D
             ClampToWorld();
             return;
         }
-        if (MoveGrappled(dt, local, wish, jump, dropThrough, ropeUpByLook))
+        if (local is { shimmering: true })
+        {
+            Velocity = new Vector3(0f, -3.75f, 0f);
+            Position.Y += Velocity.Y * dt;
+            OnGround = false;
+            _fallPeakY = Position.Y;
+            ClampToWorld();
+            Position.Z = Math.Clamp(Position.Z, HalfWidth, World3D.Depth - HalfWidth);
+            return;
+        }
+        if (local is { webbed: true })
+        {
+            Velocity = Vector3.Zero;
+            _dashTimer = 0f;
+            _prevJump = jump;
+            ClampToWorld();
+            return;
+        }
+        bool immobilized = local is { frozen: true } or { stoned: true } or { CCed: true };
+        if (immobilized)
+        {
+            wish = Vector3.Zero;
+            jump = false;
+            dropThrough = false;
+            dashWish = Vector3.Zero;
+            ropeDown = false;
+            ropeUpByLook = false;
+            _dashTimer = 0f;
+        }
+        else if (local is { confused: true })
+        {
+            wish = -wish;
+            dashWish = -dashWish;
+        }
+        if (!immobilized && MoveGrappled(dt, local, wish, jump, dropThrough, ropeUpByLook))
             return;
         if (Mount3D.UpdateRide(this, local, wish, jump, dropThrough, out Mount3D.Ride ride))
         {
@@ -254,7 +376,7 @@ public partial class Player3D
         }
         bool jumpJustPressed = jump && !_prevJump;
         _prevJump = jump;
-        bool onRope = IsTouchingRope();
+        bool onRope = !immobilized && IsTouchingRope();
         float effectiveJump = ComputeEffectiveJump(local);
         _wingsLogic = local?.wingsLogic ?? 0;
         _wingTimeMax = _wingsLogic > 0 ? local.wingTimeMax : 0;
@@ -300,6 +422,38 @@ public partial class Player3D
             _releaseJump = !jump;
             _canRocket = _rocketRelease = false;
         }
+        else if (!OnGround && !immobilized && local is { spikedBoots: > 0 } && Velocity.Y <= 0.05f
+            && TryFindClimbWall(wish, out Vector2 wallNormal))
+        {
+            RefreshExtraJumps(local);
+            _wingTime = _wingTimeMax;
+            _rocketTime = _rocketTimeMax;
+            _fallPeakY = Position.Y;
+            if (jumpJustPressed)
+            {
+                Velocity.Y = effectiveJump;
+                Velocity.X = wallNormal.X * 3f * Px;
+                Velocity.Z = wallNormal.Y * 3f * Px;
+                _knockbackAir = true;
+                _jumpTicks = hasGear ? Player.jumpHeight : 0;
+                _releaseJump = false;
+                _canRocket = _rocketRelease = false;
+                _wallSliding = false;
+            }
+            else
+            {
+                _wallSliding = true;
+                _wallSlideNormal = wallNormal;
+                _jumpTicks = _rocketDelay = 0;
+                _releaseJump = !jump;
+                if (dropThrough)
+                    Velocity.Y = -4f * Px;
+                else if (local.spikedBoots >= 2)
+                    Velocity.Y = 0f;
+                else
+                    Velocity.Y = MathF.Max(Velocity.Y - Gravity * dt, -0.5f * Px);
+            }
+        }
         else if (hasGear)
         {
             UpdateGearVertical(dt, wish, jump, jumpJustPressed, dropThrough, ropeUpByLook, local, effectiveJump);
@@ -333,10 +487,32 @@ public partial class Player3D
                 // Variable jump height (tap = short hop, hold Space = full ~6.2 block Terraria leap).
                 Velocity.Y = MathF.Max(9.5f, Velocity.Y - Gravity * 1.4f * dt);
             }
-            Velocity.Y -= Gravity * dt;
+            if (local is { slowFall: true } && !dropThrough)
+            {
+                float grav = (local.gravity > 0f ? local.gravity : Player.defaultGravity) / (ropeUpByLook ? 10f : 3f);
+                Velocity.Y -= grav * Px * (dt / Tick);
+                float maxFall = (local.maxFallSpeed > 0f ? local.maxFallSpeed : 10f) / (ropeUpByLook ? 10f : 3f) * Px;
+                if (Velocity.Y < -maxFall)
+                    Velocity.Y = -maxFall;
+                _fallPeakY = Position.Y;
+            }
+            else
+                Velocity.Y -= Gravity * dt;
+
+            if (HoldingUmbrella(local))
+            {
+                _fallPeakY = Position.Y;
+                if (!dropThrough && Velocity.Y < -2f * Px)
+                    Velocity.Y = -2f * Px;
+            }
         }
 
+        if (local is { vortexDebuff: true } && !SandboxHooks.FlyMode)
+            Velocity.Y = Velocity.Y * 0.8f - MathF.Cos((Position.X * 16f) % 120f / 120f * MathHelper.TwoPi) * 5f * 0.2f * Px;
+
         UpdateDash(dt, local);
+        if (!SandboxHooks.FlyMode)
+            HoldInSticky();
 
         float prevY = Position.Y;
         bool wasOnGround = OnGround;
@@ -349,21 +525,43 @@ public partial class Player3D
         if (!dropThrough && Velocity.Y <= 0f)
             Land(prevY, local);
 
+        bool inLiquid = Liquid3D.IsPlayerInLiquid(this, out _);
+        bool umbrella = HoldingUmbrella(local);
+        if (inLiquid || local is { slowFall: true } || umbrella)
+            _fallPeakY = Position.Y;
+
         if (!wasOnGround && OnGround)
         {
-            float fallBlocks = _fallPeakY - Position.Y;
-            if (local != null && fallBlocks > 25f && !local.noFallDmg && local.wingTimeMax <= 0 && !local.slowFall
-                && !SandboxHooks.GodMode && !SandboxHooks.FlyMode)
+            float fallBlocks = StandingOnFallNegatingTile() ? 0f : _fallPeakY - Position.Y;
+            if (local != null && !SandboxHooks.GodMode && !SandboxHooks.FlyMode)
             {
-                int dmg = (int)MathF.Round((fallBlocks - 25f) * 10f);
-                if (dmg > 0)
+                if (local.stoned)
                 {
-                    try { local.Hurt(Terraria.DataStructures.PlayerDeathReason.ByOther(0), dmg, 0); } catch { }
+                    int dmg = (int)MathF.Round((fallBlocks - 2f) * 20f);
+                    if (dmg > 0)
+                    {
+                        try { local.Hurt(Terraria.DataStructures.PlayerDeathReason.ByOther(5), dmg, 0); } catch { }
+                        local.immune = false;
+                    }
+                }
+                else if (!local.noFallDmg && local.equippedWings == null && local.wingTimeMax <= 0
+                    && !local.slowFall && !umbrella)
+                {
+                    float safeFall = 25f + local.extraFall;
+                    if (fallBlocks > safeFall)
+                    {
+                        int dmg = (int)MathF.Round((fallBlocks - safeFall) * 10f);
+                        if (dmg > 0)
+                        {
+                            local.immune = false;
+                            try { local.Hurt(Terraria.DataStructures.PlayerDeathReason.ByOther(0), dmg, 0); } catch { }
+                        }
+                    }
                 }
             }
             RefreshExtraJumps(local);
         }
-        if (OnGround)
+        if (OnGround || inLiquid || local is { slowFall: true } || umbrella || _wallSliding)
             _fallPeakY = Position.Y;
         else if (!IsTouchingRope())
             _fallPeakY = MathF.Max(_fallPeakY, Position.Y);
@@ -507,6 +705,12 @@ public partial class Player3D
         vy = MathF.Min(vy, local.maxFallSpeed);
         if (local.slowFall && !down)
             vy = MathF.Min(vy, local.maxFallSpeed / (up ? 5f : 3f));
+        if (HoldingUmbrella(local))
+        {
+            _fallPeakY = Position.Y;
+            if (!down && vy > 2f)
+                vy = 2f;
+        }
 
         if (_wingsLogic is 22 or 28 or 30 or 31 or 33 or 35 or 37 or 45 && hovering)
         {
@@ -742,17 +946,23 @@ public partial class Player3D
         IsBootRunning = false;
         if (_runSoundDelay > 0)
             _runSoundDelay--;
+        if (OnGround)
+            _knockbackAir = false;
         bool moving = wish.Length() > 0.05f;
         // Running shoes anywhere, or wings in the air, move the vanilla way. Otherwise: instant walk/sprint.
         bool boots = local != null && local.accRunSpeed > 4f;
         bool winged = _wingsLogic > 0 && !OnGround;
-        if (SandboxHooks.FlyMode || !(boots || winged || GrappleFling && local != null))
+        if (SandboxHooks.FlyMode || !(boots || winged || (GrappleFling || _knockbackAir) && local != null))
         {
             float speed = 18f;
             if (!SandboxHooks.FlyMode)
             {
-                float moveMult = local != null ? Math.Clamp(local.moveSpeed, 0.7f, 1.85f) : 1f;
-                speed = sprint && (TerrariumConfig.Instance?.AllowSprint ?? true)
+                float moveMult = local != null ? Math.Clamp(local.moveSpeed, 0.15f, 1.85f) : 1f;
+                if (local is { vortexStealthActive: true })
+                    moveMult *= 0.3f;
+                bool slowed = local is { slow: true } or { chilled: true } or { slowOgreSpit: true }
+                    or { dazed: true } or { shieldRaised: true } or { vortexStealthActive: true };
+                speed = sprint && !slowed && (TerrariumConfig.Instance?.AllowSprint ?? true)
                     ? SprintSpeed * Math.Clamp(moveMult, 0.9f, 1.45f)
                     : WalkSpeed * moveMult;
             }
@@ -762,15 +972,15 @@ public partial class Player3D
         }
 
         float max = local.maxRunSpeed, acc = local.accRunSpeed, accel = local.runAcceleration, slow = local.runSlowdown;
-        // The still vanilla player counts as standing for Magiluminescence; undo that in the air.
-        if (!OnGround && local.hasMagiluminescence)
+        // When vanilla saw standing velocity.Y == 0 (e.g. non-3D test harness), undo Magiluminescence in the air.
+        if (!OnGround && local.hasMagiluminescence && local.velocity.Y == 0f)
         {
             accel /= 1.75f; max /= 1.15f; acc /= 1.15f; slow /= 1.75f;
         }
         if (winged)
             WingRunSpeeds(local, jump && down && _wingTime > 0f, ref acc, ref accel, ref slow);
-        if (local.chilled)
-            acc = max;
+        if (local.chilled || local.slow || local.slowOgreSpit || local.dazed || local.shieldRaised)
+            acc = MathF.Min(acc, max);
 
         var velocity = new Vector2(Velocity.X, Velocity.Z) / Px;
         float current = velocity.Length();
@@ -848,6 +1058,8 @@ public partial class Player3D
         int dashType = local?.dashType ?? 0;
         if (dashWish.LengthSquared() <= 0.01f || dashType <= 0 || _dashCooldown > 0f || SandboxHooks.FlyMode)
             return;
+        if (dashType == 3 && local.solarShields <= 0)
+            return;
         Vector3 dir = dashWish;
         dir.Y = 0f;
         if (dir.LengthSquared() <= 0.01f)
@@ -857,18 +1069,45 @@ public partial class Player3D
         _dashTimer = dashType is 1 or 3 ? 0.24f : 0.22f;
         _dashCooldown = dashType switch { 3 => 0.45f, 1 => 0.48f, 5 => 0.50f, _ => 0.55f };
         _dashBashDone = false;
+        _solarDashConsumedFlare = false;
         _dashTrailTimer = 0f;
         _dashLastHitNpc = -1;
         _fallPeakY = Position.Y;
-        if (local != null) SoundEngine.PlaySound(SoundID.Item1, local.Center);
+        if (local != null)
+        {
+            local.vortexStealthActive = false;
+            if (dashType == 3)
+            {
+                local.solarDashing = true;
+                local.solarDashConsumedFlare = false;
+            }
+            SoundEngine.PlaySound(SoundID.Item1, local.Center);
+        }
         MobilityVfx3D.SpawnDashBurst(Position + Vector3.Up * 1.1f, _dashDir, dashType);
+    }
+
+    private static void StrikeDashTarget(Player local, NPC n, int dmg, float kb, int hitDir, bool crit)
+    {
+        int beforeLife = n.life;
+        try { local.ApplyDamageToNPC(n, dmg, kb, hitDir, crit, DamageClass.Melee); } catch { }
+        if (n.active && n.life >= beforeLife)
+        {
+            try { n.SimpleStrikeNPC(dmg, hitDir, crit, kb, DamageClass.Melee); } catch { }
+            if (n.active && n.life <= 0) { try { n.checkDead(); } catch { } }
+        }
     }
 
     private void UpdateDash(float dt, Player local)
     {
         if (_dashTimer <= 0f)
+        {
+            if (local != null && _dashTypeActive == 3 && local.solarDashing)
+                local.solarDashing = false;
             return;
+        }
         _dashTimer -= dt;
+        if (_dashTimer <= 0f && local != null && _dashTypeActive == 3)
+            local.solarDashing = false;
         float dashSpeed = _dashTypeActive switch { 1 or 3 => 34f, 5 => 30f, _ => 27f };
         Velocity.X = _dashDir.X * dashSpeed;
         Velocity.Z = _dashDir.Z * dashSpeed;
@@ -880,9 +1119,12 @@ public partial class Player3D
             _dashTrailTimer = 0.06f;
             MobilityVfx3D.SpawnDashBurst(Position + Vector3.Up * 1.1f, _dashDir, _dashTypeActive);
         }
-        if (_dashBounceTimer <= 0f && !_dashBashDone && local != null && (_dashTypeActive == 2 || _dashTypeActive == 3) && Main.npc != null)
+        if (local == null || Main.npc == null)
+            return;
+
+        Vector3 origin = Position + Vector3.Up * 1.2f;
+        if (_dashTypeActive == 2 && _dashBounceTimer <= 0f && !_dashBashDone)
         {
-            Vector3 origin = Position + Vector3.Up * 1.2f;
             for (int i = 0; i < Main.npc.Length; i++)
             {
                 NPC n = Main.npc[i];
@@ -895,25 +1137,73 @@ public partial class Player3D
                 _dashBashDone = true;
                 _dashTimer = 0f;
                 _dashLastHitNpc = n.whoAmI;
-                int baseDmg = _dashTypeActive == 3 ? 150 : 30;
-                int dmg = Math.Max(1, (int)MathF.Round(baseDmg * local.GetTotalDamage(DamageClass.Melee).Additive));
-                int beforeLife = n.life;
-                try { local.ApplyDamageToNPC(n, dmg, 9f, n.Center.X >= local.Center.X ? 1 : -1, false, DamageClass.Melee, true); } catch { }
-                if (n.active && n.life >= beforeLife)
-                {
-                    try { n.SimpleStrikeNPC(dmg, n.Center.X >= local.Center.X ? 1 : -1, false, 9f, DamageClass.Melee, true); } catch { }
-                    if (n.active && n.life <= 0) { try { n.checkDead(); } catch { } }
-                }
-                Enemy3D.ApplyKnockback(n, _dashDir * 9f + Vector3.Up * 3f);
+                int dmg = Math.Max(1, (int)local.GetTotalDamage(DamageClass.Melee).ApplyTo(30f));
+                float kb = local.GetTotalKnockback(DamageClass.Melee).ApplyTo(9f);
+                bool crit = Main.rand.Next(100) < local.GetTotalCritChance(DamageClass.Melee);
+                int hitDir = _dashDir.X != 0f ? MathF.Sign(_dashDir.X) : (n.Center.X >= local.Center.X ? 1 : -1);
+                StrikeDashTarget(local, n, dmg, kb, hitDir, crit);
+                Enemy3D.ApplyKnockback(n, _dashDir * kb + Vector3.Up * 3f);
                 Velocity.X = -_dashDir.X * 10f;
                 Velocity.Z = -_dashDir.Z * 10f;
                 Velocity.Y = MathF.Max(Velocity.Y, 7f);
                 _dashBounceTimer = 0.14f;
-                local.immune = true;
-                local.immuneTime = Math.Max(local.immuneTime, 18);
+                local.GiveImmuneTimeForCollisionAttack(4);
                 SoundEngine.PlaySound(SoundID.NPCHit1, n.Center);
                 MobilityVfx3D.SpawnBashImpact(center, _dashTypeActive);
                 break;
+            }
+        }
+        else if (_dashTypeActive == 3)
+        {
+            for (int i = 0; i < Main.npc.Length; i++)
+            {
+                NPC n = Main.npc[i];
+                if (!n.active || n.friendly || n.townNPC || n.dontTakeDamage || n.immune[local.whoAmI] > 0 || Enemy3D.IsPassive(n))
+                    continue;
+                Vector3 center = Enemy3D.GetWorldCenter(n);
+                float reach = 1.7f + Math.Clamp(n.width / 32f, 0.3f, 3.2f);
+                if ((center - origin).Length() > reach)
+                    continue;
+                if (!_solarDashConsumedFlare)
+                {
+                    _solarDashConsumedFlare = true;
+                    local.solarDashConsumedFlare = true;
+                    local.ConsumeSolarFlare();
+                }
+                int dmg = Math.Max(1, (int)local.GetTotalDamage(DamageClass.Melee).ApplyTo(150f));
+                float kb = local.GetTotalKnockback(DamageClass.Melee).ApplyTo(9f);
+                bool crit = Main.rand.Next(100) < local.GetTotalCritChance(DamageClass.Melee);
+                int hitDir = _dashDir.X != 0f ? MathF.Sign(_dashDir.X) : (n.Center.X >= local.Center.X ? 1 : -1);
+                StrikeDashTarget(local, n, dmg, kb, hitDir, crit);
+                Enemy3D.ApplyKnockback(n, _dashDir * kb + Vector3.Up * 3f);
+
+                // 3D Solar Flare explosion AoE (matches ProjectileID.SolarWhipSwordExplosion 160x160 px reach).
+                for (int j = 0; j < Main.npc.Length; j++)
+                {
+                    if (j == i)
+                        continue;
+                    NPC other = Main.npc[j];
+                    if (!other.active || other.friendly || other.townNPC || other.dontTakeDamage
+                        || other.immune[local.whoAmI] > 0 || Enemy3D.IsPassive(other))
+                        continue;
+                    Vector3 otherCenter = Enemy3D.GetWorldCenter(other);
+                    float expReach = 5.5f + Math.Clamp(other.width / 32f, 0.3f, 3.2f);
+                    if (Vector3.Distance(otherCenter, origin) > expReach)
+                        continue;
+                    bool expCrit = Main.rand.Next(100) < local.GetTotalCritChance(DamageClass.Melee);
+                    Vector3 push = otherCenter - origin;
+                    push.Y = 0f;
+                    Vector3 pushDir = push.LengthSquared() > 1e-4f ? Vector3.Normalize(push) : _dashDir;
+                    int expDir = pushDir.X != 0f ? MathF.Sign(pushDir.X) : hitDir;
+                    StrikeDashTarget(local, other, dmg, 15f, expDir, expCrit);
+                    Enemy3D.ApplyKnockback(other, pushDir * 15f + Vector3.Up * 3f);
+                    other.immune[local.whoAmI] = 6;
+                }
+
+                n.immune[local.whoAmI] = 6;
+                local.GiveImmuneTimeForCollisionAttack(4);
+                SoundEngine.PlaySound(SoundID.Item14, local.Center);
+                MobilityVfx3D.SpawnBashImpact(center, _dashTypeActive);
             }
         }
     }
@@ -1147,6 +1437,47 @@ public partial class Player3D
                 Velocity.Y = 0f;
                 break;
         }
+    }
+
+    private bool TryFindClimbWall(Vector3 wish, out Vector2 normal)
+    {
+        normal = Vector2.Zero;
+        int iy0 = (int)MathF.Floor(Position.Y + 0.1f);
+        int ty0 = -iy0 - 1;
+        int ty1 = ty0 - 1;
+        const float probe = HalfWidth + 0.08f;
+
+        bool CheckX(int sx)
+        {
+            int wx = (int)MathF.Floor(Position.X + sx * probe);
+            int wz = (int)MathF.Floor(Position.Z);
+            return World3D.IsSolid(wx, ty0, wz) && World3D.IsSolid(wx, ty1, wz);
+        }
+        bool CheckZ(int sz)
+        {
+            int wx = (int)MathF.Floor(Position.X);
+            int wz = (int)MathF.Floor(Position.Z + sz * probe);
+            return World3D.IsSolid(wx, ty0, wz) && World3D.IsSolid(wx, ty1, wz);
+        }
+
+        bool tryX = MathF.Abs(wish.X) > 0.1f;
+        bool tryZ = MathF.Abs(wish.Z) > 0.1f;
+        if (tryX && (!tryZ || MathF.Abs(wish.X) >= MathF.Abs(wish.Z)))
+        {
+            int sx = MathF.Sign(wish.X);
+            if (CheckX(sx)) { normal = new Vector2(-sx, 0f); return true; }
+        }
+        if (tryZ)
+        {
+            int sz = MathF.Sign(wish.Z);
+            if (CheckZ(sz)) { normal = new Vector2(0f, -sz); return true; }
+        }
+        if (tryX)
+        {
+            int sx = MathF.Sign(wish.X);
+            if (CheckX(sx)) { normal = new Vector2(-sx, 0f); return true; }
+        }
+        return false;
     }
 
     // True when a rope tile overlaps the player AABB on X/Y and sits on the

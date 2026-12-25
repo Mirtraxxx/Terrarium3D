@@ -440,11 +440,11 @@ public static class BrainChecks
         Stand(new Vector3(at.X, at.Y - 1.5f, at.Z + part.width / 32f + (weapon == ItemID.NightsEdge ? 1.2f : 5f)));
         Vector3 eye = Body.Position + Vector3.Up * 1.5f, aim = Vector3.Normalize(at - eye);
         int life = part.life;
-        bool used = Melee3D.TryAttack(player, Body, eye, aim, out _) || RangedMagic3D.TryUse(player, Body, eye, aim, out _);
+        bool used = Melee3D.TryAttack(player, Body, eye, aim, out _) || WeaponShots.Use(player, Body, eye, aim);
         for (int t = 0; t < 90 && part.active && part.life == life; t++)
         {
             Melee3D.Update(1f / 60f, player, Body);
-            RangedMagic3D.Update(1f / 60f, player, Body);
+            WeaponShots.Tick(player, Body);
         }
         Expect(used, $"weapon {weapon} did not fire");
         return life - Math.Max(0, part.life);

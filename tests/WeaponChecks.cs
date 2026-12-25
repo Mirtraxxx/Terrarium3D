@@ -1305,6 +1305,49 @@ public static class WeaponChecks
         Checks.Assert(failures.Count == 0, string.Join("\n  ", failures));
     }
 
+    // A shot whose AI strikes on its own (the Rainbow Crystal's burst) hits at its real
+    // place in depth, and the enemy it strikes is at its real place too, where its loot falls.
+    public static void StrikeFromAI()
+    {
+        Headless.Init();
+        Player player = Setup();
+        bool prev3D = TerrariumSystem.Active3D;
+        RangedChecks.Mode(true);
+        float struckAt = float.NaN;
+        using var spy = new Hook(typeof(NPC).GetMethod("StrikeNPC", new[] { typeof(NPC.HitInfo), typeof(bool), typeof(bool) }),
+            new Func<Func<NPC, NPC.HitInfo, bool, bool, int>, NPC, NPC.HitInfo, bool, bool, int>((orig, n, hit, net, quiet) =>
+            {
+                struckAt = n.Center.X;
+                return orig(n, hit, net, quiet);
+            }));
+        try
+        {
+            foreach (Projectile p in Main.projectile) p.active = false;
+            for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+            Enemy3D.Reset();
+            Projectile3D.Reset();
+            Vector3 burst = new(160.5f, -FloorY + 6f, World3D.HomeZ + 10.5f);
+            NPC near = Main.npc[SpawnDummyNpc(10, burst + new Vector3(0.3f, 0f, -1f))];
+            NPC far = Main.npc[SpawnDummyNpc(11, burst + new Vector3(0f, 0f, -12f))];
+            float realX = near.Center.X;
+            int slot = Projectile.NewProjectile(player.GetSource_FromThis(), burst.X * 16f, -burst.Y * 16f, 0f, 0f,
+                ProjectileID.RainbowCrystalExplosion, 50, 1f, player.whoAmI);
+            Projectile3D.SetPlayerOrbDepth(slot, burst.Z);
+            Main.projectile[slot].localAI[1] = 29f;
+            Main.projectile[slot].Update(slot);
+            Checks.Assert(near.life < near.lifeMax, "the burst missed the enemy next to it in depth");
+            Checks.Assert(far.life == far.lifeMax, "the burst hit an enemy 12 layers away");
+            Checks.Assert(MathF.Abs(struckAt - realX) < 1f, $"struck at X {struckAt:0.#}, the enemy stands at {realX:0.#}");
+        }
+        finally
+        {
+            RangedChecks.Mode(prev3D);
+            foreach (Projectile p in Main.projectile) p.active = false;
+            for (int i = 0; i < Main.maxNPCs; i++) Main.npc[i] = new NPC { whoAmI = i };
+            Enemy3D.Reset();
+        }
+    }
+
     private static int SpawnDummyNpc(int slot, Vector3 center)
     {
         var npc = new NPC { whoAmI = slot };

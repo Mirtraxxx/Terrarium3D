@@ -225,7 +225,7 @@ public static class Melee3D
         cooldown = 0;
         Item item = local.HeldItem;
         Kind kind = Profile(item);
-        if (kind == Kind.None || local.dead || local.frozen || local.webbed || local.stoned || local.cursed || local.noItems) return false;
+        if (kind == Kind.None || !Player3D.CanUseItem(local, item)) return false;
         Vector3 hand = Hand(player);
         Vector3 aim = Unit(aimDir, Facing(player));
         bool external = Vector3.DistanceSquared(eye, hand) > 9;

@@ -2206,19 +2206,17 @@ public static class RefWorld3D
                         continue;
                     if (!InBounds(tx, ty, z))
                         continue;
-                    if (Main.tile[tx, ty].HasTile)
-                    {
-                        if (Main.tile[tx, ty].TileType is TileID.Containers or TileID.Containers2
-                            or TileID.DemonAltar or TileID.BlueDungeonBrick or TileID.GreenDungeonBrick
-                            or TileID.PinkDungeonBrick or TileID.LihzahrdBrick or TileID.Obsidian
-                            or TileID.Hellstone or TileID.Chlorophyte or TileID.Meteorite
-                            or TileID.ShadowOrbs)
-                            continue;
-                        if (ty - 1 >= 0 && Main.tile[tx, ty - 1].HasTile
-                            && Main.tile[tx, ty - 1].TileType is TileID.Containers or TileID.Containers2)
-                            continue;
-                    }
-                    if (!TryGetTileType(tx, ty, z, out _) && !TryGetPlatformType(tx, ty, z, out _))
+                    if (!TryGetTileType(tx, ty, z, out ushort type) && !TryGetPlatformType(tx, ty, z, out type))
+                        continue;
+                    // Vanilla's rule for bombs (Projectile.CanExplodeTile), asked of the block at this depth.
+                    if (Main.tileDungeon[type] || TileID.Sets.BasicChest[type] || TileID.Sets.BasicDresser[type]
+                        || type is TileID.DemonAltar or TileID.LihzahrdBrick or TileID.LihzahrdAltar or TileID.ShadowOrbs
+                            or TileID.Cobalt or TileID.Mythril or TileID.Adamantite or TileID.Palladium or TileID.Orichalcum
+                            or TileID.Titanium or TileID.Chlorophyte or TileID.DisplayDoll or TileID.HatRack
+                        || !Main.hardMode && type is TileID.Meteorite or TileID.Hellstone)
+                        continue;
+                    if (z == HomeZ && Main.tile[tx, ty].HasTile && Main.tile[tx, ty - 1].HasTile
+                        && Main.tile[tx, ty - 1].TileType is TileID.Containers or TileID.Containers2)
                         continue;
                     if (z == HomeZ && Main.tile[tx, ty].HasTile)
                     {

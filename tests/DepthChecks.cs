@@ -373,6 +373,8 @@ public static class DepthChecks
 
     public static void Chests()
     {
+        // Opening a chest lists recipes, which needs loaders a headless run may lack.
+        using var recipes = new Hook(typeof(Recipe).GetMethod("FindRecipes"), new Action<Action<bool>, bool>((_, _) => { }));
         Build();
         int home = World3D.HomeZ;
         float Z(int x, int y) => World3D.GetPropZ(x, y, TileID.Containers);

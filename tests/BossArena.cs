@@ -121,6 +121,9 @@ public static class BossArena
         Main.time = 1000;
         Main.hardMode = true;
         player.dead = false;
+        player.gross = player.tongued = false; // the Wall of Flesh's
+        Main.wofNPCIndex = -1;
+        Body.Velocity = Vector3.Zero; // bosses lead a moving player
         ThreeD = in3D;
         RangedChecks.Mode(in3D);
         Stand(new Vector3(Px + 0.5f, -FloorY, in3D ? playerZ : Home));

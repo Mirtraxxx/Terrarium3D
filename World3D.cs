@@ -1203,6 +1203,8 @@ public static class World3D
             return home + 0.5f;
         if (!InBounds(tx, ty, home))
             return home + 0.5f;
+        if (tileType == TileID.Cobweb)
+            return Cobweb3D.DepthOf(tx, ty);
         if (IsTree(tileType))
             return GetTreeZ(tx, ty, tileType);
 
@@ -1324,7 +1326,7 @@ public static class World3D
             return Math.Min(home - 0.5f, zMin + 2.35f);
         }
 
-        if (tileType is TileID.Pots or TileID.Cobweb or TileID.PlanterBox
+        if (tileType is TileID.Pots or TileID.PlanterBox
             or TileID.FishingCrate or TileID.PottedPlants1 or TileID.PottedPlants2)
         {
             float lo = zMin + 0.8f;

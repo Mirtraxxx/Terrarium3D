@@ -187,6 +187,11 @@ Configs: {
 			Label: Grass Blocks
 			Tooltip: How grass blocks look in 3D. Changes right away, no reload.
 		}
+
+		WebStyle: {
+			Label: Cobwebs
+			Tooltip: How cobwebs look in 3D. Changes right away, no reload.
+		}
 	}
 
 	CameraMode: {
@@ -304,6 +309,20 @@ Configs: {
 
 		Wild: {
 			Label: C: wild grass over dirt
+			Tooltip: ""
+		}
+	}
+
+	WebStyle: {
+		Tooltip: ""
+
+		Tuft: {
+			Label: A: Terraria's tuft
+			Tooltip: ""
+		}
+
+		Round: {
+			Label: B: round spider webs
 			Tooltip: ""
 		}
 	}

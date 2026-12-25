@@ -51,6 +51,7 @@ namespace Terrarium3D
             Opaque, GrassTop, Models,           // BasicEffect
             BiomeBack, BiomeFront,              // BasicEffect, wrapped and two-sided
             WallBack, WallFront, Prop, Trunk, TreeTop, // AlphaTestEffect
+            Web,                                // AlphaTestEffect, see-through
             Count
         }
 
@@ -310,6 +311,9 @@ namespace Terrarium3D
         private Texture2D _glassTexture;
         internal readonly GrassTop3D GrassTops = new();
         internal Func<GrassStyle> WantedGrass = () => TerrariumConfig.Instance?.GrassStyle ?? GrassStyle.Skin;
+        internal Func<WebStyle> WantedWebs = () => TerrariumConfig.Instance?.WebStyle ?? WebStyle.Tuft;
+        private WebStyle _webStyle;
+        private Texture2D _webTexture;
         private readonly HashSet<(Chunk Chunk, ushort Type, byte Paint)> _awaitingPaint = new();
         private Texture2D _biomeBg;
         private VertexPositionColorTexture[] _skyDomeVerts;
@@ -482,6 +486,17 @@ namespace Terrarium3D
                 Mount3D.Draw(gd, _effect.View, _effect.Projection, player, !thirdPerson && !diorama, diorama,
                     _effect.FogStart, _effect.FogEnd, _effect.FogColor);
                 Grapple3D.Draw(gd, _effect.View, _effect.Projection, player, PropFloor, fogStart, fogEnd, fogVec);
+
+                // See-through, so after everything solid that may hang or walk behind them.
+                int cutoff = _propEffect.ReferenceAlpha;
+                _propEffect.ReferenceAlpha = 0;
+                gd.BlendState = BlendState.AlphaBlend;
+                gd.DepthStencilState = DepthStencilState.DepthRead;
+                gd.RasterizerState = RasterizerState.CullNone;
+                gd.SamplerStates[0] = SamplerState.PointClamp;
+                DrawLayers(gd, _propEffect, Layer.Web, Layer.Web);
+                _propEffect.ReferenceAlpha = cutoff;
+                gd.DepthStencilState = DepthStencilState.Default;
 
                 // Crystal-clear 3D water, lava, honey, and shimmer volumes.
                 if (_underground || inHell) Liquid3D.Prepare(player, diorama, _underground);
@@ -1021,6 +1036,8 @@ namespace Terrarium3D
             _whiteTexture = null;
             _glassTexture?.Dispose();
             _glassTexture = null;
+            _webTexture?.Dispose();
+            _webTexture = null;
             GrassTops.Dispose();
             Enemy3D.DisposeModels();
             Enemy3D.DisposeHeadLights();
@@ -1064,6 +1081,11 @@ namespace Terrarium3D
                 _whiteTexture.SetData(new[] { Color.White });
             }
 
+            if (_webTexture == null && _webStyle == WebStyle.Round)
+            {
+                _webTexture = new Texture2D(gd, Cobweb3D.Size, Cobweb3D.Size);
+                _webTexture.SetData(Cobweb3D.Paint());
+            }
             if (_glassTexture == null && TerrariumConfig.Instance?.ShowGlassWalls == true)
             {
                 const int size = 128;
@@ -1168,6 +1190,11 @@ namespace Terrarium3D
                 GrassTops.Dispose();
                 GrassTops.Style = grassStyle;
                 Array.Clear(_cells);
+            }
+            if (_webStyle != WantedWebs())
+            {
+                ClearChunks();
+                _webStyle = WantedWebs();
             }
             int px = view.Px, py = view.Py;
             bool relit = view.Underground != _underground || view.BiomeBg != _biomeBg;
@@ -2133,6 +2160,11 @@ namespace Terrarium3D
 
             float zCenter = World3D.GetPropZ(tx, ty, t.TileType, out int facingSign);
             chunk.Owner.Props.Add((tx, ty, t.TileType, zCenter));
+            if (t.TileType == TileID.Cobweb)
+            {
+                EmitWeb(chunk, tx, ty);
+                return;
+            }
             if (EmitModelAt(chunk, models, t.TileType, t.TileFrameX, t.TileFrameY, tx, ty, zCenter, facingSign))
                 return;
 
@@ -2170,6 +2202,21 @@ namespace Terrarium3D
                 if (t.TileType == TileID.Trees)
                     EmitFoliage(chunk, t, tx, ty, propLight);
             }
+        }
+
+        // A web is meshed once, by the tile its hub is on.
+        private void EmitWeb(ChunkMesh chunk, int tx, int ty)
+        {
+            Cobweb3D.Web web = Cobweb3D.Find(tx, ty);
+            if (web.HubX != tx || web.HubY != ty)
+                return;
+            Color shade = PropLight(chunk, tx, ty);
+            Color Light(Vector3 at) => Warm(shade, (int)at.X, (int)-at.Y, at.Z);
+            var bucket = chunk.Bucket(Layer.Web, TileID.Cobweb);
+            if (_webStyle == WebStyle.Round)
+                Cobweb3D.EmitRound(bucket, web, Light);
+            else if (TryGetTileTextureCached(TileID.Cobweb, out Texture2D sheet))
+                Cobweb3D.EmitTuft(bucket, web, (x, y) => ComputeFrameRect(sheet, Main.tile[x, y], x, y, out UVRect rect) ? rect : default, Light);
         }
 
         // Vanilla renders painted sheets a frame or more after they are first asked
@@ -2350,6 +2397,7 @@ namespace Terrarium3D
                 case Layer.BiomeBack or Layer.BiomeFront: return chunk.BiomeBg;
                 case Layer.WallBack or Layer.WallFront: return range.Texture;
                 case Layer.TreeTop: return range.Texture;
+                case Layer.Web when _webStyle == WebStyle.Round: return _webTexture;
                 default: // painted grass brings its own sheet
                     if (range.Texture is { IsDisposed: false } painted)
                         return painted;

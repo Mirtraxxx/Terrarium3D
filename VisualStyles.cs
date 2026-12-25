@@ -13,6 +13,13 @@ public enum WeaponVfxStyle
     AstraCreative3D = 1
 }
 
+// Tuft: the game's own web picture. Round: webs spun like real ones.
+public enum WebStyle : byte
+{
+    Tuft = 0,
+    Round = 1
+}
+
 // Skin: every face is grass, with a ragged dirt edge against other blocks.
 // Rim: sides and undersides are dirt, with grass along the edges that meet open air or
 // grass round a corner, as the 2D game outlines a block.

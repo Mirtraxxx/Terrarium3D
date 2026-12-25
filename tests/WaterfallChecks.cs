@@ -188,6 +188,19 @@ internal static class WaterfallChecks
         Scene();
         Ledge();
         SameAsVanilla("ledge");
+        // Falls have the colour of what falls: honey was teal, and the Crimson's blood lilac.
+        Player viewer = Main.LocalPlayer;
+        bool crimson = viewer.ZoneCrimson, beach = viewer.ZoneBeach, snow = viewer.ZoneSnow, jungle = viewer.ZoneJungle, corrupt = viewer.ZoneCorrupt;
+        viewer.ZoneBeach = viewer.ZoneSnow = viewer.ZoneJungle = viewer.ZoneCorrupt = false;
+        viewer.ZoneCrimson = true;
+        foreach (var (style, what, green) in new[] { (14, "honey", 0.6f), (13, "blood", 0.2f) })
+        {
+            Vector3 tint = Waterfall3D.Stylize(Color.White, style, 1f).ToVector3(), sum = Vector3.Zero;
+            foreach (Color pixel in Waterfall3D.BuildFlow(0, 32, style))
+                sum += pixel.ToVector3() * tint;
+            Checks.Assert(sum.Z < sum.X * 0.5f && sum.Y > sum.X * green && sum.Y < sum.X * (green + 0.25f), $"falling {what} has the colour {sum / sum.X}");
+        }
+        (viewer.ZoneCrimson, viewer.ZoneBeach, viewer.ZoneSnow, viewer.ZoneJungle, viewer.ZoneCorrupt) = (crimson, beach, snow, jungle, corrupt);
         for (int seed = 0; seed < 60; seed++)
         {
             Rubble(seed);

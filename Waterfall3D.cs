@@ -914,7 +914,7 @@ public static class Waterfall3D
     }
 
     // Vanilla's StylizeColor, premultiplied by the alpha as SpriteBatch takes it.
-    private static Color Stylize(Color light, int style, float alpha)
+    internal static Color Stylize(Color light, int style, float alpha)
     {
         float r = light.R, g = light.G, b = light.B;
         if (Flowing(style)) // the colour the pools have
@@ -923,7 +923,7 @@ public static class Waterfall3D
                 Liquid3D.WaterColor(Main.LocalPlayer));
             if (style == 1)
                 r = g = b = 255f;
-            else // the art brings part of the colour, so that its foam can be pale
+            else if (!Grey(style)) // the art brings part of the colour, so that its foam can be pale
                 tint = Color.Lerp(tint, Color.White, 0.5f);
             (r, g, b) = (r * tint.R / 255f, g * tint.G / 255f, b * tint.B / 255f);
         }
@@ -1077,12 +1077,16 @@ public static class Waterfall3D
     // own (rainbow, gemspark, modded falls) keeps the game's sheet.
     internal static bool Flowing(int style) => style is 0 or 1 or >= 3 and <= 10 or 13 or 14 or 23 or 24 or 25;
 
+    // The art is blue. Under honey, blood and shimmer it has no colour of its own.
+    private static bool Grey(int style) => style is 10 or 13 or 14 or 25;
+
     private const int FlowWidth = 32, FlowHeight = 64;
 
     // Soft streaks of different lengths over a clear body, with a few threads of foam. Tiles both
     // ways; every frame it falls by a pixel or two.
-    internal static Color[] BuildFlow(int frame, int frames, bool lava)
+    internal static Color[] BuildFlow(int frame, int frames, int style)
     {
+        bool lava = style == 1, grey = Grey(style);
         var texture = new Color[FlowWidth * FlowHeight];
         for (int y = 0; y < FlowHeight; y++)
         for (int x = 0; x < FlowWidth; x++)
@@ -1097,6 +1101,11 @@ public static class Waterfall3D
                 : Color.FromNonPremultiplied(streak > 1.65f ? new Vector4(1f, 1f, 1f, 0.92f) : streak > 1.05f ? new Vector4(0.8f, 0.92f, 1f, 0.82f)
                     : streak > 0.1f ? new Vector4(0.55f, 0.8f, 1f, 0.74f) : streak > -0.9f ? new Vector4(0.42f, 0.7f, 0.97f, 0.7f)
                     : new Vector4(0.33f, 0.6f, 0.92f, 0.7f));
+            if (grey)
+            {
+                byte light = Math.Max(texture[y * FlowWidth + x].G, texture[y * FlowWidth + x].B);
+                texture[y * FlowWidth + x] = new Color(light, light, light, texture[y * FlowWidth + x].A);
+            }
         }
         return texture;
     }
@@ -1109,7 +1118,7 @@ public static class Waterfall3D
         {
             frames = new Texture2D[32];
             for (int i = 0; i < frames.Length; i++)
-                (frames[i] = new Texture2D(gd, FlowWidth, FlowHeight)).SetData(BuildFlow(i, frames.Length, material == 1));
+                (frames[i] = new Texture2D(gd, FlowWidth, FlowHeight)).SetData(BuildFlow(i, frames.Length, material));
         }
         else if (material == Rain)
         {

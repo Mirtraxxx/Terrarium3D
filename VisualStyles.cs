@@ -58,5 +58,13 @@ public enum PlatformStyle : byte
     Today = 0,
     Deck = 1,
     Twin = 2,
-    Grate = 3
+    Grate = 3,
+    Planks = 4,
+    Framed = 5,
+    Airy = 6,
+    OneWay = 7,
+    Merged = 8,
+    MergedClear = 9,
+    Calm = 10,
+    CalmClear = 11
 }

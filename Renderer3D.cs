@@ -54,6 +54,7 @@ namespace Terrarium3D
             BiomeBlendBack, BiomeBlendFront,    // BasicEffect, alpha-blended biome transition overlay
             WallBack, WallFront, Prop, Trunk, TreeTop, // AlphaTestEffect
             Web,                                // AlphaTestEffect, see-through
+            Floor,                              // the same, seen from above only
             Count
         }
 
@@ -505,6 +506,7 @@ namespace Terrarium3D
         private GroundShape _groundShape;
         internal Func<PlatformStyle> WantedPlatforms = () => PlatformStyle.Today;
         private PlatformStyle _platformStyle;
+        internal float PlatformFade = 1f; // 1: whole, lower while the player goes through one
         private Texture2D _webTexture;
         private readonly HashSet<(Chunk Chunk, ushort Type, byte Paint)> _awaitingPaint = new();
         private Texture2D _biomeBg;
@@ -721,6 +723,12 @@ namespace Terrarium3D
                 gd.RasterizerState = RasterizerState.CullNone;
                 gd.SamplerStates[0] = SamplerState.PointClamp;
                 DrawLayers(gd, _propEffect, Layer.Web, Layer.Web);
+                gd.RasterizerState = RasterizerState.CullCounterClockwise;
+                gd.DepthStencilState = PlatformFade < 1f ? DepthStencilState.DepthRead : DepthStencilState.Default;
+                _propEffect.Alpha = PlatformFade;
+                DrawLayers(gd, _propEffect, Layer.Floor, Layer.Floor);
+                _propEffect.Alpha = 1f;
+                gd.RasterizerState = RasterizerState.CullNone;
                 _propEffect.ReferenceAlpha = cutoff;
                 gd.DepthStencilState = DepthStencilState.Default;
 
@@ -2864,7 +2872,7 @@ namespace Terrarium3D
                                 float w = placedField != null ? placedField.SampleWeight(tx, ty, z) : 0f;
                                 Color lit = w > 0f ? placedField.ApplyTo(own, w) : own;
                                 uint packed = VoxelLight3D.PackCell(tx - mesh.Core.Left, ty - mesh.Core.Top, z);
-                                EmitPlatformSlab(bucket, tx, ty, z, row, info.Width, info.Height, lit, packed,
+                                EmitPlatformSlab(bucket, mesh.BucketInfo(Layer.Models, type, info.Texture), mesh.BucketInfo(Layer.Floor, type), tx, ty, z, row, info.Width, info.Height, lit, packed,
                                     mesh.PlatformLook, grid, cells, tile, depth);
                             }
                             continue;
@@ -4255,7 +4263,7 @@ namespace Terrarium3D
         // open gap (z+0.38..z+0.62) and thin seam gaps at both ends, so looking
         // straight down a shaft shows through. Top stays at -ty (feet on planks).
         private static void EmitPlatformSlab(
-            ChunkMesh.BucketData bucket, int tx, int ty, int z, int row, int texW, int texH,
+            ChunkMesh.BucketData bucket, ChunkMesh.BucketData topOnly, ChunkMesh.BucketData clear, int tx, int ty, int z, int row, int texW, int texH,
             Color tileLight, uint cell, PlatformStyle style, ushort[] grid, CellInfo[] cells, int tile, int depth)
         {
             if (style == PlatformStyle.Today)
@@ -4379,6 +4387,169 @@ namespace Terrarium3D
                     EmitLitQuad(bucket, new(x1, yBot, z0), new(x1, yBot, z1), new(x1, yTop, z1), new(x1, yTop, z0),
                         new(1f, 1f), new(0f, 1f), new(0f, 0f), new(1f, 0f), side, sideScale, cell, uv);
                 }
+            }
+
+            // A box in tile pixels whose sprite grain runs along X or Z. Every face keeps the sheet's pixel size.
+            void Beam(int x0, int x1, int z0, int z1, int down, int tall, bool grainX, int grain, float shade, bool ends)
+            {
+                float ax = tx + x0 / 16f, bx = tx + x1 / 16f, az = z + z0 / 16f, bz = z + z1 / 16f;
+                float hi = -ty - down / 16f, lo = hi - tall / 16f;
+                int lx = x1 - x0, lz = z1 - z0;
+                Color Shade(float k) => new(k * shade, k * shade, k * shade);
+                Color t = Shade(1f), bo = Shade(0.57f), si = Shade(0.72f);
+                UVRect flat = grainX ? SpriteUv(0, x0, grain, lx, Math.Min(8 - grain, lz)) : SpriteUv(0, z0, grain, lz, Math.Min(8 - grain, lx));
+                Vector2 c0 = Vector2.Zero, c1 = grainX ? Vector2.UnitX : Vector2.UnitY, c2 = Vector2.One, c3 = grainX ? Vector2.UnitY : Vector2.UnitX;
+                EmitLitQuad(bucket, new(ax, hi, az), new(bx, hi, az), new(bx, hi, bz), new(ax, hi, bz), c0, c1, c2, c3, tileLight * shade, t, cell, flat);
+                EmitLitQuad(bucket, new(ax, lo, bz), new(bx, lo, bz), new(bx, lo, az), new(ax, lo, az), c3, c2, c1, c0, tileLight * (0.57f * shade), bo, cell, flat);
+                Color lit = tileLight * (0.72f * shade);
+                int tallRow = tall >= 6 ? 0 : Math.Min(grain, 8 - tall); // a rail shows the sprite from its top row
+                if (grainX || ends)
+                {
+                    UVRect uv = SpriteUv(0, x0, tallRow, lx, tall);
+                    EmitLitQuad(bucket, new(ax, lo, az), new(bx, lo, az), new(bx, hi, az), new(ax, hi, az), new(1f, 1f), new(0f, 1f), new(0f, 0f), new(1f, 0f), lit, si, cell, uv);
+                    EmitLitQuad(bucket, new(ax, lo, bz), new(ax, hi, bz), new(bx, hi, bz), new(bx, lo, bz), new(0f, 1f), new(0f, 0f), new(1f, 0f), new(1f, 1f), lit, si, cell, uv);
+                }
+                if (!grainX || ends)
+                {
+                    UVRect uv = SpriteUv(0, z0, tallRow, lz, tall);
+                    EmitLitQuad(bucket, new(ax, lo, az), new(ax, hi, az), new(ax, hi, bz), new(ax, lo, bz), new(0f, 1f), new(0f, 0f), new(1f, 0f), new(1f, 1f), lit, si, cell, uv);
+                    EmitLitQuad(bucket, new(bx, lo, az), new(bx, lo, bz), new(bx, hi, bz), new(bx, hi, az), new(1f, 1f), new(0f, 1f), new(0f, 0f), new(1f, 0f), lit, si, cell, uv);
+                }
+            }
+
+            if (style is PlatformStyle.Calm or PlatformStyle.CalmClear)
+            {
+                // One quiet surface with a thin edge around the whole floor; from below only a faint tint.
+                bool alongX = pNX || pPX || !(pNZ || pPZ) && !(sNZ || sPZ);
+                void Sheet(bool up, float a)
+                {
+                    float fy = -ty - (up ? 0f : 2f / 16f);
+                    UVRect uv = SpriteUv(0, 0, 3, 16, 1);
+                    Vector2 c1 = alongX ? Vector2.UnitX : Vector2.UnitY, c3 = alongX ? Vector2.UnitY : Vector2.UnitX;
+                    if (up)
+                    {
+                        for (int half = 0; half < 2; half++) // two boards a block, barely apart in tone
+                        {
+                            float t = a * (half == 0 ? 1f : 0.93f), s0 = half * 0.5f, s1 = s0 + 0.5f;
+                            float ax = tx + (alongX ? 0f : s0), bx = tx + (alongX ? 1f : s1), az = z + (alongX ? s0 : 0f), bz = z + (alongX ? s1 : 1f);
+                            EmitLitQuad(clear, new(ax, fy, az), new(bx, fy, az), new(bx, fy, bz), new(ax, fy, bz), Vector2.Zero, c1, Vector2.One, c3, tileLight * t, Color.White * t, cell, uv);
+                            foreach (ref var v in CollectionsMarshal.AsSpan(clear.Faces)[^6..])
+                                v.Color.A = (byte)(255 * a);
+                        }
+                        return;
+                    }
+                    EmitLitQuad(clear, new(tx, fy, z + 1), new(tx + 1, fy, z + 1), new(tx + 1, fy, z), new(tx, fy, z), c3, Vector2.One, c1, Vector2.Zero, tileLight * a, Color.White * a, cell, uv);
+                    foreach (ref var v in CollectionsMarshal.AsSpan(clear.Faces)[^6..])
+                        v.Color.A = (byte)(255 * a);
+                }
+                Sheet(true, style == PlatformStyle.Calm ? 1f : 0.6f);
+                Sheet(false, 0.2f);
+                if (!pNX) Beam(0, 1, 0, 16, 0, 2, false, 2, 1f, true);
+                if (!pPX) Beam(15, 16, 0, 16, 0, 2, false, 2, 1f, true);
+                if (!pNZ) Beam(0, 16, 0, 1, 0, 2, true, 2, 1f, true);
+                if (!pPZ) Beam(0, 16, 15, 16, 0, 2, true, 2, 1f, true);
+                return;
+            }
+
+            if (style is PlatformStyle.Merged or PlatformStyle.MergedClear)
+            {
+                // One frame around the whole floor and one lengthwise line inside it per row, evenly spread:
+                // each row laid beside the others moves the edge out and adds a line.
+                bool runX = pNX || pPX || !(pNZ || pPZ) && !(sNZ || sPZ);
+                int before = 0, after = 0;
+                if (runX)
+                {
+                    while ((FlagsAt(tile, z - before - 1) & (byte)CellFlags.Platform) != 0) before++;
+                    while ((FlagsAt(tile, z + after + 1) & (byte)CellFlags.Platform) != 0) after++;
+                }
+                int rows = before + after + 1, cellAt = before * 16;
+                void Line(int from, int to)
+                {
+                    int a = Math.Max(from - cellAt, 0), e = Math.Min(to - cellAt, 16);
+                    if (a >= e) return;
+                    if (runX) Beam(0, 16, a, e, 0, 3, true, 2, 1f, true); else Beam(a, e, 0, 16, 0, 3, false, 2, 1f, true);
+                }
+                // The floor between the lines, a pixel lower and only there from above.
+                float alpha = style == PlatformStyle.MergedClear ? 0.5f : 1f;
+                var under = alpha < 1f ? clear : topOnly;
+                for (int s = 0; s < 16; s += 4)
+                {
+                    float fy = -ty - 1f / 16f;
+                    float ax = tx + (runX ? 0 : s) / 16f, bx = tx + (runX ? 16 : s + 4) / 16f, az = z + (runX ? s : 0) / 16f, bz = z + (runX ? s + 4 : 16) / 16f;
+                    UVRect uv = SpriteUv(0, 0, 2, 16, 4);
+                    float tone = alpha < 1f ? alpha : (s & 4) == 0 ? 0.8f : 0.7f;
+                    Vector2 c1 = runX ? Vector2.UnitX : Vector2.UnitY, c3 = runX ? Vector2.UnitY : Vector2.UnitX;
+                    EmitLitQuad(under, new(ax, fy, az), new(bx, fy, az), new(bx, fy, bz), new(ax, fy, bz), Vector2.Zero, c1, Vector2.One, c3,
+                        tileLight * tone, Color.White * tone, cell, uv);
+                    if (alpha < 1f)
+                        foreach (ref var v in CollectionsMarshal.AsSpan(under.Faces)[^6..])
+                            v.Color.A = (byte)(255 * alpha);
+                }
+                Line(0, 2);
+                Line(rows * 16 - 2, rows * 16);
+                for (int k = 1; k <= rows; k++)
+                {
+                    int at = (rows * 16 * k + (rows + 1) / 2) / (rows + 1);
+                    Line(at - 1, at + 1);
+                }
+                bool endLo = runX ? !cNX : !cNZ, endHi = runX ? !cPX : !cPZ;
+                if (endLo) { if (runX) Beam(0, 2, 0, 16, 0, 3, false, 2, 1f, true); else Beam(0, 16, 0, 2, 0, 3, true, 2, 1f, true); }
+                if (endHi) { if (runX) Beam(14, 16, 0, 16, 0, 3, false, 2, 1f, true); else Beam(0, 16, 14, 16, 0, 3, true, 2, 1f, true); }
+                return;
+            }
+
+            if (style is PlatformStyle.Airy or PlatformStyle.OneWay)
+            {
+                bool runX = cNX || cPX || !(cNZ || cPZ);
+                bool oneWay = style == PlatformStyle.OneWay;
+                bool openLo = runX ? !cNZ : !cNX, openHi = runX ? !cPZ : !cPX;
+                int lo = openLo ? 1 : 0, hi = openHi ? 15 : 16;
+                int wide = oneWay ? 5 : 3;
+                for (int i = 0; i < 2; i++)
+                {
+                    int a = i * 8 + (8 - wide) / 2, e = a + wide;
+                    if (oneWay)
+                    {
+                        float ax = tx + (runX ? a : lo) / 16f, bx = tx + (runX ? e : hi) / 16f, az = z + (runX ? lo : a) / 16f, bz = z + (runX ? hi : e) / 16f;
+                        UVRect uv = SpriteUv(0, lo, 1, hi - lo, wide);
+                        Vector2 c1 = runX ? Vector2.UnitY : Vector2.UnitX, c3 = runX ? Vector2.UnitX : Vector2.UnitY;
+                        EmitLitQuad(topOnly, new(ax, -ty, az), new(bx, -ty, az), new(bx, -ty, bz), new(ax, -ty, bz), Vector2.Zero, c1, Vector2.One, c3, tileLight, Color.White, cell, uv);
+                    }
+                    else if (runX) Beam(a, e, lo, hi, 0, 2, false, 2, 1f, true);
+                    else Beam(lo, hi, a, e, 0, 2, true, 2, 1f, true);
+                }
+                if (oneWay) { if (runX) Beam(7, 8, lo, hi, 1, 1, false, 2, 1f, true); else Beam(lo, hi, 7, 8, 1, 1, true, 2, 1f, true); }
+                if (openLo) { if (runX) Beam(0, 16, 0, 1, 0, 3, true, 2, 1f, true); else Beam(0, 1, 0, 16, 0, 3, false, 2, 1f, true); }
+                if (openHi) { if (runX) Beam(0, 16, 15, 16, 0, 3, true, 2, 1f, true); else Beam(15, 16, 0, 16, 0, 3, false, 2, 1f, true); }
+                bool endLo = runX ? !cNX : !cNZ, endHi = runX ? !cPX : !cPZ;
+                if (endLo) { if (runX) Beam(0, 1, 0, 16, 0, 3, false, 2, 1f, true); else Beam(0, 16, 0, 1, 0, 3, true, 2, 1f, true); }
+                if (endHi) { if (runX) Beam(15, 16, 0, 16, 0, 3, false, 2, 1f, true); else Beam(0, 16, 15, 16, 0, 3, true, 2, 1f, true); }
+                return;
+            }
+
+            if (style is PlatformStyle.Planks or PlatformStyle.Framed)
+            {
+                // The row runs along Z only when nothing continues it along X.
+                bool runX = cNX || cPX || !(cNZ || cPZ);
+                bool framed = style == PlatformStyle.Framed;
+                // Across the run: the frame closes only the open sides, so a wide floor has no seams.
+                bool openLo = runX ? !cNZ : !cNX, openHi = runX ? !cPZ : !cPX;
+                int lo = framed && openLo ? 2 : 0, hi = framed && openHi ? 14 : 16;
+                for (int i = 0; i < 2; i++)
+                {
+                    int a = i * 8 + 1, e = a + 6;
+                    float shade = ((runX ? tx : z) * 2 + i & 1) == 0 ? 1f : 0.88f;
+                    if (runX) Beam(a, e, lo, hi, 0, 3, false, 0, shade, true);
+                    else Beam(lo, hi, a, e, 0, 3, true, 0, shade, true);
+                }
+                if (framed)
+                {
+                    if (openLo) { if (runX) Beam(0, 16, 0, 2, 0, 6, true, 2, 1f, true); else Beam(0, 2, 0, 16, 0, 6, false, 2, 1f, true); }
+                    if (openHi) { if (runX) Beam(0, 16, 14, 16, 0, 6, true, 2, 1f, true); else Beam(14, 16, 0, 16, 0, 6, false, 2, 1f, true); }
+                }
+                else if (runX) { Beam(0, 16, 2, 4, 3, 3, true, 3, 0.85f, true); Beam(0, 16, 12, 14, 3, 3, true, 3, 0.85f, true); }
+                else { Beam(2, 4, 0, 16, 3, 3, false, 3, 0.85f, true); Beam(12, 14, 0, 16, 3, 3, false, 3, 0.85f, true); }
+                return;
             }
 
             float yt = -ty;

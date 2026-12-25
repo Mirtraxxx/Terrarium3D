@@ -580,13 +580,13 @@ public static class Liquid3D
     {
         float bottom = -y - 1f;
         bool belowDry = y + 1 >= Main.maxTilesY
-            || (Main.tile[x, y + 1].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x, y + 1) && !LiquidFlow3D.ColumnHasLiquid(x, y + 1));
+            || (Main.tile[x, y + 1].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x, y + 1) && !Beehive3D.ColumnHasHoney(x, y + 1) && !LiquidFlow3D.ColumnHasLiquid(x, y + 1));
         bool leftDry = x <= 0
-            || (Main.tile[x - 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x - 1, y) && !LiquidFlow3D.ColumnHasLiquid(x - 1, y));
+            || (Main.tile[x - 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x - 1, y) && !Beehive3D.ColumnHasHoney(x - 1, y) && !LiquidFlow3D.ColumnHasLiquid(x - 1, y));
         bool rightDry = x + 1 >= Main.maxTilesX
-            || (Main.tile[x + 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x + 1, y) && !LiquidFlow3D.ColumnHasLiquid(x + 1, y));
+            || (Main.tile[x + 1, y].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x + 1, y) && !Beehive3D.ColumnHasHoney(x + 1, y) && !LiquidFlow3D.ColumnHasLiquid(x + 1, y));
         bool aboveDry = y <= 0
-            || (Main.tile[x, y - 1].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x, y - 1) && !LiquidFlow3D.ColumnHasLiquid(x, y - 1));
+            || (Main.tile[x, y - 1].LiquidAmount == 0 && !SkyIsland3D.ColumnHasWater(x, y - 1) && !Beehive3D.ColumnHasHoney(x, y - 1) && !LiquidFlow3D.ColumnHasLiquid(x, y - 1));
         Span<bool> open = _colSelf;
         ReadColumn(x, y, open, zLimit);
         Span<bool> aboveOpen = _colAbove;

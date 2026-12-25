@@ -1635,7 +1635,7 @@ public static class World3D
             ref readonly Env e = ref Around(world);
             if (Solid(e, z, out ushort type))
                 return (ushort)(type + 1);
-            if (e.Depth >= 60 && z != e.HomeZ && Beehive3D.Owns(tx, ty, z, e.HomeZ))
+            if (e.Depth >= 60 && z != e.HomeZ && Beehive3D.Owns(tx, ty, z, e.HomeZ, e.Depth))
                 return 0;
             NaturalTile t = z == e.HomeZ ? NaturalTile.From(Main.tile[tx, ty]) : Natural3D.At(tx, ty);
             if (ty >= e.Underworld && IsHellRuinedWall(t.WallType)
@@ -2045,7 +2045,7 @@ public static class World3D
         public bool Solid(in Env world, int z, out ushort tileType)
         {
             ref readonly Env e = ref Around(world);
-            if (e.Depth >= 60 && Beehive3D.TryGetVoxel(tx, ty, z, e.HomeZ, out bool hiveSolid, out ushort hiveType))
+            if (e.Depth >= 60 && Beehive3D.TryGetVoxel(tx, ty, z, e.HomeZ, e.Depth, out bool hiveSolid, out ushort hiveType))
             {
                 tileType = hiveType;
                 return hiveSolid;

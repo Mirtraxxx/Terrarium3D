@@ -159,6 +159,7 @@ public static class PlayerMechanicsChecks
         p.fallStart = p.fallStart2 = (int)(p.position.Y / 16f);
         Main.player[0] = p;
         Main.myPlayer = 0;
+        TerrariumSystem.Player.SyncFromTerraria(p);
         TerrariumSystem.Player.Position = new Vector3(tx + 0.5f, -FloorY, z);
         TerrariumSystem.Player.ResetFallPeak();
         TerrariumSystem.Player.Velocity = Vector3.Zero;
@@ -912,5 +913,88 @@ public static class PlayerMechanicsChecks
 
         Set3D(false);
         Console.WriteLine($"  stealth(still={stillStealth:F2}, X={sprintXStealth:F2}, Z={sprintZStealth:F2}), heal(sprint={sprintHeal}, still={standHeal}), mana(sprint={sprintMana}, still={standMana}), drift={vanillaDrift:F4}");
+    }
+
+    // Check 7: Shield of Cthulhu bash and Solar Flare dash follow vanilla:
+    // full melee damage modifiers, melee crits, 4-tick collision i-frames, Solar shield
+    // consumption, 3D explosion AoE without leaking across depth, and Solar plough-through.
+    public static void Dash3DCheck()
+    {
+        // 1. Shield of Cthulhu: multiplicative damage + crit + 4-tick i-frames + bounce.
+        ResetArena();
+        Set3D(true);
+        Player p = MakePlayer(155, OffZ);
+        p.armor[3].SetDefaults(ItemID.EoCShield);
+        NPC target = RangedChecks.Spawn(NPCID.Zombie, 157, OffZ);
+        target.life = target.lifeMax = 2000;
+        target.defense = 0;
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Tick3D(p); // populate dashType = 2
+        int eocImmune = 0;
+        float eocBounceVx = 0f;
+        for (int t = 0; t < 10 && target.life == 2000; t++)
+        {
+            p.GetDamage(Terraria.ModLoader.DamageClass.Melee) *= 2f;
+            p.GetCritChance(Terraria.ModLoader.DamageClass.Melee) += 100f;
+            TerrariumSystem.Player.UpdateDiorama(1f / 60f, 0f, 0f, false, false, false, p, t == 0 ? Vector3.UnitX : default);
+            if (target.life < 2000)
+            {
+                eocImmune = p.immuneTime;
+                eocBounceVx = TerrariumSystem.Player.Velocity.X;
+            }
+        }
+        int eocDmg = 2000 - target.life;
+        Checks.Assert(eocDmg >= 90, $"Shield of Cthulhu missed multiplicative damage or crit: dmg={eocDmg} (expected ~120)");
+        Checks.Assert(eocImmune == 4, $"Shield of Cthulhu gave {eocImmune} i-frame ticks (vanilla is 4)");
+        Checks.Assert(eocBounceVx < -1f, $"Shield of Cthulhu did not bounce backward: vx={eocBounceVx:F1}");
+
+        // 2. Solar Flare dash: consumes 1 shield, 4-tick i-frames, crit, 3D AoE, ploughs through.
+        ResetArena();
+        Set3D(true);
+        p = MakePlayer(155, OffZ);
+        p.armor[0].SetDefaults(ItemID.SolarFlareHelmet);
+        p.armor[1].SetDefaults(ItemID.SolarFlareBreastplate);
+        p.armor[2].SetDefaults(ItemID.SolarFlareLeggings);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        Tick3D(p); // establish setSolar = true before granting shield buff
+        p.AddBuff(BuffID.SolarShield3, 3600);
+        Tick3D(p);
+        Checks.Assert(p.solarShields == 3 && p.dashType == 3,
+            $"fixture: Solar armor did not grant 3 shields and dashType 3 (shields={p.solarShields}, dash={p.dashType})");
+
+        NPC primary = RangedChecks.Spawn(NPCID.Zombie, 157, OffZ);
+        primary.life = primary.lifeMax = 2000; primary.defense = 0;
+        NPC splash = RangedChecks.Spawn(NPCID.Zombie, 159, OffZ + 2f); // within 3D explosion radius
+        splash.life = splash.lifeMax = 2000; splash.defense = 0;
+        NPC farLayer = RangedChecks.Spawn(NPCID.Zombie, 157, Home); // 20 layers away, must not be hit
+        farLayer.life = farLayer.lifeMax = 2000; farLayer.defense = 0;
+
+        int solarImmune = 0;
+        float solarVxAfterHit = 0f;
+        bool hitPrimary = false;
+        for (int t = 0; t < 10 && !hitPrimary; t++)
+        {
+            p.GetCritChance(Terraria.ModLoader.DamageClass.Melee) += 100f;
+            TerrariumSystem.Player.UpdateDiorama(1f / 60f, 0f, 0f, false, false, false, p, t == 0 ? Vector3.UnitX : default);
+            if (primary.life < 2000)
+            {
+                hitPrimary = true;
+                solarImmune = p.immuneTime;
+                solarVxAfterHit = TerrariumSystem.Player.Velocity.X;
+            }
+        }
+        int solarDmg = 2000 - primary.life;
+        int splashDmg = 2000 - splash.life;
+        int farDmg = 2000 - farLayer.life;
+        Checks.Assert(hitPrimary, "Solar Flare dash did not hit primary enemy");
+        Checks.Assert(p.solarShields == 2, $"Solar Flare dash did not consume a shield: solarShields={p.solarShields}");
+        Checks.Assert(solarImmune == 4, $"Solar Flare dash gave {solarImmune} i-frame ticks (vanilla is 4)");
+        Checks.Assert(solarDmg >= 250, $"Solar Flare dash did not crit: primary dmg={solarDmg}");
+        Checks.Assert(splashDmg > 0, $"Solar Flare explosion did not hit nearby 3D enemy: splashDmg={splashDmg}");
+        Checks.Assert(farDmg == 0, $"Solar Flare explosion leaked across 20 depth layers: farDmg={farDmg}");
+        Checks.Assert(solarVxAfterHit > 5f, $"Solar Flare dash bounced instead of ploughing through: vx={solarVxAfterHit:F1}");
+
+        Set3D(false);
+        Console.WriteLine($"  eoc(dmg={eocDmg}, iframes={eocImmune}), solar(dmg={solarDmg}, splash={splashDmg}, far={farDmg}, shields={p.solarShields}, iframes={solarImmune})");
     }
 }

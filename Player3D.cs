@@ -60,6 +60,7 @@ public partial class Player3D
     private Vector3 _dashDir;
     private int _dashTypeActive;
     private bool _dashBashDone;
+    private bool _solarDashConsumedFlare;
     private int _dashLastHitNpc;
     private float _fallPeakY;
     private bool _knockbackAir;
@@ -220,6 +221,8 @@ public partial class Player3D
         _knockbackAir = false;
         _accumulator = 0f;
         _pendingDash = Vector3.Zero;
+        _dashTimer = _dashCooldown = _dashBounceTimer = 0f;
+        _dashBashDone = _solarDashConsumedFlare = false;
         _jumpTicks = _rocketDelay = _rocketTime = 0;
         _wingTime = 0f;
         _releaseJump = _rocketRelease = true;
@@ -994,6 +997,8 @@ public partial class Player3D
         int dashType = local?.dashType ?? 0;
         if (dashWish.LengthSquared() <= 0.01f || dashType <= 0 || _dashCooldown > 0f || SandboxHooks.FlyMode)
             return;
+        if (dashType == 3 && local.solarShields <= 0)
+            return;
         Vector3 dir = dashWish;
         dir.Y = 0f;
         if (dir.LengthSquared() <= 0.01f)
@@ -1003,18 +1008,45 @@ public partial class Player3D
         _dashTimer = dashType is 1 or 3 ? 0.24f : 0.22f;
         _dashCooldown = dashType switch { 3 => 0.45f, 1 => 0.48f, 5 => 0.50f, _ => 0.55f };
         _dashBashDone = false;
+        _solarDashConsumedFlare = false;
         _dashTrailTimer = 0f;
         _dashLastHitNpc = -1;
         _fallPeakY = Position.Y;
-        if (local != null) SoundEngine.PlaySound(SoundID.Item1, local.Center);
+        if (local != null)
+        {
+            local.vortexStealthActive = false;
+            if (dashType == 3)
+            {
+                local.solarDashing = true;
+                local.solarDashConsumedFlare = false;
+            }
+            SoundEngine.PlaySound(SoundID.Item1, local.Center);
+        }
         MobilityVfx3D.SpawnDashBurst(Position + Vector3.Up * 1.1f, _dashDir, dashType);
+    }
+
+    private static void StrikeDashTarget(Player local, NPC n, int dmg, float kb, int hitDir, bool crit)
+    {
+        int beforeLife = n.life;
+        try { local.ApplyDamageToNPC(n, dmg, kb, hitDir, crit, DamageClass.Melee); } catch { }
+        if (n.active && n.life >= beforeLife)
+        {
+            try { n.SimpleStrikeNPC(dmg, hitDir, crit, kb, DamageClass.Melee); } catch { }
+            if (n.active && n.life <= 0) { try { n.checkDead(); } catch { } }
+        }
     }
 
     private void UpdateDash(float dt, Player local)
     {
         if (_dashTimer <= 0f)
+        {
+            if (local != null && _dashTypeActive == 3 && local.solarDashing)
+                local.solarDashing = false;
             return;
+        }
         _dashTimer -= dt;
+        if (_dashTimer <= 0f && local != null && _dashTypeActive == 3)
+            local.solarDashing = false;
         float dashSpeed = _dashTypeActive switch { 1 or 3 => 34f, 5 => 30f, _ => 27f };
         Velocity.X = _dashDir.X * dashSpeed;
         Velocity.Z = _dashDir.Z * dashSpeed;
@@ -1026,9 +1058,12 @@ public partial class Player3D
             _dashTrailTimer = 0.06f;
             MobilityVfx3D.SpawnDashBurst(Position + Vector3.Up * 1.1f, _dashDir, _dashTypeActive);
         }
-        if (_dashBounceTimer <= 0f && !_dashBashDone && local != null && (_dashTypeActive == 2 || _dashTypeActive == 3) && Main.npc != null)
+        if (local == null || Main.npc == null)
+            return;
+
+        Vector3 origin = Position + Vector3.Up * 1.2f;
+        if (_dashTypeActive == 2 && _dashBounceTimer <= 0f && !_dashBashDone)
         {
-            Vector3 origin = Position + Vector3.Up * 1.2f;
             for (int i = 0; i < Main.npc.Length; i++)
             {
                 NPC n = Main.npc[i];
@@ -1041,25 +1076,73 @@ public partial class Player3D
                 _dashBashDone = true;
                 _dashTimer = 0f;
                 _dashLastHitNpc = n.whoAmI;
-                int baseDmg = _dashTypeActive == 3 ? 150 : 30;
-                int dmg = Math.Max(1, (int)MathF.Round(baseDmg * local.GetTotalDamage(DamageClass.Melee).Additive));
-                int beforeLife = n.life;
-                try { local.ApplyDamageToNPC(n, dmg, 9f, n.Center.X >= local.Center.X ? 1 : -1, false, DamageClass.Melee, true); } catch { }
-                if (n.active && n.life >= beforeLife)
-                {
-                    try { n.SimpleStrikeNPC(dmg, n.Center.X >= local.Center.X ? 1 : -1, false, 9f, DamageClass.Melee, true); } catch { }
-                    if (n.active && n.life <= 0) { try { n.checkDead(); } catch { } }
-                }
-                Enemy3D.ApplyKnockback(n, _dashDir * 9f + Vector3.Up * 3f);
+                int dmg = Math.Max(1, (int)local.GetTotalDamage(DamageClass.Melee).ApplyTo(30f));
+                float kb = local.GetTotalKnockback(DamageClass.Melee).ApplyTo(9f);
+                bool crit = Main.rand.Next(100) < local.GetTotalCritChance(DamageClass.Melee);
+                int hitDir = _dashDir.X != 0f ? MathF.Sign(_dashDir.X) : (n.Center.X >= local.Center.X ? 1 : -1);
+                StrikeDashTarget(local, n, dmg, kb, hitDir, crit);
+                Enemy3D.ApplyKnockback(n, _dashDir * kb + Vector3.Up * 3f);
                 Velocity.X = -_dashDir.X * 10f;
                 Velocity.Z = -_dashDir.Z * 10f;
                 Velocity.Y = MathF.Max(Velocity.Y, 7f);
                 _dashBounceTimer = 0.14f;
-                local.immune = true;
-                local.immuneTime = Math.Max(local.immuneTime, 18);
+                local.GiveImmuneTimeForCollisionAttack(4);
                 SoundEngine.PlaySound(SoundID.NPCHit1, n.Center);
                 MobilityVfx3D.SpawnBashImpact(center, _dashTypeActive);
                 break;
+            }
+        }
+        else if (_dashTypeActive == 3)
+        {
+            for (int i = 0; i < Main.npc.Length; i++)
+            {
+                NPC n = Main.npc[i];
+                if (!n.active || n.friendly || n.townNPC || n.dontTakeDamage || n.immune[local.whoAmI] > 0 || Enemy3D.IsPassive(n))
+                    continue;
+                Vector3 center = Enemy3D.GetWorldCenter(n);
+                float reach = 1.7f + Math.Clamp(n.width / 32f, 0.3f, 3.2f);
+                if ((center - origin).Length() > reach)
+                    continue;
+                if (!_solarDashConsumedFlare)
+                {
+                    _solarDashConsumedFlare = true;
+                    local.solarDashConsumedFlare = true;
+                    local.ConsumeSolarFlare();
+                }
+                int dmg = Math.Max(1, (int)local.GetTotalDamage(DamageClass.Melee).ApplyTo(150f));
+                float kb = local.GetTotalKnockback(DamageClass.Melee).ApplyTo(9f);
+                bool crit = Main.rand.Next(100) < local.GetTotalCritChance(DamageClass.Melee);
+                int hitDir = _dashDir.X != 0f ? MathF.Sign(_dashDir.X) : (n.Center.X >= local.Center.X ? 1 : -1);
+                StrikeDashTarget(local, n, dmg, kb, hitDir, crit);
+                Enemy3D.ApplyKnockback(n, _dashDir * kb + Vector3.Up * 3f);
+
+                // 3D Solar Flare explosion AoE (matches ProjectileID.SolarWhipSwordExplosion 160x160 px reach).
+                for (int j = 0; j < Main.npc.Length; j++)
+                {
+                    if (j == i)
+                        continue;
+                    NPC other = Main.npc[j];
+                    if (!other.active || other.friendly || other.townNPC || other.dontTakeDamage
+                        || other.immune[local.whoAmI] > 0 || Enemy3D.IsPassive(other))
+                        continue;
+                    Vector3 otherCenter = Enemy3D.GetWorldCenter(other);
+                    float expReach = 5.5f + Math.Clamp(other.width / 32f, 0.3f, 3.2f);
+                    if (Vector3.Distance(otherCenter, origin) > expReach)
+                        continue;
+                    bool expCrit = Main.rand.Next(100) < local.GetTotalCritChance(DamageClass.Melee);
+                    Vector3 push = otherCenter - origin;
+                    push.Y = 0f;
+                    Vector3 pushDir = push.LengthSquared() > 1e-4f ? Vector3.Normalize(push) : _dashDir;
+                    int expDir = pushDir.X != 0f ? MathF.Sign(pushDir.X) : hitDir;
+                    StrikeDashTarget(local, other, dmg, 15f, expDir, expCrit);
+                    Enemy3D.ApplyKnockback(other, pushDir * 15f + Vector3.Up * 3f);
+                    other.immune[local.whoAmI] = 6;
+                }
+
+                n.immune[local.whoAmI] = 6;
+                local.GiveImmuneTimeForCollisionAttack(4);
+                SoundEngine.PlaySound(SoundID.Item14, local.Center);
+                MobilityVfx3D.SpawnBashImpact(center, _dashTypeActive);
             }
         }
     }

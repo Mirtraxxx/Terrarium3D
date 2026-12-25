@@ -635,12 +635,9 @@ public static class SkyIsland3D
     internal static bool OverlapsBox(int x0, int y0, int x1, int y1)
     {
         EnsureBuilt();
-        for (int i = 0; i < _islands.Count; i++)
-        {
-            Island isl = _islands[i];
+        foreach (Island isl in _islands)
             if (x1 > isl.X0 && x0 < isl.X0 + isl.W && y1 > isl.Y0 - 16 && y0 < isl.Y0 + isl.H + 16)
                 return true;
-        }
         return false;
     }
 

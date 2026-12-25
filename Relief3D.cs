@@ -102,22 +102,13 @@ internal static class Relief3D
             AtLand = ty >= p.Land[tx] - 24;
             _roundOrSea = p.Round[tx] || p.Sea[tx];
             Active = _roundOrSea || !p.Fixed[tx];
-            if (!Active)
-            {
-                _reach = 0; _ring = 0; _lining = 0; _besideFill = 0;
-                _kept = _living = _solid = _loose = false;
-                return;
-            }
-            int row = ty - p.First;
-            int cellIdx = row >= 0 ? tx * p.Rows + row : -1;
+            if (!Active) return;
+            int row = ty - p.First, cellIdx = row >= 0 ? tx * p.Rows + row : -1;
             _kept = cellIdx >= 0 && p.Kept[cellIdx];
             _reach = cellIdx >= 0 ? p.Reach[cellIdx] : (byte)0;
             _besideFill = cellIdx >= 0 ? p.Fill[cellIdx] : (ushort)0;
-            _lining = p.Lining[tx];
-            _ring = p.Ring[tx];
-            _living = Living(t);
-            _solid = IsSolid(t);
-            _loose = ty < p.Ground[tx];
+            _lining = p.Lining[tx]; _ring = p.Ring[tx];
+            _living = Living(t); _solid = IsSolid(t); _loose = ty < p.Ground[tx];
         }
 
         public int At(int z, bool besideTree = false)

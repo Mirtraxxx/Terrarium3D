@@ -111,21 +111,14 @@ internal static class LivingTree3D
     {
         if (depth < 60 || All().Count == 0)
             return false;
-        int s0 = x0 / Strip, s1 = (x1 - 1) / Strip;
         bool any = false;
-        for (int s = s0; s <= s1; s++)
+        for (int s = x0 / Strip, s1 = (x1 - 1) / Strip; s <= s1; s++)
         {
             Tree[] near = Around(s * Strip);
-            if (any) continue;
-            for (int k = 0; k < near.Length; k++)
-            {
-                Rectangle b = near[k].Box;
-                if (x1 > b.Left && x0 < b.Right && y1 > b.Top && y0 < b.Bottom)
-                {
-                    any = true;
-                    break;
-                }
-            }
+            if (!any)
+                foreach (Tree t in near)
+                    if (x1 > t.Box.Left && x0 < t.Box.Right && y1 > t.Box.Top && y0 < t.Box.Bottom)
+                        { any = true; break; }
         }
         return any;
     }

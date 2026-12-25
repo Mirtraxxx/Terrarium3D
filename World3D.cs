@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
+using System.Threading.Tasks;
 using Terraria;
 using Terraria.Audio;
 using Terraria.ID;
@@ -748,6 +749,13 @@ public static class World3D
         RecordRegion(new EditRegion(tx, ty, tx, ty, OverrideOnly: true, OverrideZ: z, OverrideValue: value));
     }
 
+    private static readonly int EnvFillThreads = int.TryParse(
+        Environment.GetEnvironmentVariable("TERRARIUM3D_FILL_THREADS"), out int n) && n > 0 ? n : 0;
+    private static readonly ParallelOptions FillParallelOptions = new()
+    {
+        MaxDegreeOfParallelism = EnvFillThreads > 0 ? EnvFillThreads : Math.Clamp(Environment.ProcessorCount, 1, 9),
+    };
+
     private readonly record struct BoxContext(
         bool HasRimRaise, bool HasSkyIsland, bool HasHive, bool HasCrimson,
         bool HasLivingTree, bool HasRelief, bool HasDrift, Relief3D.Plan ReliefPlan);
@@ -841,7 +849,12 @@ public static class World3D
         Interlocked.Increment(ref _skySpanEpoch);
         try
         {
-            FillColumnsRange(in e, in box, minTx, minTy, width, cells, x0, x1, y0, y1, hasEntrance, hasOverrides);
+            int workers = FillParallelOptions.MaxDegreeOfParallelism;
+            if (workers <= 1 || x1 - x0 <= 1 || (x1 - x0) * (y1 - y0) < 32)
+                FillColumnsRange(in e, in box, minTx, minTy, width, cells, x0, x1, y0, y1, hasEntrance, hasOverrides);
+            else
+                Parallel.For(x0, x1, FillParallelOptions, tx =>
+                    FillColumnsRange(in e, in box, minTx, minTy, width, cells, tx, tx + 1, y0, y1, hasEntrance, hasOverrides));
         }
         finally
         {
@@ -1818,7 +1831,7 @@ public static class World3D
                 return CaveDepth3D.IsAirColumnInert(ref _depth, tx, ty, e.Depth, e.Surface, e.Underworld, e.Organic);
             }
 
-            if (t.HasTile && ty > e.Surface + 18 && !_crimsonView.HasOuter && !Sky(e))
+            if (t.HasTile && !_crimsonView.HasOuter && !Sky(e))
             {
                 ushort type = t.TileType;
                 if (type >= Main.tileSolid.Length || type >= Main.tileSolidTop.Length
@@ -1828,7 +1841,13 @@ public static class World3D
                     || (type is TileID.Sand or TileID.HardenedSand or TileID.ShellPile && OceanColumn(e))
                     || (type < TileID.Sets.Ore.Length && TileID.Sets.Ore[type]))
                     return false;
-                if (e.Organic && !IsStructuralTile(type) && !Wet() && AirNeighbor() && !NonHouseWall())
+                if (ty >= e.Surface - 40 && ty <= e.Surface + 18
+                    && (HasNaturalCaveWall(tx, ty + 1) || HasNaturalCaveWall(tx, ty + 2) || HasNaturalCaveWall(tx, ty + 3)))
+                    return false;
+                if (ty < e.Surface + 2 && _hasRimRaise && type is TileID.Grass or TileID.JungleGrass
+                    or TileID.CorruptGrass or TileID.CrimsonGrass or TileID.HallowedGrass)
+                    return false;
+                if (e.Organic && ty > e.Surface + 4 && !IsStructuralTile(type) && !Wet() && AirNeighbor() && !NonHouseWall())
                     return false;
                 if (!CaveDepth3D.IsSolidColumnInert(ref _depth, tx, ty, e.Depth, e.Surface, e.Underworld, e.Organic))
                     return false;

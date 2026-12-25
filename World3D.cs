@@ -843,6 +843,7 @@ public static class World3D
         DungeonEntrance3D.Reset();
         SkyIsland3D.Reset();
         ClearOverrides();
+        ActuatedVoxels.Clear();
         Natural3D.Reset();
         Spread3D.Reset();
         LiquidFlow3D.Reset();
@@ -2566,6 +2567,53 @@ public static class World3D
         return abc + (defgh - abc) * tz;
     }
 
+    private static readonly HashSet<long> ActuatedVoxels = new();
+    public static bool HasActuatedOffHome => ActuatedVoxels.Count > 0;
+
+    internal static long VoxelKey(int tx, int ty, int z) => Key(tx, ty, z);
+
+    public static bool IsActuated(int tx, int ty, int z)
+    {
+        if (!InBounds(tx, ty, z))
+            return false;
+        if (z == HomeZ)
+            return Main.tile[tx, ty].IsActuated;
+        return ActuatedVoxels.Count != 0 && ActuatedVoxels.Contains(Key(tx, ty, z));
+    }
+
+    public static void SetActuated(int tx, int ty, int z, bool actuated)
+    {
+        if (!InBounds(tx, ty, z))
+            return;
+        if (z == HomeZ)
+        {
+            Tile t = Main.tile[tx, ty];
+            if (t.IsActuated == actuated)
+                return;
+            EditTiles(tx, ty, () => { Tile mt = Main.tile[tx, ty]; mt.IsActuated = actuated; });
+            return;
+        }
+        long key = Key(tx, ty, z);
+        bool changed = actuated ? ActuatedVoxels.Add(key) : ActuatedVoxels.Remove(key);
+        if (changed)
+            RecordSingleEdit(tx, ty);
+    }
+
+    internal static void CopyActuatedOffHome(int minTx, int minTy, int maxTx, int maxTy, HashSet<long> dest)
+    {
+        dest.Clear();
+        if (ActuatedVoxels.Count == 0)
+            return;
+        foreach (long k in ActuatedVoxels)
+        {
+            int tx = (int)(k / TxStride);
+            long rem = k % TxStride;
+            int ty = (int)(rem / TyStride);
+            if (tx >= minTx && tx <= maxTx && ty >= minTy && ty <= maxTy)
+                dest.Add(k);
+        }
+    }
+
     public static bool IsSolid(int tx, int ty, int z)
     {
         if (z < 0 || tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
@@ -2573,6 +2621,9 @@ public static class World3D
         Env e = ReadEnv();
         if (z >= e.Depth)
             return true;
+        if (z == e.HomeZ ? Main.tile[tx, ty].IsActuated
+            : ActuatedVoxels.Count != 0 && ActuatedVoxels.Contains(Key(tx, ty, z)))
+            return false;
 
         return TryGetTileType(e, tx, ty, z, out ushort type)
             && type < Main.tileSolid.Length && type < Main.tileSolidTop.Length
@@ -2620,6 +2671,9 @@ public static class World3D
         tileType = 0;
         if (!TryGetTileTypeRaw(tx, ty, z, out ushort type))
             return false;
+        if (z == HomeZ ? Main.tile[tx, ty].IsActuated
+            : ActuatedVoxels.Count != 0 && ActuatedVoxels.Contains(Key(tx, ty, z)))
+            return false;
         if (ty >= UnderworldY && tx >= 0 && tx < Main.maxTilesX && ty >= 0 && ty < Main.maxTilesY
             && IsHellRuinedWall(Natural3D.At(tx, ty).WallType)
             && (z < HellRoomZMin || z > HellRoomZMax))
@@ -2640,7 +2694,9 @@ public static class World3D
         bool killTile = z == HomeZ && Main.tile[tx, ty].HasTile;
 
         Placing3D.Drop(tx, ty, z, killTile ? -1 : tileType);
-        SetOverride(Key(tx, ty, z), 0);
+        long key = Key(tx, ty, z);
+        ActuatedVoxels.Remove(key);
+        SetOverride(key, 0);
 
         if (killTile)
             EditVoxelTile(tx, ty, () => WorldGen.KillTile(tx, ty, noItem: false));
@@ -2985,6 +3041,7 @@ public static class World3D
                     bool vanillaDrops = z == e.HomeZ && Main.tile[tx, ty].HasTile;
                     var (item, stack) = Placing3D.Take(tx, ty, z, vanillaDrops ? -1 : voxel - 1);
                     drops[item] = drops.GetValueOrDefault(item) + stack;
+                    ActuatedVoxels.Remove(key);
                     SetOverride(key, 0);
                     if (z == e.HomeZ && Main.tile[tx, ty].HasTile)
                         WorldGen.KillTile(tx, ty, noItem: false);

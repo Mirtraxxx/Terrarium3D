@@ -112,6 +112,7 @@ install: `-p:tML=<folder>\`.
 | projectile-depth | real `Projectile.Update`: an NPC's aimed shot reaches a player 20 layers from HomeZ at vanilla speed, a shot on another layer does no damage, a wall that exists only off HomeZ blocks in Z and in X, a reused slot inherits nothing, no per-tick allocation in open air, sprite angle from front and back, 2D mode unchanged |
 | tool-pickaxe | pickaxe power gates (Lihzahrd, Dungeon Brick above and below ground, Hellstone, Hardmode ores, modded MinPick/MineResist) on HomeZ and off HomeZ, too-weak swings leave zero progress, pickSpeed/useTime/drill pace, tileBoost reach, swell progress and InstantMine |
 | tool-axe-hammer | axe power and useTime on trees and cactus, hammer power on Shadow Orbs and walls (with CanPlayerSmashWall), Demon Altar Hardmode + >=80% hammer rule and half-HP backlash, and vanilla block sloping on HomeZ rendered as half-blocks and wedges in 3D |
+| tool-actuated | actuated blocks and platforms are non-solid in 3D for Player3D, Enemy3D and projectiles (HomeZ and off HomeZ), remain visible/targetable, and are drawn dimmed (~40% brightness) in chunk meshes |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 

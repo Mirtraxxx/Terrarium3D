@@ -16,7 +16,7 @@ public static class ToolChecks
     private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
     private const int FloorY = 150;
     private static bool _loadersReady;
-    private static Hook _combatTextHook;
+    private static Hook _combatTextHook, _savePlayerHook;
 
     private static void EnsureLoaders()
     {
@@ -26,9 +26,14 @@ public static class ToolChecks
         _combatTextHook = new Hook(
             typeof(CombatText).GetMethod("NewText", new[] { typeof(Rectangle), typeof(Color), typeof(string), typeof(bool), typeof(bool) }),
             new Func<Func<Rectangle, Color, string, bool, bool, int>, Rectangle, Color, string, bool, bool, int>((_, _, _, _, _, _) => Main.maxCombatText));
+        _savePlayerHook = new Hook(
+            typeof(Player).GetMethod("SavePlayer", Any),
+            new Action<Action<Terraria.IO.PlayerFileData, bool>, Terraria.IO.PlayerFileData, bool>((_, _, _) => { }));
         Main.SceneMetrics ??= new SceneMetrics();
         Main.rand ??= new Terraria.Utilities.UnifiedRandom(42);
         Framing.Initialize();
+        if (typeof(Terraria.ObjectData.TileObjectData).GetField("_data", Any).GetValue(null) == null)
+            Terraria.ObjectData.TileObjectData.Initialize();
         foreach (string loader in new[] { "ItemLoader", "TileLoader", "WallLoader", "PlayerLoader", "CombinedHooks" })
         {
             Type t = typeof(Main).Assembly.GetType("Terraria.ModLoader." + loader);
@@ -494,5 +499,148 @@ public static class ToolChecks
         bool hasTopLeft = slopeVerts.Any(v => MathF.Abs(v.Position.X - 174f) < 0.01f && MathF.Abs(v.Position.Y - yTop) < 0.01f);
         Checks.Assert(slopeVerts.Count > 0 && hasTopLeft && !hasTopRight,
             $"SlopeDownLeft mesh wrong (count={slopeVerts.Count}, topLeft={hasTopLeft}, topRight={hasTopRight})");
+    }
+
+    // Item 3: Actuated blocks are non-solid in 3D for player, mobs and projectiles,
+    // remain visible/targetable, and are drawn dimmed (~40% brightness).
+    public static void ActuatedBlocks()
+    {
+        Player p = SetupArena();
+        int hz = World3D.HomeZ;
+        int offZ = hz + 20;
+
+        // 1. Actuated wall on HomeZ: non-solid, still visible (TryGetTileType == true)
+        for (int y = FloorY - 3; y <= FloorY - 1; y++)
+        {
+            Checks.Assert(World3D.PlaceBlock(160, y, hz, TileID.Stone), "place wall on HomeZ");
+            Tile t = Main.tile[160, y];
+            t.IsActuated = true;
+        }
+        Checks.Assert(!World3D.IsSolid(160, FloorY - 1, hz), "actuated stone on HomeZ is still solid");
+        Checks.Assert(World3D.TryGetTileType(160, FloorY - 1, hz, out ushort actType) && actType == TileID.Stone,
+            "actuated stone disappeared from TryGetTileType");
+
+        // Actuated platform on HomeZ is non-solid too
+        SyntheticWorld.Set(162, FloorY - 2, TileID.Platforms);
+        Tile plat = Main.tile[162, FloorY - 2];
+        plat.IsActuated = true;
+        World3D.Reset();
+        // Re-place our HomeZ wall after Reset
+        for (int y = FloorY - 3; y <= FloorY - 1; y++)
+        {
+            SyntheticWorld.Set(160, y, TileID.Stone);
+            Tile t = Main.tile[160, y];
+            t.IsActuated = true;
+        }
+        World3D.Reset();
+        Checks.Assert(!World3D.IsPlatform(162, FloorY - 2, hz), "actuated platform on HomeZ is still a platform");
+
+        // 2. Player3D passes right through actuated HomeZ wall
+        var body = new Player3D { Position = new Vector3(157.5f, -FloorY, hz + 0.5f) };
+        for (int t = 0; t < 120; t++)
+            body.UpdateDiorama(1f / 60f, 1f, 0f, false, false, false, p);
+        Checks.Assert(body.Position.X > 161.5f, $"Player3D blocked by actuated wall: x={body.Position.X:F2}");
+
+        // 3. Mob (Enemy3D) passes right through actuated HomeZ wall
+        RangedChecks.Setup();
+        Main.dayTime = false;
+        // Build actuated wall across HomeZ +/- 1 with solid flanking walls at HomeZ +/- 2 so the zombie must pass through it
+        for (int y = FloorY - 5; y <= FloorY - 1; y++)
+        {
+            SyntheticWorld.Set(160, y, TileID.Stone);
+            Tile t = Main.tile[160, y];
+            t.IsActuated = true;
+        }
+        World3D.Reset();
+        for (int y = FloorY - 5; y <= FloorY - 1; y++)
+        {
+            World3D.SetActuated(160, y, hz - 1, true);
+            World3D.SetActuated(160, y, hz + 1, true);
+            World3D.PlaceBlock(160, y, hz - 2, TileID.Stone);
+            World3D.PlaceBlock(160, y, hz + 2, TileID.Stone);
+        }
+        RangedChecks.Stand(164, hz + 0.5f);
+        NPC zombie = RangedChecks.Spawn(NPCID.Zombie, 158, hz + 0.5f);
+        PropertyInfo active3D = typeof(TerrariumSystem).GetProperty("Active3D", Any);
+        active3D.SetValue(null, true);
+        try
+        {
+            for (int t = 0; t < 240 && Enemy3D.GetWorldCenter(zombie).X <= 161.5f; t++)
+            {
+                zombie.life = zombie.lifeMax;
+                Main.player[0].statLife = 500;
+                RangedChecks.Tick();
+            }
+            float zomX = Enemy3D.GetWorldCenter(zombie).X;
+            zombie.active = false;
+            Checks.Assert(zomX > 161f, $"Enemy3D blocked by actuated wall: x={zomX:F2}");
+
+            // 4. Projectiles pass through actuated wall both on HomeZ and off HomeZ
+            ProjectileChecks.Setup();
+            active3D.SetValue(null, true);
+            for (int y = FloorY - 3; y <= FloorY - 1; y++)
+            {
+                SyntheticWorld.Set(160, y, TileID.Stone);
+                Tile t = Main.tile[160, y];
+                t.IsActuated = true;
+            }
+            World3D.Reset();
+            // Clear corridor off HomeZ so only our placed actuated wall stands at x=160, z=offZ
+            for (int x = 155; x <= 165; x++)
+                for (int y = FloorY - 4; y <= FloorY - 1; y++)
+                    World3D.MineBlock(x, y, offZ);
+            MethodInfo setActuated = typeof(World3D).GetMethod("SetActuated", Any);
+            Checks.Assert(setActuated != null, "World3D.SetActuated missing");
+            for (int y = FloorY - 3; y <= FloorY - 1; y++)
+            {
+                Checks.Assert(World3D.PlaceBlock(160, y, offZ, TileID.Stone), "place off-HomeZ wall");
+                setActuated.Invoke(null, new object[] { 160, y, offZ, true });
+                Checks.Assert(!World3D.IsSolid(160, y, offZ), "off-HomeZ actuated stone is still solid");
+            }
+            // Fire projectile on HomeZ and off HomeZ through x=160
+            foreach (float projZ in new[] { hz + 0.5f, offZ + 0.5f })
+            {
+                TerrariumSystem.Player.Position = new Vector3(157.5f, -FloorY, projZ);
+                TerrariumSystem.Player.SyncToTerraria(Main.player[0]);
+                int idx = Projectile.NewProjectile(new Terraria.DataStructures.EntitySource_Parent(Main.player[0]),
+                    157.5f * 16f, (FloorY - 2) * 16f + 8f, 8f, 0f, ProjectileID.WoodenArrowFriendly, 10, 0f, 0);
+                Projectile pr = Main.projectile[idx];
+                pr.aiStyle = 0; // straight flight
+                for (int t = 0; t < 20 && pr.active; t++)
+                    pr.Update(idx);
+                Checks.Assert(pr.active && pr.Center.X / 16f > 162f,
+                    $"projectile at z={projZ} blocked by actuated wall (active={pr.active}, x={pr.Center.X / 16f:F2})");
+                pr.active = false;
+            }
+        }
+        finally
+        {
+            active3D.SetValue(null, false);
+        }
+
+        // 5. Visual dimming in 3D chunk mesh (normal vs actuated stone on HomeZ)
+        SetupArena();
+        Checks.Assert(World3D.PlaceBlock(170, FloorY - 1, hz, TileID.Stone), "place normal stone");
+        Checks.Assert(World3D.PlaceBlock(174, FloorY - 1, hz, TileID.Stone), "place actuated stone");
+        Tile dimT = Main.tile[174, FloorY - 1];
+        dimT.IsActuated = true;
+        var renderer = (Renderer3D)typeof(RendererChecks).GetMethod("NewRenderer", Any).Invoke(null, null);
+        typeof(RendererChecks).GetMethod("Settle", Any).Invoke(null, new object[] { renderer,
+            typeof(RendererChecks).GetMethod("View", Any).Invoke(null, new object[] { 172, FloorY - 2, false }) });
+        float yBot = -FloorY, yTop = -(FloorY - 1);
+        float AvgBrightness(int tx)
+        {
+            var chunk = renderer.Chunks.Single(c => c.Core.Contains(tx, FloorY - 1));
+            var verts = chunk.CpuVertices.Where(v =>
+                v.Position.X >= tx - 0.01f && v.Position.X <= tx + 1.01f
+                && v.Position.Y >= yBot + 0.01f && v.Position.Y <= yTop + 0.01f
+                && v.Position.Z >= hz - 0.01f && v.Position.Z <= hz + 1.01f).ToList();
+            Checks.Assert(verts.Count > 0, $"no mesh vertices at ({tx}, {FloorY - 1}, {hz})");
+            return verts.Average(v => (v.Color.R + v.Color.G + v.Color.B) / 3f);
+        }
+        float normalBright = AvgBrightness(170);
+        float actuatedBright = AvgBrightness(174);
+        Checks.Assert(actuatedBright < normalBright * 0.55f && actuatedBright > normalBright * 0.20f,
+            $"actuated block not dimmed to ~40%: normal={normalBright:F1}, actuated={actuatedBright:F1}");
     }
 }

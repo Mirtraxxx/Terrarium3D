@@ -178,7 +178,8 @@ namespace Terrarium3D
             public readonly Color[] TileLight = new Color[GridWidth * GridHeight];
             public readonly int[] HomeCell = new int[GridWidth * GridHeight]; // vanilla tile type + 1
             public readonly short[] HomeFrameY = new short[GridWidth * GridHeight];
-            public readonly byte[] HomeShape = new byte[GridWidth * GridHeight]; // 0 solid, 1..4 SlopeType, 5 half-block
+            public readonly byte[] HomeShape = new byte[GridWidth * GridHeight]; // bits 0..2: shape (0..5), bit 7: actuated
+            public readonly HashSet<long> ActuatedOffHome = new();
             public Color Daylight;
             public GrassStyle GrassLook;
             // Painted grass of a core column: its paint, top swatch and painted sheet.
@@ -220,6 +221,7 @@ namespace Terrarium3D
                 _buckets.Clear();
                 Parts.Clear();
                 PlacedLights.Clear();
+                ActuatedOffHome.Clear();
                 Ranges.Clear();
                 VertexCount = 0;
                 Owner = null;
@@ -1525,8 +1527,8 @@ namespace Terrarium3D
             uint mark = (t.HasTile ? t.TileType + 1u : 0u) | (uint)(t.WallType & 0x7FFF) << 16 | (t.LiquidAmount > 0 ? 1u << 31 : 0u);
             if (!t.HasTile)
                 return mark;
-            uint meta = t.TileColor | (uint)t.Slope << 8 | (t.IsHalfBlock ? 1u << 11 : 0u);
-            return mark ^ meta * 0x9E3779B1u; // painting and sloping change the mesh too
+            uint meta = t.TileColor | (uint)t.Slope << 8 | (t.IsHalfBlock ? 1u << 11 : 0u) | (t.IsActuated ? 1u << 12 : 0u);
+            return mark ^ meta * 0x9E3779B1u; // painting, sloping and actuation change the mesh too
         }
 
         private static bool FindUnreportedEdit(Chunk chunk, out World3D.EditRegion region)
@@ -1865,11 +1867,16 @@ namespace Terrarium3D
                     if ((uint)tx < Main.maxTilesX && (uint)ty < Main.maxTilesY)
                     {
                         Tile ptile = Main.tile[tx, ty];
-                        mesh.HomeShape[pt] = !ptile.HasTile ? (byte)0 : ptile.IsHalfBlock ? (byte)5 : (byte)ptile.Slope;
+                        mesh.HomeShape[pt] = !ptile.HasTile ? (byte)0
+                            : (byte)((ptile.IsHalfBlock ? 5 : (int)ptile.Slope) | (ptile.IsActuated ? 0x80 : 0));
                     }
                     else
                         mesh.HomeShape[pt] = 0;
                 }
+            if (World3D.HasActuatedOffHome)
+                World3D.CopyActuatedOffHome(chunk.Core.Left, chunk.Core.Top, chunk.Core.Right - 1, chunk.Core.Bottom - 1, mesh.ActuatedOffHome);
+            else
+                mesh.ActuatedOffHome.Clear();
 
             for (int ty = chunk.Core.Top; ty < chunk.Core.Bottom; ty++)
                 for (int tx = chunk.Core.Left; tx < chunk.Core.Right; tx++)
@@ -2174,7 +2181,7 @@ namespace Terrarium3D
             {
                 for (int z = 0, from = tile * depth, to = tile * stepX + 1; z < depth; z++)
                     occ[to + z] = cells[grid[from + z]].Occ;
-                if (homeZ < depth && mesh.HomeShape[tile] != 0)
+                if (homeZ < depth && (mesh.HomeShape[tile] & 0x7F) != 0)
                     occ[tile * stepX + 1 + homeZ] = 0;
             }
 
@@ -2216,6 +2223,11 @@ namespace Terrarium3D
                         ushort type = (ushort)(cell - 1);
                         if (mesh.Trees != null)
                             lit = TreeVoxel(mesh, lit, type, tx, ty, z, occ, i, stepX, stepY);
+                        byte homeMeta = z == homeZ && mesh.HomeCell[tile] == cell ? mesh.HomeShape[tile] : (byte)0;
+                        bool actuated = (homeMeta & 0x80) != 0
+                            || (z != homeZ && mesh.ActuatedOffHome.Count != 0 && mesh.ActuatedOffHome.Contains(World3D.VoxelKey(tx, ty, z)));
+                        if (actuated)
+                            lit = new Color((byte)(lit.R * 0.4f), (byte)(lit.G * 0.4f), (byte)(lit.B * 0.4f), lit.A);
                         if ((flags & CellFlags.Spikes) != 0)
                         {
                             EmitSpikes(mesh.Bucket(Layer.Models), tx, ty, z, type == TileID.WoodenSpikes, lit,
@@ -2242,7 +2254,7 @@ namespace Terrarium3D
                         }
                         // Sealed rock is solid out to the glass. Nothing inside can see
                         // its outermost faces, and they would block the diorama camera.
-                        byte shape = z == homeZ && mesh.HomeCell[tile] == cell ? mesh.HomeShape[tile] : (byte)0;
+                        byte shape = (byte)(homeMeta & 0x7F);
                         if (shape != 0)
                             EmitShapedVoxelFaces(bucket, tx, ty, z, shape, info, lit,
                                 isSealed && z == 0, isSealed && z == depth - 1);

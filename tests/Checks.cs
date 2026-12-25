@@ -133,6 +133,7 @@ public static class Checks
         ("grapple", GrappleChecks.Run),
         ("tool-pickaxe", ToolChecks.Pickaxe),
         ("tool-axe-hammer", ToolChecks.AxeAndHammer),
+        ("tool-actuated", ToolChecks.ActuatedBlocks),
     };
 
     // Opening a door must only clear the doorway: the walls beside it in depth

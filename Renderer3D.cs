@@ -2038,6 +2038,12 @@ namespace Terrarium3D
                     layout = Terraria.ObjectData.TileObjectData.GetTileData(propType, station.Style);
                     frame = StyleFrame(layout, station.Style);
                 }
+                else if (placedChest != null && placedChest.Type == propType)
+                {
+                    size = new(placedChest.Width, placedChest.Height);
+                    layout = Terraria.ObjectData.TileObjectData.GetTileData(propType, placedChest.Style);
+                    frame = StyleFrame(layout, placedChest.Style);
+                }
                 for (int row = 0, frameY = frame.Y; row < size.Y; frameY += RowHeight(layout, row), row++)
                     for (int column = 0; column < size.X; column++)
                     {

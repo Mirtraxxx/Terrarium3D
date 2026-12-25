@@ -53,9 +53,14 @@ public static class Chest3D
     private static (int, int, int) _mining;
     private static int _swings;
 
+    public static bool IsDresserTile(int type)
+        => type == TileID.Dressers
+            || (type >= 0 && type < TileID.Sets.BasicDresser.Length && TileID.Sets.BasicDresser[type]);
+
     public static bool IsChestTile(int type)
         => type is TileID.Containers or TileID.Containers2
-            || (type >= 0 && type < TileID.Sets.BasicChest.Length && TileID.Sets.BasicChest[type]);
+            || (type >= 0 && type < TileID.Sets.BasicChest.Length && TileID.Sets.BasicChest[type])
+            || IsDresserTile(type);
 
     public static void Reset()
     {
@@ -86,6 +91,14 @@ public static class Chest3D
                 player.chest = -1;
             Unbind();
         }
+    }
+
+    public static void DetachIfReplaced(Player player)
+    {
+        if (_openSlot >= 0 && (player == null || player.chest != _openSlot))
+            Unbind();
+        if (_openBank is { } b && (player == null || player.chest != b.Bank))
+            _openBank = null;
     }
 
     public static void TrackOpenBank(int tx, int ty, int z, int width, int height, ushort type, int bank)
@@ -153,7 +166,7 @@ public static class Chest3D
             return false;
 
         TileObjectData data = TryGetTileData(type, style);
-        int width = data?.Width ?? 2;
+        int width = data?.Width ?? (IsDresserTile(type) ? 3 : 2);
         int height = data?.Height ?? 2;
         int baseLeft = tx - (data?.Origin.X ?? 0);
         int top = ty - (data?.Origin.Y ?? 1);
@@ -217,10 +230,40 @@ public static class Chest3D
         return true;
     }
 
-    public static bool TryFindClosestInCone(Vector3 eye, Vector3 dirNorm, float maxDist,
-        out StoredChest best, out float bestDist)
+    public static bool TryRayHit(Vector3 eye, Vector3 dirNorm, float maxDist,
+        out StoredChest best, out int hitTy, out float bestT)
     {
         best = null;
+        hitTy = 0;
+        bestT = maxDist;
+        if (Placed.Count == 0)
+            return false;
+        foreach (StoredChest c in Placed.Values)
+        {
+            if (!IsAlive(c))
+                continue;
+            Vector3 min = new(c.Tx, -(c.Ty + c.Height), c.Z);
+            Vector3 max = new(c.Tx + c.Width, -c.Ty, c.Z + 1f);
+            if (!Interact3D.RayIntersectsBox(eye, dirNorm, min, max, out float tEnter) || tEnter > bestT)
+                continue;
+            float hitY = eye.Y + dirNorm.Y * tEnter;
+            int row = Math.Clamp((int)MathF.Floor(-hitY), c.Ty, c.Ty + c.Height - 1);
+            best = c;
+            hitTy = row;
+            bestT = tEnter;
+        }
+        return best != null;
+    }
+
+    public static bool TryFindClosestInCone(Vector3 eye, Vector3 dirNorm, float maxDist,
+        out StoredChest best, out float bestDist)
+        => TryFindClosestInCone(eye, dirNorm, maxDist, out best, out _, out bestDist);
+
+    public static bool TryFindClosestInCone(Vector3 eye, Vector3 dirNorm, float maxDist,
+        out StoredChest best, out int hitTy, out float bestDist)
+    {
+        best = null;
+        hitTy = 0;
         bestDist = maxDist;
         if (Placed.Count == 0)
             return false;
@@ -244,10 +287,32 @@ public static class Chest3D
                     if (Vector3.Dot(to / dist, dirNorm) <= 0.85f)
                         continue;
                     best = c;
+                    hitTy = c.Ty + dy;
                     bestDist = dist;
                 }
         }
         return best != null;
+    }
+
+    public static bool Interact(Player player, StoredChest target, int hitTy)
+    {
+        if (player == null || target == null || !IsAlive(target))
+            return false;
+        if (IsDresserTile(target.Type) && hitTy > target.Ty)
+        {
+            Main.playerInventory = false;
+            BeforeOpenVanilla(player);
+            player.chest = -1;
+            try { Recipe.FindRecipes(); } catch { }
+            player.SetTalkNPC(-1);
+            Main.npcChatCornerItem = 0;
+            Main.npcChatText = "";
+            Main.interactedDresserTopLeftX = target.Tx;
+            Main.interactedDresserTopLeftY = target.Ty;
+            Main.OpenClothesWindow();
+            return true;
+        }
+        return OpenOrToggle(player, target);
     }
 
     public static bool OpenOrToggle(Player player, StoredChest target)

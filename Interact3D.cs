@@ -32,6 +32,95 @@ public static class Interact3D
 
     public static bool IsRightClickProp(int type) => IsPortableBank(type) || IsBuffStation(type);
 
+    public static bool RayIntersectsBox(Vector3 eye, Vector3 dir, Vector3 min, Vector3 max, out float tEnter)
+    {
+        float tMin = 0f;
+        float tMax = float.PositiveInfinity;
+        if (!Slab(eye.X, dir.X, min.X, max.X, ref tMin, ref tMax)
+            || !Slab(eye.Y, dir.Y, min.Y, max.Y, ref tMin, ref tMax)
+            || !Slab(eye.Z, dir.Z, min.Z, max.Z, ref tMin, ref tMax))
+        {
+            tEnter = 0f;
+            return false;
+        }
+        tEnter = tMin;
+        return true;
+
+        static bool Slab(float o, float d, float lo, float hi, ref float t0, ref float t1)
+        {
+            if (MathF.Abs(d) < 1e-6f)
+                return o >= lo && o <= hi;
+            float inv = 1f / d;
+            float a = (lo - o) * inv;
+            float b = (hi - o) * inv;
+            if (a > b) (a, b) = (b, a);
+            if (a > t0) t0 = a;
+            if (b < t1) t1 = b;
+            return t0 <= t1;
+        }
+    }
+
+    public static bool TryRayHitOffHome(Vector3 eye, Vector3 dirNorm, float maxDist,
+        out Target best, out float bestT)
+    {
+        best = default;
+        bestT = maxDist;
+        bool found = false;
+
+        foreach (Crafting3D.Station s in Crafting3D.GetPlacedOffHome())
+        {
+            if (!IsRightClickProp(s.Type))
+                continue;
+            Vector3 min = new(s.Tx, -(s.Ty + s.Height), s.Z);
+            Vector3 max = new(s.Tx + s.Width, -s.Ty, s.Z + 1f);
+            if (!RayIntersectsBox(eye, dirNorm, min, max, out float tEnter) || tEnter > bestT)
+                continue;
+            found = true;
+            bestT = tEnter;
+            best = new Target(s.Tx, s.Ty, s.Z, (ushort)s.Type, s.Width, s.Height);
+        }
+
+        int bx = (int)MathF.Floor(eye.X), by = (int)MathF.Floor(-eye.Y), bz = (int)MathF.Floor(eye.Z);
+        int range = (int)MathF.Ceiling(maxDist);
+        for (int tx = Math.Max(0, bx - range); tx <= Math.Min(Main.maxTilesX - 1, bx + range); tx++)
+            for (int ty = Math.Max(0, by - range); ty <= Math.Min(Main.maxTilesY - 1, by + range); ty++)
+                for (int oz = Math.Max(0, bz - range); oz <= Math.Min(World3D.Depth - 1, bz + range); oz++)
+                {
+                    if (oz == World3D.Home(tx, ty) || !World3D.TryGetOverride(tx, ty, oz, out ushort type)
+                        || !IsRightClickProp(type) || Crafting3D.TryGetPlaced(tx, ty, oz, out _))
+                        continue;
+                    Vector3 min = new(tx, -(ty + 1), oz);
+                    Vector3 max = new(tx + 1, -ty, oz + 1);
+                    if (!RayIntersectsBox(eye, dirNorm, min, max, out float tEnter) || tEnter > bestT)
+                        continue;
+                    found = true;
+                    bestT = tEnter;
+                    best = new Target(tx, ty, oz, type, 1, 1);
+                }
+
+        return found;
+    }
+
+    public static bool TryInteractReturnPortal(Player local, Vector3 eye, Vector3 dirNorm, float maxDist)
+    {
+        if (local == null || !local.PotionOfReturnHomePosition.HasValue || !local.PotionOfReturnOriginalUsePosition.HasValue)
+            return false;
+        Vector2 home = local.PotionOfReturnHomePosition.Value;
+        Vector3 center = new(home.X / 16f, -(home.Y - 21f) / 16f, Teleport3D.GetReturnHomeZ(home));
+        Vector3 half = new(0.85f, 1.35f, 0.85f);
+        bool hit = RayIntersectsBox(eye, dirNorm, center - half, center + half, out float tEnter) && tEnter <= maxDist;
+        if (!hit)
+        {
+            Vector3 to = center - eye;
+            float dist = to.Length();
+            hit = dist > 0.001f && dist <= maxDist && Vector3.Dot(to / dist, dirNorm) > 0.88f;
+        }
+        if (!hit)
+            return false;
+        local.DoPotionOfReturnReturnToOriginalUsePosition();
+        return true;
+    }
+
     public static bool TryFindClosestOffHome(Vector3 eye, Vector3 dirNorm, float maxDist,
         out Target best, out float bestDist)
     {
@@ -89,19 +178,20 @@ public static class Interact3D
         return found;
     }
 
-    public static bool UseHome(Player player, int tx, int ty)
+    public static bool UseHome(Player player, int tx, int ty) => TryUseHome(player, tx, ty);
+
+    public static bool TryUseHome(Player player, int tx, int ty)
     {
         if (player == null || !World3D.InBounds(tx, ty, 0))
             return false;
         Tile t = Main.tile[tx, ty];
-        if (!t.HasTile || !IsRightClickProp(t.TileType))
+        if (!t.HasTile || t.TileType == TileID.MinecartTrack)
             return false;
 
-        if (IsPortableBank(t.TileType))
-            Chest3D.BeforeOpenVanilla(player);
-
-        InvokeVanilla(player, tx, ty);
-        return true;
+        bool happened = false;
+        World3D.EditTiles(tx, ty, () => happened = InvokeVanilla(player, tx, ty));
+        Chest3D.DetachIfReplaced(player);
+        return happened;
     }
 
     public static bool UseOffHome(Player player, Target target)
@@ -293,20 +383,24 @@ public static class Interact3D
         }
     }
 
-    private static void InvokeVanilla(Player player, int tx, int ty)
+    private static bool InvokeVanilla(Player player, int tx, int ty)
     {
         bool prevAttempt = player.tileInteractAttempted;
         bool prevRelease = player.releaseUseTile;
+        bool prevHappened = player.tileInteractionHappened;
         try
         {
             player.tileInteractAttempted = true;
             player.releaseUseTile = true;
+            player.tileInteractionHappened = false;
             VanillaTileUse(player, tx, ty);
+            return player.tileInteractionHappened;
         }
         finally
         {
             player.tileInteractAttempted = prevAttempt;
             player.releaseUseTile = prevRelease;
+            player.tileInteractionHappened = prevHappened || player.tileInteractionHappened;
         }
     }
 }

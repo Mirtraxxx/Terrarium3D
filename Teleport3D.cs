@@ -14,6 +14,11 @@ public sealed class Teleport3D : ModSystem
 {
     private static bool _hooksInstalled;
     private static Vector3? _rodTarget;
+    private static float? _returnOriginZ;
+    private static float? _returnHomeZ;
+
+    public static float GetReturnHomeZ(Vector2 homeBottom)
+        => _returnHomeZ ?? World3D.HomeZAt(homeBottom);
 
     public override void Load()
     {
@@ -25,6 +30,18 @@ public sealed class Teleport3D : ModSystem
         {
             orig(self, context);
             Arrive(self);
+        };
+        On_Player.DoPotionOfReturnTeleportationAndSetTheComebackPoint += (orig, self) =>
+        {
+            bool capture = TerrariumSystem.Active3D && !Main.gameMenu
+                && self.whoAmI == Main.myPlayer && !self.dead;
+            float originZ = TerrariumSystem.Player.Position.Z;
+            orig(self);
+            if (capture && self.PotionOfReturnHomePosition.HasValue)
+            {
+                _returnOriginZ = originZ;
+                _returnHomeZ = TerrariumSystem.Player.Position.Z;
+            }
         };
         On_Player.Teleport += (orig, self, to, style, extra) =>
         {
@@ -38,6 +55,20 @@ public sealed class Teleport3D : ModSystem
                     TerrariumSystem.Player.SyncToTerraria(self);
                     Minecart3D.Reset();
                 }
+                return;
+            }
+            if (style == TeleportationStyleID.PotionOfReturn)
+            {
+                Arrive(self);
+                if (_returnOriginZ is { } oz && TerrariumSystem.Active3D && !Main.gameMenu
+                    && self.whoAmI == Main.myPlayer && !self.dead)
+                {
+                    Vector3 p = TerrariumSystem.Player.Position;
+                    TerrariumSystem.Player.TeleportTo(new Vector3(p.X, p.Y, oz));
+                    TerrariumSystem.Player.SyncToTerraria(self);
+                }
+                _returnOriginZ = null;
+                _returnHomeZ = null;
                 return;
             }
             Arrive(self);
@@ -55,6 +86,8 @@ public sealed class Teleport3D : ModSystem
     {
         _hooksInstalled = false;
         _rodTarget = null;
+        _returnOriginZ = null;
+        _returnHomeZ = null;
     }
 
     private static void UseTeleportRod3D(On_Player.orig_ItemCheck_UseTeleportRod orig, Player self, Item sItem)

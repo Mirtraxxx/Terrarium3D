@@ -922,33 +922,7 @@ namespace Terrarium3D
             else if (mouse.RightButton == ButtonState.Pressed && _placeCooldown <= 0f && CurrentTarget.HasValue)
             {
                 Raycast3D.HitResult h = CurrentTarget.Value;
-                ushort tileType = 0;
-                bool interactive = World3D.TryGetTileType(h.Tx, h.Ty, h.Z, out tileType)
-                    && (Door3D.IsDoorTile(tileType)
-                        || (h.Z == World3D.HomeOf(h.Tx, h.Ty) && (tileType == TileID.Containers || tileType == TileID.Containers2)));
-
-                if (interactive)
-                {
-                    if (h.Z != World3D.HomeOf(h.Tx, h.Ty) && Door3D.IsDoorTile(tileType))
-                        Door3D.Toggle(h.Tx, h.Ty, h.Z, dir.X >= 0f ? 1 : -1);
-                    else if (tileType == TileID.ClosedDoor)
-                        World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.OpenDoor(h.Tx, h.Ty, 1));
-                    else if (tileType == TileID.OpenDoor)
-                        World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.CloseDoor(h.Tx, h.Ty));
-                    else if (tileType is TileID.TallGateClosed or TileID.TallGateOpen)
-                        World3D.EditTiles(h.Tx, h.Ty, () => WorldGen.ShiftTallGate(h.Tx, h.Ty, tileType == TileID.TallGateOpen));
-                    else
-                    {
-                        int chestIndex = Chest.FindChest(h.Tx, h.Ty);
-                        if (chestIndex >= 0)
-                        {
-                            Chest3D.BeforeOpenVanilla(local);
-                            local.OpenChest(h.Tx, h.Ty, chestIndex);
-                        }
-                    }
-                    _placeCooldown = 0.25f;
-                }
-                else if (local.HeldItem != null && local.HeldItem.createTile >= TileID.Dirt
+                if (local.HeldItem != null && local.HeldItem.createTile >= TileID.Dirt
                     && Player.CanPlaceAt(h.PlaceTx, h.PlaceTy, h.PlaceZ))
                 {
                     if (Placing3D.Place(local, local.HeldItem, h.PlaceTx, h.PlaceTy, h.PlaceZ))
@@ -1425,50 +1399,119 @@ namespace Terrarium3D
         internal bool TryInteractNearbyNpc(Player local, Vector3 eye, Vector3 dir)
             => Interact3D.TryInteractNpc(local, eye, dir);
 
-        // Chests/doors hugging a room wall sit at World3D.GetPropZ, not on
-        // the solid HomeZ raycast, so cone-scan their real 3D positions.
+        // Right-click tile and return-portal interaction in 3D: exact ray-voxel hits
+        // routed through vanilla's TileInteractionsUse (so locked chests, temple doors,
+        // dressers, beds, altars, switches, signs, and modded tiles all follow vanilla),
+        // with a forgiving cone fallback for off-Home and Home chests/doors/props.
         private bool TryInteractNearbyChestOrDoor(Player local, Vector3 eye, Vector3 dir)
         {
-            if (dir.LengthSquared() < 1e-6f)
+            if (local == null || dir.LengthSquared() < 1e-6f)
                 return false;
             Vector3 dirNorm = Vector3.Normalize(dir);
+            const float maxReach = 6.5f;
+            float solidDist = Raycast3D.Cast(eye, dirNorm, maxReach, out Raycast3D.HitResult solidHit)
+                ? solidHit.Distance
+                : maxReach;
+            float rayLimit = MathF.Min(maxReach, solidDist + 0.05f);
+
+            if (Interact3D.TryInteractReturnPortal(local, eye, dirNorm, rayLimit))
+                return true;
+
+            // Pass 1: exact ray-box hits across off-Home objects and all non-air Home tiles.
+            bool rayDoor = Door3D.TryRayHit(eye, dirNorm, rayLimit, out Door3D.DoorRecord hitDoor, out float doorT);
+            bool rayChest = Chest3D.TryRayHit(eye, dirNorm, rayLimit, out Chest3D.StoredChest hitChest, out int hitChestTy, out float chestT);
+            bool rayProp = Interact3D.TryRayHitOffHome(eye, dirNorm, rayLimit, out Interact3D.Target hitProp, out float propT);
+            float offHomeT = rayLimit + 1f;
+            int offKind = 0; // 1=door, 2=chest, 3=prop
+            if (rayDoor && doorT < offHomeT) { offHomeT = doorT; offKind = 1; }
+            if (rayChest && chestT < offHomeT) { offHomeT = chestT; offKind = 2; }
+            if (rayProp && propT < offHomeT) { offHomeT = propT; offKind = 3; }
+
+            Span<int> homeXs = stackalloc int[16];
+            Span<int> homeYs = stackalloc int[16];
+            Span<float> homeTs = stackalloc float[16];
+            int homeCount = 0;
+
             int baseTx = (int)MathF.Floor(eye.X);
             int baseTy = (int)MathF.Floor(-eye.Y);
-            float bestDist = 6.5f;
-            int bestTx = 0;
-            int bestTy = 0;
-            ushort bestType = 0;
-            bool found = false;
-            for (int tx = baseTx - 7; tx <= baseTx + 7; tx++)
+            for (int tx = Math.Max(0, baseTx - 7); tx <= Math.Min(Main.maxTilesX - 1, baseTx + 7); tx++)
             {
-                if (tx < 0 || tx >= Main.maxTilesX)
-                    continue;
-                for (int ty = baseTy - 7; ty <= baseTy + 7; ty++)
+                for (int ty = Math.Max(0, baseTy - 7); ty <= Math.Min(Main.maxTilesY - 1, baseTy + 7); ty++)
                 {
-                    if (ty < 0 || ty >= Main.maxTilesY)
-                        continue;
                     Tile t = Main.tile[tx, ty];
-                    if (!t.HasTile || (t.TileType is not (TileID.Containers or TileID.Containers2
-                        or TileID.ClosedDoor or TileID.OpenDoor) && !Interact3D.IsRightClickProp(t.TileType)))
+                    if (!t.HasTile || t.TileType == TileID.MinecartTrack)
+                        continue;
+                    float pz = World3D.GetPropZ(tx, ty, t.TileType);
+                    if (MathF.Abs(pz - eye.Z) > rayLimit + 1f)
+                        continue;
+                    Vector3 min = new(tx, -(ty + 1), pz - 0.5f);
+                    Vector3 max = new(tx + 1, -ty, pz + 0.5f);
+                    if (!Interact3D.RayIntersectsBox(eye, dirNorm, min, max, out float tEnter) || tEnter > rayLimit)
+                        continue;
+
+                    // Insert sorted by ascending tEnter.
+                    int pos = homeCount < homeTs.Length ? homeCount++ : homeTs.Length - 1;
+                    if (pos == homeTs.Length - 1 && tEnter >= homeTs[pos])
+                        continue;
+                    while (pos > 0 && tEnter < homeTs[pos - 1])
+                    {
+                        homeXs[pos] = homeXs[pos - 1];
+                        homeYs[pos] = homeYs[pos - 1];
+                        homeTs[pos] = homeTs[pos - 1];
+                        pos--;
+                    }
+                    homeXs[pos] = tx;
+                    homeYs[pos] = ty;
+                    homeTs[pos] = tEnter;
+                }
+            }
+
+            int idx = 0;
+            while (idx < homeCount && homeTs[idx] < offHomeT)
+            {
+                if (Interact3D.TryUseHome(local, homeXs[idx], homeYs[idx]))
+                    return true;
+                idx++;
+            }
+            if (offKind == 1)
+                return Door3D.Toggle(hitDoor.Tx, hitDoor.TopY, hitDoor.Z, dirNorm.X >= 0f ? 1 : -1);
+            if (offKind == 2)
+                return Chest3D.Interact(local, hitChest, hitChestTy);
+            if (offKind == 3)
+                return Interact3D.UseOffHome(local, hitProp);
+            while (idx < homeCount)
+            {
+                if (Interact3D.TryUseHome(local, homeXs[idx], homeYs[idx]))
+                    return true;
+                idx++;
+            }
+
+            // Pass 2: forgiving cone fallback for off-Home and Home chests/dressers/doors/props.
+            float bestDist = maxReach;
+            int bestTx = 0, bestTy = 0;
+            bool found = false;
+            for (int tx = Math.Max(0, baseTx - 7); tx <= Math.Min(Main.maxTilesX - 1, baseTx + 7); tx++)
+            {
+                for (int ty = Math.Max(0, baseTy - 7); ty <= Math.Min(Main.maxTilesY - 1, baseTy + 7); ty++)
+                {
+                    Tile t = Main.tile[tx, ty];
+                    if (!t.HasTile || !(Chest3D.IsChestTile(t.TileType) || Door3D.IsDoorTile(t.TileType)
+                        || Interact3D.IsRightClickProp(t.TileType)))
                         continue;
                     Vector3 pos = new(tx + 0.5f, -(ty + 0.5f), World3D.GetPropZ(tx, ty, t.TileType));
                     Vector3 to = pos - eye;
                     float dist = to.Length();
-                    if (dist > 6.5f || dist < 0.001f)
+                    if (dist > bestDist || dist < 0.001f)
                         continue;
                     if (Vector3.Dot(to / dist, dirNorm) <= 0.85f)
                         continue;
-                    if (!found || dist < bestDist)
-                    {
-                        found = true;
-                        bestDist = dist;
-                        bestTx = tx;
-                        bestTy = ty;
-                        bestType = t.TileType;
-                    }
+                    found = true;
+                    bestDist = dist;
+                    bestTx = tx;
+                    bestTy = ty;
                 }
             }
-            bool has3DChest = Chest3D.TryFindClosestInCone(eye, dirNorm, bestDist, out Chest3D.StoredChest best3D, out float dist3D);
+            bool has3DChest = Chest3D.TryFindClosestInCone(eye, dirNorm, bestDist, out Chest3D.StoredChest best3D, out int best3DTy, out float dist3D);
             float limitProp = has3DChest ? dist3D : bestDist;
             bool has3DProp = Interact3D.TryFindClosestOffHome(eye, dirNorm, limitProp,
                 out Interact3D.Target prop3D, out float distProp);
@@ -1482,36 +1525,12 @@ namespace Terrarium3D
             if (has3DProp && (!found || distProp < bestDist) && (!has3DChest || distProp < dist3D))
                 return Interact3D.UseOffHome(local, prop3D);
             if (has3DChest && (!found || dist3D < bestDist))
-                return Chest3D.OpenOrToggle(local, best3D);
+                return Chest3D.Interact(local, best3D, best3DTy);
 
             if (!found)
                 return false;
 
-            if (Interact3D.IsRightClickProp(bestType))
-                return Interact3D.UseHome(local, bestTx, bestTy);
-
-            if (bestType == TileID.ClosedDoor)
-            {
-                World3D.EditTiles(bestTx, bestTy, () => WorldGen.OpenDoor(bestTx, bestTy, 1));
-                return true;
-            }
-            if (bestType == TileID.OpenDoor)
-            {
-                World3D.EditTiles(bestTx, bestTy, () => WorldGen.CloseDoor(bestTx, bestTy));
-                return true;
-            }
-
-            // The chest is filed under its top-left tile, whichever one was aimed at.
-            Tile hit = Main.tile[bestTx, bestTy];
-            int cx = bestTx - (hit.TileFrameX % 36 >= 18 ? 1 : 0);
-            int cy = bestTy - (hit.TileFrameY % 36 >= 18 ? 1 : 0);
-            int chestIdx = Chest.FindChest(cx, cy);
-            if (chestIdx < 0)
-                return false;
-            Chest3D.BeforeOpenVanilla(local);
-            local.OpenChest(cx, cy, chestIdx);
-            Main.playerInventory = true;
-            return true;
+            return Interact3D.TryUseHome(local, bestTx, bestTy);
         }
 
         private static float GetHardness(ushort type) => type switch

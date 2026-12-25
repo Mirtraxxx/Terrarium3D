@@ -115,6 +115,7 @@ install: `-p:tML=<folder>\`.
 | first-person | danger arrows point the right way (also for a shot moving only in depth, and the hit from it), stay off the HUD and the control hints and obey their switch; field-of-view and jolt limits, aim kept; the liquid at the 3D eye without surface flicker; rain blocked by a roof; event light, a readable daytime storm and eclipse sky; storm cost and allocations |
 | projectile-depth | real `Projectile.Update`: an NPC's aimed shot reaches a player 20 layers from HomeZ at vanilla speed, a shot on another layer does no damage, a wall that exists only off HomeZ blocks in Z and in X, a reused slot inherits nothing, no per-tick allocation in open air, sprite angle from front and back, 2D mode unchanged |
 | cave-height | new-world cave height pass: 2x and 3x raise ceilings in order, floors stay walkable, surface hills, ocean floor, underworld, dungeon brick, falling sand and tiny pockets stay untouched, Normal changes nothing, `WorldGen.genRand` is never touched, same seed repeats identically, and missing pass names never crash |
+| two-worlds | two worlds created in a row without entering the first: the second keeps its own shape off the middle layer |
 
 `RefWorld3D.cs` is frozen. Replace it only when the voxel rules are meant to change.
 

@@ -205,6 +205,11 @@ namespace Terrarium3D
             Minecart3D.Reset();
         }
 
+        // Creating a world saves it too, without OnWorldLoad: nothing of the world before may be left,
+        // nor what was remembered while the new one was half made.
+        public override void ClearWorld() => World3D.Reset();
+        public override void PostWorldGen() => World3D.Reset();
+
         public override void OnWorldUnload()
         {
             Active3D = false;

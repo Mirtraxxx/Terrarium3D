@@ -397,7 +397,8 @@ public static class MountChecks
             Minecart3D.Update(1f / 60f, local, body, 0f, false, !Mount3D.TookMountKey());
             bool beside = z == World3D.HomeZ + 0.5f;
             Checks.Assert(Minecart3D.IsRiding == beside, $"cart {Minecart3D.IsRiding} at depth {z}, yaw {yaw}");
-            Checks.Assert(local.mount.Active == (owns && !beside), $"mount {local.mount.Active} at depth {z}, yaw {yaw}");
+            Checks.Assert(Mount3D.IsRiding == (owns && !beside), $"mount {local.mount.Active} at depth {z}, yaw {yaw}");
+            Checks.Assert(beside ? local.mount.Active && local.mount.Cart : local.mount.Active == owns, $"vanilla mount state wrong at depth {z}, yaw {yaw}");
             Checks.Assert(body.Position.Y < 6 - FloorY, $"no ground beside the track at depth {z}");
             Checks.Assert(body.Position.Z == z, $"moved from depth {z} to {body.Position.Z}");
         }
@@ -464,5 +465,243 @@ public static class MountChecks
             top = MathF.Max(top, body.Position.Y);
         }
         Checks.Assert(body.OnGround && top - ground is > 3f and < 9f, $"walking jump after dismount: {top - ground}");
+    }
+
+    // Vanilla minecart stats, Minecart Upgrade Kit, special cart effects, jump vs R leave,
+    // and special tracks (booster, bumper, bouncy bumper, pressure plate, junction).
+    public static void MinecartVanilla()
+    {
+        Setup();
+        Main.myPlayer = 0;
+        Minecart.Initialize();
+        var failures = new List<string>();
+        void Check(bool ok, string what) { if (!ok) failures.Add(what); }
+
+        void BuildFlatTrack(int startX, int endX, int ty)
+        {
+            Flat();
+            for (int x = startX; x <= endX; x++)
+            {
+                SyntheticWorld.Set(x, ty, TileID.MinecartTrack);
+                Tile t = Main.tile[x, ty];
+                t.TileFrameX = 1; // flat normal rail
+                t.TileFrameY = -1;
+            }
+            World3D.Reset();
+        }
+
+        Player MakeRider(int mountId = 0, bool superCart = false)
+        {
+            var p = new Player { whoAmI = 0, active = true };
+            Main.player[0] = p;
+            if (mountId > 0)
+            {
+                p.miscEquips[2].SetDefaults(ItemID.Minecart);
+                p.miscEquips[2].mountType = mountId;
+            }
+            p.unlockedSuperCart = superCart;
+            p.enabledSuperCart = superCart;
+            return p;
+        }
+
+        (float peakSpeed, float accel10, int defense, int lavaMax, bool ignoreWater) RideFlat(int mountId, bool superCart, int ticks = 420)
+        {
+            Minecart3D.Reset();
+            BuildFlatTrack(40, 440, FloorY - 4);
+            Player local = MakeRider(mountId, superCart);
+            Player3D body = TerrariumSystem.Player;
+            body.Position = new Vector3(45.5f, -(FloorY - 4) - 0.82f, World3D.HomeZ + 0.5f);
+            body.Velocity = Vector3.Zero;
+            body.OnGround = true;
+            Minecart3D.Update(1f / 60f, local, body, 0f, false, true);
+            float accel10 = 0f, peak = 0f;
+            int def = 0, lava = 0;
+            bool ignWater = false;
+            for (int t = 1; t <= ticks; t++)
+            {
+                local.ResetEffects();
+                if (local.mount.Active)
+                    local.mount.UpdateEffects(local);
+                Minecart3D.Update(1f / 60f, local, body, 1f, false, false);
+                if (t == 60) accel10 = Minecart3D.SpeedX;
+                peak = MathF.Max(peak, MathF.Abs(Minecart3D.SpeedX));
+                def = Math.Max(def, local.statDefense);
+                lava = Math.Max(lava, local.lavaMax);
+                ignWater |= local.ignoreWater;
+            }
+            Minecart3D.Reset();
+            return (peak, accel10, def, lava, ignWater);
+        }
+
+        // 1. Speed & acceleration per cart type (1 px/tick = 3.75 tiles/s; accel = mount.Acceleration * 225 t/s^2).
+        var wood = RideFlat(13, false, 420); // Wooden Minecart
+        Check(MathF.Abs(wood.peakSpeed - 10f * Px) < 1.5f, $"Wooden Minecart top speed={wood.peakSpeed:0.##} (expected ~37.5)");
+        Check(MathF.Abs(wood.accel10 - 0.03f * 225f) < 1.5f, $"Wooden Minecart 1s speed={wood.accel10:0.##} (expected ~6.75)");
+
+        var std = RideFlat(6, false, 420); // Standard Minecart
+        Check(MathF.Abs(std.peakSpeed - 13f * Px) < 1.5f, $"Standard Minecart top speed={std.peakSpeed:0.##} (expected ~48.75)");
+        Check(MathF.Abs(std.accel10 - 0.04f * 225f) < 1.5f, $"Standard Minecart 1s speed={std.accel10:0.##} (expected ~9.0)");
+
+        var mole = RideFlat(39, false, 420); // Digging Molecart
+        Check(MathF.Abs(mole.peakSpeed - 6f * Px) < 1.5f, $"Digging Molecart top speed={mole.peakSpeed:0.##} (expected ~22.5)");
+        Check(MathF.Abs(mole.accel10 - 0.02f * 225f) < 1.5f, $"Digging Molecart 1s speed={mole.accel10:0.##} (expected ~4.5)");
+
+        // 2. Minecart Upgrade Kit (UsingSuperCart): 75 t/s, +2..+7 defense bonus scaling with speed.
+        var super = RideFlat(6, true, 300);
+        Check(MathF.Abs(super.peakSpeed - 20f * Px) < 1.5f, $"SuperCart top speed={super.peakSpeed:0.##} (expected ~75.0)");
+        Check(super.defense >= 6, $"SuperCart defense at speed={super.defense} (expected >= 6, vanilla +7 at max)");
+
+        // 3. Special cart effects: Demonic Hellcart (+420 lavaMax) & Fish Minecart (ignoreWater).
+        var hell = RideFlat(22, false, 30); // Demonic Hellcart
+        Check(hell.lavaMax >= 420, $"Demonic Hellcart lavaMax={hell.lavaMax} (expected >= 420)");
+
+        var fish = RideFlat(16, false, 30); // Fish Minecart
+        Check(fish.ignoreWater, "Fish Minecart did not set ignoreWater=true");
+
+        // 4. Jump with Space stays riding the cart, rises, and lands back on track; R leaves cleanly.
+        {
+            Minecart3D.Reset();
+            BuildFlatTrack(60, 200, FloorY - 4);
+            Player local = MakeRider(6, false);
+            Player3D body = TerrariumSystem.Player;
+            body.Position = new Vector3(70.5f, -(FloorY - 4) - 0.82f, World3D.HomeZ + 0.5f);
+            body.Velocity = Vector3.Zero;
+            Minecart3D.Update(1f / 60f, local, body, 0f, false, true);
+            float baseY = body.Position.Y, peakY = baseY;
+            bool stayedRiding = true;
+            for (int t = 0; t < 120; t++)
+            {
+                bool riding = Minecart3D.Update(1f / 60f, local, body, 1f, t < 12, false);
+                stayedRiding &= riding && Minecart3D.IsRiding;
+                peakY = MathF.Max(peakY, body.Position.Y);
+            }
+            Check(stayedRiding, "Space dismounted the cart instead of jumping");
+            Check(peakY - baseY > 3f, $"Cart jump height too low: {peakY - baseY:0.##}");
+            Check(MathF.Abs(body.Position.Y - baseY) < 0.25f, $"Cart did not land back on track (y={body.Position.Y:0.##}, rail={baseY:0.##})");
+            bool stillRiding = Minecart3D.Update(1f / 60f, local, body, 0f, false, true);
+            Check(!stillRiding && !Minecart3D.IsRiding && !local.mount.Active, "R key did not leave the cart cleanly");
+        }
+
+        // 5. Booster track (+4 px/tick = +15 t/s right, -15 t/s left once per tile).
+        {
+            Minecart3D.Reset();
+            BuildFlatTrack(60, 140, FloorY - 4);
+            Main.tile[72, FloorY - 4].TileFrameX = 30; // boost right
+            World3D.Reset();
+            Player local = MakeRider(6, false);
+            Player3D body = TerrariumSystem.Player;
+            body.Position = new Vector3(70.5f, -(FloorY - 4) - 0.82f, World3D.HomeZ + 0.5f);
+            body.Velocity = Vector3.Zero;
+            Minecart3D.Update(1f / 60f, local, body, 0f, false, true);
+            for (int t = 0; t < 40; t++)
+                Minecart3D.Update(1f / 60f, local, body, 1f, false, false);
+            Check(Minecart3D.SpeedX > 15f, $"Booster right did not boost speed (speed={Minecart3D.SpeedX:0.##})");
+            Minecart3D.Reset();
+        }
+
+        // 6. Bouncy bumper reverses velocity; regular bumper stops cart.
+        {
+            Minecart3D.Reset();
+            BuildFlatTrack(60, 90, FloorY - 4);
+            Main.tile[85, FloorY - 4].TileFrameX = 25; // right bouncy bumper (-2)
+            World3D.Reset();
+            Player local = MakeRider(6, false);
+            Player3D body = TerrariumSystem.Player;
+            body.Position = new Vector3(82.5f, -(FloorY - 4) - 0.82f, World3D.HomeZ + 0.5f);
+            body.Velocity = Vector3.Zero;
+            Minecart3D.Update(1f / 60f, local, body, 0f, false, true);
+            bool reversed = false;
+            for (int t = 0; t < 90; t++)
+            {
+                Minecart3D.Update(1f / 60f, local, body, 1f, false, false);
+                if (Minecart3D.SpeedX < -1f) { reversed = true; break; }
+            }
+            Check(reversed, $"Bouncy bumper did not bounce cart back (speed={Minecart3D.SpeedX:0.##})");
+
+            // Regular bumper stops cleanly.
+            Minecart3D.Reset();
+            BuildFlatTrack(60, 90, FloorY - 4);
+            Main.tile[85, FloorY - 4].TileFrameX = 3; // right regular bumper (-1)
+            World3D.Reset();
+            body.Position = new Vector3(82.5f, -(FloorY - 4) - 0.82f, World3D.HomeZ + 0.5f);
+            body.Velocity = Vector3.Zero;
+            Minecart3D.Update(1f / 60f, local, body, 0f, false, true);
+            for (int t = 0; t < 90; t++)
+                Minecart3D.Update(1f / 60f, local, body, 1f, false, false);
+            Check(Minecart3D.IsRiding && body.Position.X < 86f && MathF.Abs(Minecart3D.SpeedX) < 1f,
+                $"Regular bumper did not stop cart (riding={Minecart3D.IsRiding}, x={body.Position.X:0.##}, speed={Minecart3D.SpeedX:0.##})");
+            Minecart3D.Reset();
+        }
+
+        // 7. Pressure-plate track triggers Wiring.HitSwitch.
+        {
+            Minecart3D.Reset();
+            BuildFlatTrack(60, 90, FloorY - 4);
+            Main.tile[75, FloorY - 4].TileFrameX = 21; // pressure plate
+            World3D.Reset();
+            int hitCount = 0;
+            var hitHook = new Hook(typeof(Wiring).GetMethod("HitSwitch", Any),
+                new Action<Action<int, int>, int, int>((_, x, y) => { if (x == 75 && y == FloorY - 4) hitCount++; }));
+            try
+            {
+                Player local = MakeRider(6, false);
+                Player3D body = TerrariumSystem.Player;
+                body.Position = new Vector3(72.5f, -(FloorY - 4) - 0.82f, World3D.HomeZ + 0.5f);
+                body.Velocity = Vector3.Zero;
+                Minecart3D.Update(1f / 60f, local, body, 0f, false, true);
+                for (int t = 0; t < 180; t++)
+                    Minecart3D.Update(1f / 60f, local, body, 1f, false, false);
+            }
+            finally { hitHook.Dispose(); }
+            Check(hitCount == 1, $"Pressure-plate track called HitSwitch {hitCount} times (expected 1)");
+            Minecart3D.Reset();
+        }
+
+        // 8. Junction / switch track: holding Up takes the upper branch, holding Down takes the lower branch.
+        {
+            Minecart3D.Reset();
+            BuildFlatTrack(60, 95, FloorY - 4);
+            Main.tile[75, FloorY - 4].TileFrameX = 1;
+            Main.tile[75, FloorY - 4].TileFrameY = 5; // back track curves up-right
+            for (int x = 76; x <= 95; x++)
+            {
+                SyntheticWorld.Set(x, FloorY - 5, TileID.MinecartTrack);
+                Main.tile[x, FloorY - 5].TileFrameX = 1;
+            }
+            World3D.Reset();
+            Player local = MakeRider(6, false);
+            Player3D body = TerrariumSystem.Player;
+            body.Position = new Vector3(73.5f, -(FloorY - 4) - 0.82f, World3D.HomeZ + 0.5f);
+            body.Velocity = Vector3.Zero;
+            Minecart3D.Update(1f / 60f, local, body, 0f, false, true);
+            for (int t = 0; t < 200 && body.Position.X < 80f; t++)
+            {
+                local.controlUp = true;
+                local.controlDown = false;
+                Minecart3D.Update(1f / 60f, local, body, 1f, false, false);
+            }
+            Check(body.Position.X >= 79f && body.Position.Y > -(FloorY - 4) - 0.2f,
+                $"Holding Up at junction did not take upper branch (x={body.Position.X:0.##}, y={body.Position.Y:0.##})");
+
+            // Holding Down stays flat on the lower branch with no spike onto the upper branch.
+            Minecart3D.Reset();
+            body.Position = new Vector3(73.5f, -(FloorY - 4) - 0.82f, World3D.HomeZ + 0.5f);
+            body.Velocity = Vector3.Zero;
+            Minecart3D.Update(1f / 60f, local, body, 0f, false, true);
+            float maxYDown = body.Position.Y;
+            for (int t = 0; t < 200 && body.Position.X < 80f; t++)
+            {
+                local.controlUp = false;
+                local.controlDown = true;
+                Minecart3D.Update(1f / 60f, local, body, 1f, false, false);
+                maxYDown = MathF.Max(maxYDown, body.Position.Y);
+            }
+            Check(body.Position.X >= 79f && body.Position.Y < -(FloorY - 4) - 0.5f && maxYDown < -(FloorY - 4) - 0.5f,
+                $"Holding Down at junction climbed upper branch (x={body.Position.X:0.##}, y={body.Position.Y:0.##}, maxY={maxYDown:0.##})");
+            Minecart3D.Reset();
+        }
+
+        if (failures.Count > 0)
+            throw new Exception($"minecart-vanilla ({failures.Count} failures):\n  - " + string.Join("\n  - ", failures));
     }
 }

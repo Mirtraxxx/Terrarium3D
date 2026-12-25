@@ -22,6 +22,7 @@ install: `-p:tML=<folder>\`.
 | avatar-restore | Player fields, menu and mount shader restored after a forced draw failure |
 | avatar-anchor | Foot placement, pixel scale, single mount seat offset and sloped cart |
 | mount-by-track | the mount key with a minecart track nearby, with and without a mount equipped: far off in depth the player is never pulled to the cart, next to the track the cart is boarded |
+| minecart-vanilla | Wooden, Standard, Digging Molecart and SuperCart match vanilla speed, acceleration, defense and special effects (Hellcart lava immunity, Fish Cart water speed); Space jumps staying in the cart and R leaves; booster, bumper, bouncy bumper, pressure-plate and junction tracks work |
 | match, match-config | `FillVoxels`, `TryGetTileType`, `TryGetPlatformType`, `IsSolid`, `GetPropZ` equal `RefWorld3D.cs` |
 | match-edits | the same after mining, placing, props, craters, external edits, save/load |
 | edit-log | craters and single edits are one `TryGetEditsSince` region; every changed voxel is within it plus the `Influence` constants; `Reset` returns false |

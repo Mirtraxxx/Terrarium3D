@@ -90,6 +90,7 @@ public static class Checks
         ("mount-aim", MountChecks.Aim),
         ("mount-lifecycle", MountChecks.Lifecycle),
         ("mount-by-track", MountChecks.ByTrack),
+        ("minecart-vanilla", MountChecks.MinecartVanilla),
         ("old-man", TownChecks.OldMan),
         ("town-defense", TownChecks.Defense),
         ("king-slime", KingSlimeChecks.Run),

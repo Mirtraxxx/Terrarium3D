@@ -35,6 +35,7 @@ public sealed class Hazards3D : ModSystem
     private static Vector3 _prevSwitchPos;
     private static bool _hasPrevSwitchPos;
     private static Player _breathHandledPlayer;
+    private static Vector2 _savedRealVel;
     private static readonly List<IDisposable> _customHooks = new();
 
     private delegate bool TryUseItem3DDelegate(Player local, Player3D player, Vector3 eye, Vector3 aimDir, out float cooldown);
@@ -94,9 +95,19 @@ public sealed class Hazards3D : ModSystem
             _inLocalUpdate = true;
             _localPlayer = self;
             _lastHurtZ = -1;
+            Vector2 savedPos = self.position;
+            Vector2 savedVel = self.velocity;
+            Vector3 bodyPosBefore = TerrariumSystem.Player.Position;
+            _savedRealVel = savedVel;
+            self.fallStart = self.fallStart2 = (int)(self.position.Y / 16f);
             try
             {
                 orig(self, i);
+                // Prevent vanilla from moving the player a second time while preserving teleports.
+                if (Vector3.DistanceSquared(TerrariumSystem.Player.Position, bodyPosBefore) < 1e-4f)
+                    self.position = savedPos;
+                self.velocity = self.dead ? Vector2.Zero : savedVel;
+                self.fallStart = self.fallStart2 = (int)(self.position.Y / 16f);
                 PostLocalUpdate(self);
             }
             finally
@@ -104,6 +115,96 @@ public sealed class Hazards3D : ModSystem
                 _inLocalUpdate = false;
                 _localPlayer = null;
             }
+        };
+
+        // Vanilla runs stealth, Shiny Stone, life/mana regen and run-speed stats BEFORE
+        // HorizontalMovement using the real synced velocity. Once movement begins, zero
+        // velocity and skip vanilla's 2D physics/collision/floor dust so Player3D stays
+        // the sole mover without bogus 2D dust or double wing-air scaling.
+        On_Player.WingAirLogicTweaks += (orig, self) =>
+        {
+            if (_inLocalUpdate && self == _localPlayer)
+                return;
+            orig(self);
+        };
+
+        On_Player.HorizontalMovement += (orig, self) =>
+        {
+            if (_inLocalUpdate && self == _localPlayer)
+            {
+                self.velocity = Vector2.Zero;
+                return;
+            }
+            orig(self);
+        };
+
+        On_Player.JumpMovement += (orig, self) =>
+        {
+            if (_inLocalUpdate && self == _localPlayer)
+                return;
+            orig(self);
+        };
+
+        On_Player.DashMovement += (orig, self) =>
+        {
+            if (_inLocalUpdate && self == _localPlayer)
+                return;
+            orig(self);
+        };
+
+        On_Player.WallslideMovement += (orig, self) =>
+        {
+            if (_inLocalUpdate && self == _localPlayer)
+                return;
+            orig(self);
+        };
+
+        On_Player.DryCollision += (orig, self, fallThrough, ignorePlats) =>
+        {
+            if (_inLocalUpdate && self == _localPlayer)
+                return;
+            orig(self, fallThrough, ignorePlats);
+        };
+
+        On_Player.WaterCollision += (orig, self, fallThrough, ignorePlats) =>
+        {
+            if (_inLocalUpdate && self == _localPlayer)
+                return;
+            orig(self, fallThrough, ignorePlats);
+        };
+
+        On_Player.HoneyCollision += (orig, self, fallThrough, ignorePlats) =>
+        {
+            if (_inLocalUpdate && self == _localPlayer)
+                return;
+            orig(self, fallThrough, ignorePlats);
+        };
+
+        On_Player.ShimmerCollision += (orig, self, fallThrough, ignorePlats, noCollision) =>
+        {
+            if (_inLocalUpdate && self == _localPlayer)
+                return;
+            orig(self, fallThrough, ignorePlats, noCollision);
+        };
+
+        On_Player.FloorVisuals += (orig, self, falling) =>
+        {
+            if (_inLocalUpdate && self == _localPlayer)
+                return;
+            orig(self, falling);
+        };
+
+        On_Player.PlayerFrame += (orig, self) =>
+        {
+            if (_inLocalUpdate && self == _localPlayer)
+            {
+                Vector2 v = self.velocity;
+                self.velocity = _savedRealVel;
+                try { orig(self); }
+                finally { self.velocity = v; }
+                return;
+            }
+            orig(self);
         };
 
         // Prevent vanilla's 2D TouchedTiles (HomeZ) from leaking into GetHurtTile().

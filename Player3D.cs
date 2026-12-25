@@ -239,8 +239,13 @@ public partial class Player3D
                 Math.Clamp(player.position.X, 32f, Math.Max(32f, (Main.maxTilesX - 3f) * 16f)),
                 Math.Clamp(player.position.Y, 64f, Math.Max(64f, (Main.maxTilesY - 4f) * 16f)));
         }
-        player.velocity = Vector2.Zero;
-        player.fallStart = (int)(player.position.Y / 16f);
+        float horizSpeed = MathF.Sqrt(Velocity.X * Velocity.X + Velocity.Z * Velocity.Z);
+        float vx = horizSpeed > 1e-4f
+            ? (Velocity.X != 0f ? MathF.Sign(Velocity.X) : (player.direction != 0 ? player.direction : 1)) * (horizSpeed / Px)
+            : 0f;
+        float vy = OnGround ? 0f : -Velocity.Y / Px;
+        player.velocity = new Vector2(vx, vy);
+        player.fallStart = player.fallStart2 = (int)(player.position.Y / 16f);
     }
 
     public void Update(float dt, float forwardInput, float rightInput, bool jump, bool sprint, bool dropThrough = false, Player local = null, Vector3 dashWish = default)
@@ -903,8 +908,8 @@ public partial class Player3D
         }
 
         float max = local.maxRunSpeed, acc = local.accRunSpeed, accel = local.runAcceleration, slow = local.runSlowdown;
-        // The still vanilla player counts as standing for Magiluminescence; undo that in the air.
-        if (!OnGround && local.hasMagiluminescence)
+        // When vanilla saw standing velocity.Y == 0 (e.g. non-3D test harness), undo Magiluminescence in the air.
+        if (!OnGround && local.hasMagiluminescence && local.velocity.Y == 0f)
         {
             accel /= 1.75f; max /= 1.15f; acc /= 1.15f; slow /= 1.75f;
         }

@@ -810,4 +810,107 @@ public static class PlayerMechanicsChecks
         Set3D(false);
         Console.WriteLine($"  kb=({kbVel.X:F1},{kbVel.Y:F1},{kbVel.Z:F1}), slow={slowVx:F1}/{normalVx:F1}, frozen/webbed/stoned/confused/cursed/silenced: all vanilla");
     }
+
+    // Check 6: SyncToTerraria gives vanilla the real 3D speed so Shroomite stealth, Shiny Stone,
+    // life regen and mana regen distinguish sprinting (X or Z) from standing still, without
+    // vanilla moving the player a second time, wrong animation, bogus fall damage or 2D run dust.
+    public static void VelocitySync3DCheck()
+    {
+        // 1. Shroomite stealth charges when standing still, breaks when sprinting in X or Z.
+        ResetArena();
+        Set3D(true);
+        Player p = MakePlayer(150, OffZ);
+        p.armor[0].SetDefaults(ItemID.ShroomiteMask);
+        p.armor[1].SetDefaults(ItemID.ShroomiteBreastplate);
+        p.armor[2].SetDefaults(ItemID.ShroomiteLeggings);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 50; t++) Tick3D(p);
+        float stillStealth = p.stealth;
+        Checks.Assert(stillStealth < 0.45f, $"Shroomite stealth did not charge while standing still: stealth={stillStealth:F2}");
+
+        for (int t = 0; t < 35; t++) Tick3D(p, moveX: 1f, sprint: true);
+        float sprintXStealth = p.stealth;
+        Checks.Assert(sprintXStealth >= 0.95f, $"Shroomite stealth stayed active while sprinting along X: stealth={sprintXStealth:F2}");
+
+        // Recharge stealth while still, then sprint along Z only.
+        for (int t = 0; t < 60; t++) Tick3D(p);
+        Checks.Assert(p.stealth < 0.45f, $"Shroomite stealth did not recharge while still: stealth={p.stealth:F2}");
+        for (int t = 0; t < 35; t++) Tick3D(p, moveZ: 1f, sprint: true);
+        float sprintZStealth = p.stealth;
+        Checks.Assert(sprintZStealth >= 0.95f, $"Shroomite stealth stayed active while sprinting along Z: stealth={sprintZStealth:F2}");
+
+        // 2. Shiny Stone & life regen: standing still heals much faster than sprinting.
+        int MeasureLifeHeal(bool moving)
+        {
+            ResetArena();
+            Set3D(true);
+            Player lp = MakePlayer(140, OffZ);
+            lp.armor[3].SetDefaults(ItemID.ShinyStone);
+            lp.statLife = 250;
+            lp.lifeRegenTime = 1800;
+            TerrariumSystem.Player.SyncToTerraria(lp);
+            for (int t = 0; t < 240; t++)
+                Tick3D(lp, moveX: moving ? 1f : 0f, sprint: moving);
+            return lp.statLife - 250;
+        }
+        int sprintHeal = MeasureLifeHeal(moving: true);
+        int standHeal = MeasureLifeHeal(moving: false);
+        Checks.Assert(standHeal >= sprintHeal * 2 + 10,
+            $"Shiny Stone / standing regen did not distinguish sprinting from still: sprintHeal={sprintHeal}, standHeal={standHeal}");
+
+        // 3. Mana regen: standing still regenerates faster than sprinting.
+        int MeasureManaGain(bool moving)
+        {
+            ResetArena();
+            Set3D(true);
+            Player mp = MakePlayer(140, OffZ);
+            mp.statMana = 0;
+            mp.manaRegenDelay = 0;
+            TerrariumSystem.Player.SyncToTerraria(mp);
+            for (int t = 0; t < 120; t++)
+                Tick3D(mp, moveX: moving ? 1f : 0f, sprint: moving);
+            return mp.statMana;
+        }
+        int sprintMana = MeasureManaGain(moving: true);
+        int standMana = MeasureManaGain(moving: false);
+        Checks.Assert(standMana >= (int)(sprintMana * 1.5f) + 5,
+            $"Mana regen did not distinguish sprinting from still: sprintMana={sprintMana}, standMana={standMana}");
+
+        // 4. No double-movement, no bogus 2D dust, valid legFrame, no bogus vanilla fall damage.
+        ResetArena();
+        Set3D(true);
+        p = MakePlayer(140, OffZ);
+        p.armor[3].SetDefaults(ItemID.HermesBoots);
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 20; t++) Tick3D(p, moveX: 1f, sprint: true);
+        // Clear dust and check one vanilla Player.Update(0) step directly.
+        for (int i = 0; i < Main.dust.Length; i++)
+            if (Main.dust[i] != null) Main.dust[i].active = false;
+        Vector2 posBefore = p.position;
+        p.Update(0);
+        float vanillaDrift = Vector2.Distance(posBefore, p.position);
+        Checks.Assert(vanillaDrift < 0.001f, $"Vanilla Player.Update moved player a second time: drift={vanillaDrift:F3} px");
+        int dustSpawned = 0;
+        for (int i = 0; i < Main.dust.Length; i++)
+            if (Main.dust[i] != null && Main.dust[i].active) dustSpawned++;
+        Checks.Assert(dustSpawned == 0, $"Vanilla Player.Update spawned {dustSpawned} bogus 2D run dust while sprinting");
+        Checks.Assert(p.legFrame.Y > 0, $"PlayerFrame did not animate walking legs while sprinting: legFrame.Y={p.legFrame.Y}");
+
+        // Standing still on ground must use standing legFrame (0).
+        for (int t = 0; t < 30; t++) Tick3D(p);
+        Checks.Assert(p.legFrame.Y == 0, $"PlayerFrame stayed non-standing while idle: legFrame.Y={p.legFrame.Y}");
+
+        // Airborne drop must not trigger vanilla fall damage mid-air or on landing outside Player3D.
+        p.armor[3].TurnToAir();
+        p.statLife = 500;
+        TerrariumSystem.Player.Position = new Vector3(150.5f, -(FloorY - 35), OffZ);
+        TerrariumSystem.Player.ResetFallPeak();
+        TerrariumSystem.Player.OnGround = false;
+        TerrariumSystem.Player.SyncToTerraria(p);
+        for (int t = 0; t < 30; t++) Tick3D(p);
+        Checks.Assert(p.statLife == 500, $"Vanilla dealt bogus mid-air fall damage: lost {500 - p.statLife} HP");
+
+        Set3D(false);
+        Console.WriteLine($"  stealth(still={stillStealth:F2}, X={sprintXStealth:F2}, Z={sprintZStealth:F2}), heal(sprint={sprintHeal}, still={standHeal}), mana(sprint={sprintMana}, still={standMana}), drift={vanillaDrift:F4}");
+    }
 }

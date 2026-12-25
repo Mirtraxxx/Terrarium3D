@@ -143,6 +143,7 @@ public static class Checks
         ("falls-3d", PlayerMechanicsChecks.Falls3DCheck),
         ("water-swim-3d", PlayerMechanicsChecks.WaterSwim3DCheck),
         ("knockback-debuffs-3d", PlayerMechanicsChecks.KnockbackDebuffs3DCheck),
+        ("velocity-sync-3d", PlayerMechanicsChecks.VelocitySync3DCheck),
     };
 
     // Opening a door must only clear the doorway: the walls beside it in depth

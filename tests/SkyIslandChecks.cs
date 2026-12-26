@@ -150,43 +150,40 @@ public static class SkyIslandChecks
         Checks.Assert(bad == 0, $"HomeZ fidelity: {bad} differences on island at {island.X0},{island.Y0}");
     }
 
+    // A closed, walkable pavilion of its own materials, with windows, that ends 8 layers from HomeZ.
     private static void HousePavilion(SkyIsland3D.Island island)
     {
-        int home = World3D.HomeZ;
-        // Sunplate floor stays solid at HomeZ +/- 6 (pavilion), not beyond.
-        foreach (int z in new[] { home - 6, home + 6 })
-        {
-            Checks.Assert(World3D.TryGetTileType(HouseCx, HouseTop - 1, z, out ushort type)
-                && type == TileID.Sunplate, $"Sunplate floor at z={z} is {(World3D.TryGetTileType(HouseCx, HouseTop - 1, z, out ushort t2) ? t2.ToString() : "air")}");
-            int groundCount = 0;
+        int home = World3D.HomeZ, ground = 0, wall = 0, window = 0;
+        for (int dz = -8; dz <= 8; dz++)
             for (int x = HouseCx - 8; x <= HouseCx + 8; x++)
-                if (World3D.IsSolid(x, HouseTop, z)) groundCount++;
-            Checks.Assert(groundCount > 0, $"island ground under house at z={z} has no solid columns");
-        }
-        // DiscWall air walls seal at exactly HomeZ +/- 6.
+                for (int y = HouseTop - 14; y < HouseTop; y++)
+                    if (dz != 0 && World3D.TryGetTileType(x, y, home + dz, out ushort type))
+                        Checks.Assert(type is TileID.Sunplate or TileID.Cloud or TileID.GoldBrick or TileID.ClosedDoor,
+                            $"house has tile {type} at {x},{y}, HomeZ {dz:+0;-0}");
+        for (int dz = -5; dz <= 5; dz++)
+            for (int x = HouseCx - 6; x <= HouseCx + 6; x++)
+            {
+                if (dz == 0) continue;
+                Checks.Assert(World3D.IsSolid(x, HouseTop - 1, home + dz), $"hole in the floor at {x}, HomeZ {dz:+0;-0}");
+                for (int up = 2; up <= 4; up++)
+                    Checks.Assert(!World3D.IsSolid(x, HouseTop - 1 - up, home + dz), $"room blocked at {x}, {up} above the floor, HomeZ {dz:+0;-0}");
+                bool roof = false;
+                for (int y = HouseTop - 6; y >= HouseTop - 18 && !roof; y--) roof = World3D.IsSolid(x, y, home + dz);
+                Checks.Assert(roof, $"no roof over {x}, HomeZ {dz:+0;-0}");
+            }
         foreach (int z in new[] { home - 6, home + 6 })
-            Checks.Assert(World3D.IsSolid(HouseCx - 7, HouseTop - 5, z),
-                $"DiscWall air wall at z={z} is not sealed");
-        // Every DiscWall interior tile at HomeZ ± 6 is Sunplate, including
-        // middle tiles far from any Sunplate block (zero Stone).
-        foreach (int z in new[] { home - 6, home + 6 })
-            for (int x = HouseCx - 7; x <= HouseCx + 7; x++)
-                for (int y = HouseTop - 9; y <= HouseTop - 2; y++)
-                    Checks.Assert(World3D.TryGetTileType(x, y, z, out ushort wall)
-                        && wall == TileID.Sunplate,
-                        $"DiscWall interior {x},{y} at z={z} is {(World3D.TryGetTileType(x, y, z, out ushort t3) ? t3.ToString() : "air")}, expected Sunplate");
-        // Door jambs (x = HouseCx - 8) are Sunplate at HomeZ ± 2..6 and
-        // air outside HomeZ ± 6.
-        for (int y = HouseTop - 3; y <= HouseTop - 1; y++)
         {
-            foreach (int dz in new[] { -6, -5, -4, -3, -2, 2, 3, 4, 5, 6 })
-                Checks.Assert(World3D.TryGetTileType(HouseCx - 8, y, home + dz, out ushort jamb)
-                    && jamb == TileID.Sunplate,
-                    $"door jamb {HouseCx - 8},{y} at HomeZ {dz:+0;-0;+0} is {(World3D.TryGetTileType(HouseCx - 8, y, home + dz, out ushort t4) ? t4.ToString() : "air")}, expected Sunplate");
-            foreach (int dz in new[] { -8, -7, 7, 8 })
-                Checks.Assert(!World3D.IsSolid(HouseCx - 8, y, home + dz),
-                    $"door jamb {HouseCx - 8},{y} at HomeZ {dz:+0;-0;+0} should be air outside ±6");
+            for (int x = HouseCx - 6; x <= HouseCx + 6; x++)
+            {
+                if (World3D.IsSolid(x, HouseTop, z)) ground++;
+                for (int y = HouseTop - 8; y < HouseTop - 1; y++)
+                    if (World3D.IsSolid(x, y, z)) wall++; else window++;
+            }
         }
+        Checks.Assert(ground > 0, "no island under the house's long walls");
+        Checks.Assert(wall > window / 2 && window > 20, $"long walls: {wall} solid, {window} open");
+        foreach (int z in new[] { home - 9, home + 9 })
+            Checks.Assert(!World3D.IsSolid(HouseCx, HouseTop - 4, z), $"house goes past its eaves at z={z}");
     }
 
     private static void SnowTypes(SkyIsland3D.Island island)

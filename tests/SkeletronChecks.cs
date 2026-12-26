@@ -432,6 +432,7 @@ public static class SkeletronChecks
         bool used = Melee3D.TryAttack(player, Body, eye, aim, out _) || WeaponShots.Use(player, Body, eye, aim);
         for (int t = 0; t < 90 && part.active && part.life == life; t++)
         {
+            Headless.CoolImmunity();
             Melee3D.Update(1f / 60f, player, Body);
             WeaponShots.Tick(player, Body);
         }

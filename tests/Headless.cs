@@ -13,6 +13,15 @@ public static class Headless
     private static bool done;
     private static Hook killHook, placeHook;
 
+    // The hit immunity NPC.UpdateNPC counts down, for loops that tick only the weapons.
+    internal static void CoolImmunity()
+    {
+        foreach (var npc in Terraria.Main.npc)
+            for (int i = 0; npc != null && i < npc.immune.Length; i++)
+                if (npc.immune[i] > 0)
+                    npc.immune[i]--;
+    }
+
     public static void Init()
     {
         if (done)

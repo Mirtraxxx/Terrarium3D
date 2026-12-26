@@ -684,6 +684,7 @@ public static class QueenBeeChecks
             WeaponShots.Use(player, Body, eye, aim);
         for (int t = 0; t < 90 && bee.active && bee.life == life; t++)
         {
+            Headless.CoolImmunity();
             Melee3D.Update(1f / 60f, player, Body);
             WeaponShots.Tick(player, Body);
         }

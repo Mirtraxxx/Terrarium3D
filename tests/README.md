@@ -8,6 +8,8 @@ From the mod folder (Git Bash; in PowerShell use `& "$env:USERPROFILE\.dotnet\do
     "$USERPROFILE/.dotnet/dotnet" run -c Release --project tests -p:BuildMod=false
     "$USERPROFILE/.dotnet/dotnet" run -c Release --project tests -p:BuildMod=false -- match edit-log
 
+The whole suite: `bash tests/suite.sh`, each check in its own process, about five minutes.
+
 Arguments are check names (`bench` runs all benchmarks). Exit code: 0 pass,
 1 failure, 2 unknown name. `TEST_TRACE=1` prints stack traces. Another tModLoader
 install: `-p:tML=<folder>\`.

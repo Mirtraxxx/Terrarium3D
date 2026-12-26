@@ -2343,6 +2343,12 @@ public static class World3D
             if (e.Depth >= 60)
             {
                 if (!_islandRead) { _islandRead = true; SkyIsland3D.TryFind(tx, ty, out _island); }
+                int house = _island == null ? Landmark3D.Defer : Landmark3D.Pavilion(_island, tx, ty, z - e.HomeZ);
+                if (house != Landmark3D.Defer)
+                {
+                    tileType = (ushort)house;
+                    return house != 0;
+                }
                 if (_island != null && !_island.IsHouseCell(tx, ty, z))
                 {
                     if (z != e.HomeZ)

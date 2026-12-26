@@ -1281,8 +1281,14 @@ public static class RefWorld3D
     private static bool Shape(int tx, int ty, int z, bool natural, out ushort tileType)
     {
         tileType = 0;
-        if (Depth >= 60 && SkyIsland3D.TryFind(tx, ty, out var island)
-            && !island.IsHouseCell(tx, ty, z))
+        bool found = SkyIsland3D.TryFind(tx, ty, out var island) && Depth >= 60;
+        int house = found ? Landmark3D.Pavilion(island, tx, ty, z - HomeZ) : Landmark3D.Defer;
+        if (house != Landmark3D.Defer)
+        {
+            tileType = (ushort)house;
+            return house != 0;
+        }
+        if (found && !island.IsHouseCell(tx, ty, z))
         {
             if (z != HomeZ)
                 return island.Solid(tx, ty, z, out tileType);

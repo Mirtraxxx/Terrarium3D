@@ -27,7 +27,7 @@ internal static class DaylightChecks
         Air(1063, 107, 1073, 107, WallID.Wood);
         Air(1075, 107, 1077, 107, WallID.Wood);
         Main.tile[1074, 107].WallType = WallID.Wood;
-        Table(1030, 106); Table(1066, 106);                             // yard and house
+        Table(1030, 106); Table(1066, 106); Table(1042, 106);           // yard, house, open-sided room
         Air(1030, 114, 1040, 117, WallID.DirtUnsafe);                   // sealed cave
         Stone(1035, 117, 1035, 117, TileID.Plants);
         World3D.Reset();
@@ -43,6 +43,8 @@ internal static class DaylightChecks
             Color yard = Brightest(renderer, 1030, 106, 3, 2, Layer.Models);
             Color inside = Brightest(renderer, 1066, 106, 3, 2, Layer.Models);
             Assert(yard.R > 150, $"outdoor table is dark ({yard.R})");
+            Color open = Brightest(renderer, 1042, 106, 3, 2, Layer.Models);
+            Assert(open.R > inside.R + 15, $"table just inside an open walled room gets none of the wall's daylight ({open.R}, shut room {inside.R})");
             Assert(Wall(1040, 102).R > 150, $"edge of an outdoor wall is dark ({Wall(1040, 102).R})");
             Assert(Wall(1047, 102).R < 100, $"no fade into a wide wall ({Wall(1047, 102).R})");
             Assert(Plant(1074, 107).R <= 90, "plant indoors has daylight");

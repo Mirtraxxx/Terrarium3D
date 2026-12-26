@@ -1031,6 +1031,13 @@ namespace Terrarium3D
             int rx0, int rx1, int ry0, int ry1, Vector3 light, uint cell,
             float invW, float invH, float shade)
         {
+            // The sprite's outline would be a thick black bar here.
+            const int Outline = 2;
+            if (rx1 - rx0 > Outline)
+            {
+                if (normalX < 0) rx0 += Outline;
+                else rx1 -= Outline;
+            }
             if (rx1 < rx0) return;
             Color vc = new(light * shade);
             Color sc = new(shade, shade, shade);

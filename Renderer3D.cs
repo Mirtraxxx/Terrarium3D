@@ -2254,8 +2254,9 @@ namespace Terrarium3D
             return SurfaceLight(local, chunk.Daylight, wall ? steps & ~Walled : steps, chunk.SunWater[i]);
         }
 
+        // A prop in a walled room is lit like the wall behind it.
         private Color PropLight(ChunkMesh chunk, int tx, int ty)
-            => Daylit(chunk, _underground, tx, ty, World3D.GetTileLight(tx, ty, PropFloor, _underground));
+            => Daylit(chunk, _underground, tx, ty, World3D.GetTileLight(tx, ty, PropFloor, _underground), wall: true);
 
         private readonly byte[] _pointSteps = new byte[PointSize * PointSize], _pointWater = new byte[PointSize * PointSize];
 
